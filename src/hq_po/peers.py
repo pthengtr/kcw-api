@@ -29,15 +29,19 @@ _SECTION_ORDER = ("catalog", "location", "pcode", "mcode", "other")
 
 
 def peer_section(sources: list[str] | None, *, in_catalog: bool) -> str:
-    """Catalog wins. A genuine-number match wins over a factory-number match."""
+    """Catalog wins. A genuine-number match wins over a factory-number match.
+
+    Cross-field hits (แท้=โรงงาน / โรงงาน=แท้) stay with the source side so
+    staff still see them under เบอร์แท้ / เบอร์โรงงาน with evidence reason.
+    """
     if in_catalog:
         return "catalog"
     found = {str(src or "").strip() for src in (sources or []) if str(src or "").strip()}
     if "location" in found:
         return "location"
-    if "pcode" in found:
+    if "pcode" in found or "pcode_x_mcode" in found:
         return "pcode"
-    if "mcode" in found:
+    if "mcode" in found or "mcode_x_pcode" in found:
         return "mcode"
     return "other"
 
@@ -55,6 +59,37 @@ def section_label(key: str, *, pcode: str = "", mcode: str = "", location1: str 
         code = (mcode or "").strip()
         return f"เบอร์โรงงานเดียวกัน {code}".strip()
     return "แนะนำอื่น"
+
+
+def _fmt_match_reason(evidence: str, sources: list[str] | None = None) -> str:
+    """Thai reason text for why a live substitute was suggested."""
+    raw = (evidence or "").strip()
+    if raw:
+        return (
+            raw.replace("PCODE↔PCODE=", "แท้=แท้ ")
+            .replace("PCODE↔MCODE=", "แท้=โรงงาน ")
+            .replace("MCODE↔MCODE=", "โรงงาน=โรงงาน ")
+            .replace("MCODE↔PCODE=", "โรงงาน=แท้ ")
+            .replace("PCODE=", "แท้ ")
+            .replace("MCODE=", "โรงงาน ")
+            .replace("CODE1=", "รหัส ")
+            .replace("SIZE=", "ขนาด ")
+            .replace("REMARKS→", "REMARKS→")
+        )
+    found = {str(src or "").strip() for src in (sources or []) if str(src or "").strip()}
+    if "pcode_x_mcode" in found:
+        return "แท้=โรงงาน"
+    if "mcode_x_pcode" in found:
+        return "โรงงาน=แท้"
+    if "pcode" in found:
+        return "เบอร์แท้เดียวกัน"
+    if "mcode" in found:
+        return "เบอร์โรงงานเดียวกัน"
+    if "code_size" in found:
+        return "รหัส+ขนาด"
+    if "remarks" in found:
+        return "REMARKS"
+    return ""
 
 
 def group_peer_hits(
@@ -98,14 +133,19 @@ def group_peer_hits(
         primary = str(hit.get("source") or "").strip()
         if primary and primary not in sources:
             sources.insert(0, primary)
+        reason = _fmt_match_reason(str(hit.get("evidence") or ""), sources)
         if code in rows:
             if hit.get("descr") and not rows[code].get("descr"):
                 rows[code]["descr"] = str(hit.get("descr") or "").strip()
+            if reason and not rows[code].get("reason"):
+                rows[code]["reason"] = reason
             continue
         rows[code] = {
             "bcode": code,
             "descr": str(hit.get("descr") or "").strip(),
             "sources": sources,
+            "evidence": str(hit.get("evidence") or "").strip(),
+            "reason": reason,
             "section": peer_section(sources, in_catalog=False),
         }
     grouped: dict[str, list[dict[str, Any]]] = {key: [] for key in _SECTION_ORDER}
@@ -233,6 +273,8 @@ def _decorate(
         "vendor_name": vendor_name,
         "suppliers": suppliers,
         "sources": list(row.get("sources") or []),
+        "evidence": str(row.get("evidence") or "").strip(),
+        "reason": str(row.get("reason") or "").strip(),
     }
 
 
