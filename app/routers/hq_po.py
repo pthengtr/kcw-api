@@ -41,7 +41,7 @@ from src.hq_po.service import (
     vendor_ordered_payload,
     vendor_search_payload,
 )
-from src.hq_po.pdf import build_sheet_pdf, content_disposition
+from src.hq_po.pdf import build_sheet_pdf, content_disposition, stash_sheet_pdf, take_sheet_pdf
 from src.hq_po.sheet import build_sheet_forms
 from src.hq_po.ui import APP, SESSION_COOKIE, page
 from src.staff_shell.auth import STAFF_COOKIE, identity_from_staff_cookie_for_app
@@ -412,6 +412,7 @@ def api_sheet(body: SheetBody, request: Request):
 
 @router.post("/api/sheet/pdf")
 def api_sheet_pdf(body: SheetPdfBody, request: Request):
+    """Build PDF and return a short-lived real URL (LINE cannot download blob:)."""
     _, err = _require_api(request)
     if err:
         return err
@@ -423,6 +424,23 @@ def api_sheet_pdf(body: SheetPdfBody, request: Request):
     except HqPoError as exc:
         status = 400 if exc.code in {"empty", "pdf_unavailable"} else 502
         return _error(exc, status)
+    token = stash_sheet_pdf(pdf, filename)
+    return {"url": f"/hq-po/api/sheet/pdf/{token}", "filename": filename}
+
+
+@router.get("/api/sheet/pdf/{token}")
+def api_sheet_pdf_get(token: str):
+    """Serve a stashed PDF. Token is the capability (works in external browser)."""
+    settings = _settings()
+    if not settings.hq_po_enabled:
+        return JSONResponse({"error": "disabled"}, status_code=404)
+    row = take_sheet_pdf(token)
+    if not row:
+        return JSONResponse(
+            {"error": "not_found", "message": "ลิงก์หมดอายุ กรุณากดเปิด PDF ใหม่"},
+            status_code=404,
+        )
+    pdf, filename = row
     return Response(
         content=pdf,
         media_type="application/pdf",
