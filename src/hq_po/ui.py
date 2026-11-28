@@ -3373,13 +3373,16 @@ document.getElementById("sheetPrint").onclick = () => {
 };
 window.addEventListener("afterprint", () => document.body.removeAttribute("data-print"));
 function openPdfInBrowser(url){
-  // Real https URL — blob:/<a download> triggers LINE's "ไม่รองรับการดาวน์โหลดไฟล์".
-  const abs = new URL(url, window.location.origin).href;
+  // Real http(s) URL — blob:/<a download> triggers LINE's "ไม่รองรับการดาวน์โหลดไฟล์".
+  const absUrl = new URL(url, window.location.origin);
+  const abs = absUrl.href;
   const ua = navigator.userAgent || "";
   if(/Line\//i.test(ua) && /Android/i.test(ua)){
     // Hand off to the system browser so Save / Share work outside LINE WebView.
+    // Match the page origin (http or https) — hardcoding https breaks LAN HTTP hosts.
+    const scheme = (absUrl.protocol || "http:").replace(/:$/, "") || "http";
     const bare = abs.replace(/^https?:\/\//i, "");
-    location.href = "intent://" + bare + "#Intent;scheme=https;action=android.intent.action.VIEW;end";
+    location.href = "intent://" + bare + "#Intent;scheme=" + scheme + ";action=android.intent.action.VIEW;end";
     return;
   }
   const preview = window.open(abs, "_blank", "noopener");
