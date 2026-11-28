@@ -438,6 +438,8 @@ def test_page_defaults_vendor_view():
     assert 'id="sheetPdf"' in html
     assert "function openPdfInBrowser" in html
     assert "intent://" in html
+    assert 'scheme=" + scheme + "' in html
+    assert "#Intent;scheme=https;action=android.intent.action.VIEW;end" not in html
     assert "createObjectURL" not in html
     assert "คัดลอกส่งฝ่ายขาย" not in html
     assert "พิมพ์ / คัดลอก" not in html
