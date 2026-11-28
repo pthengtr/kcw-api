@@ -6,9 +6,12 @@ import base64
 import logging
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -23,6 +26,12 @@ logger = logging.getLogger(__name__)
 _UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 _IMG_TAG = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
 _IMG_SRC = re.compile(r"""\bsrc=(["'])(https?://.*?)\1""", re.IGNORECASE)
+
+# Short-lived GET URLs so LINE / mobile can open, save, and share without blob downloads.
+_PDF_TTL_S = 600.0
+_PDF_MAX = 32
+_PDF_LOCK = threading.Lock()
+_PDF_STORE: dict[str, tuple[float, bytes, str]] = {}
 
 
 def sheet_pdf_filename(groups: list[dict[str, Any]]) -> str:
@@ -45,6 +54,42 @@ def content_disposition(filename: str) -> str:
     if ascii_name == filename:
         return f'inline; filename="{ascii_name}"'
     return f"inline; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
+
+
+def _prune_pdf_store(now: float) -> None:
+    expired = [key for key, (exp, _, _) in _PDF_STORE.items() if exp <= now]
+    for key in expired:
+        _PDF_STORE.pop(key, None)
+    while len(_PDF_STORE) >= _PDF_MAX:
+        oldest = min(_PDF_STORE.items(), key=lambda item: item[1][0])[0]
+        _PDF_STORE.pop(oldest, None)
+
+
+def stash_sheet_pdf(pdf: bytes, filename: str, *, ttl_s: float = _PDF_TTL_S) -> str:
+    """Store PDF bytes and return an opaque token for a short-lived GET URL."""
+    token = secrets.token_urlsafe(18)
+    now = time.time()
+    with _PDF_LOCK:
+        _prune_pdf_store(now)
+        _PDF_STORE[token] = (now + max(30.0, float(ttl_s)), pdf, filename)
+    return token
+
+
+def take_sheet_pdf(token: str) -> tuple[bytes, str] | None:
+    """Return (pdf, filename) while the token is still valid (multi-read)."""
+    key = (token or "").strip()
+    if not key:
+        return None
+    now = time.time()
+    with _PDF_LOCK:
+        row = _PDF_STORE.get(key)
+        if not row:
+            return None
+        exp, pdf, filename = row
+        if exp <= now:
+            _PDF_STORE.pop(key, None)
+            return None
+        return pdf, filename
 
 
 def wrap_sheet_document(fragment: str) -> str:

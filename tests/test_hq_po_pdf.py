@@ -4,6 +4,8 @@ from src.hq_po.pdf import (
     content_disposition,
     inline_remote_images,
     sheet_pdf_filename,
+    stash_sheet_pdf,
+    take_sheet_pdf,
     wrap_sheet_document,
 )
 
@@ -17,6 +19,16 @@ def test_sheet_pdf_filename_uses_po_number():
 
 def test_content_disposition_inline_ascii():
     assert content_disposition("HP6911-CD8B.pdf") == 'inline; filename="HP6911-CD8B.pdf"'
+
+
+def test_stash_sheet_pdf_roundtrip():
+    token = stash_sheet_pdf(b"%PDF-1.4 x", "HP6911-CD8B.pdf")
+    assert token
+    assert take_sheet_pdf("missing") is None
+    got = take_sheet_pdf(token)
+    assert got == (b"%PDF-1.4 x", "HP6911-CD8B.pdf")
+    # Multi-read within TTL — external browser / share may reload the URL.
+    assert take_sheet_pdf(token) == got
 
 
 def test_wrap_sheet_document_is_printable_html():

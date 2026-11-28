@@ -3372,57 +3372,38 @@ document.getElementById("sheetPrint").onclick = () => {
   window.print();
 };
 window.addEventListener("afterprint", () => document.body.removeAttribute("data-print"));
-function pdfFilenameFromHeader(header, fallback){
-  const raw = String(header || "");
-  const star = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(raw);
-  if(star){
-    try { return decodeURIComponent(star[1].trim().replace(/^"|"$/g, "")); }
-    catch (_err) { /* keep scanning */ }
+function openPdfInBrowser(url){
+  // Real https URL — blob:/<a download> triggers LINE's "ไม่รองรับการดาวน์โหลดไฟล์".
+  const abs = new URL(url, window.location.origin).href;
+  const ua = navigator.userAgent || "";
+  if(/Line\//i.test(ua) && /Android/i.test(ua)){
+    // Hand off to the system browser so Save / Share work outside LINE WebView.
+    const bare = abs.replace(/^https?:\/\//i, "");
+    location.href = "intent://" + bare + "#Intent;scheme=https;action=android.intent.action.VIEW;end";
+    return;
   }
-  const plain = /filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;]+)/i.exec(raw);
-  if(plain) return (plain[1] || plain[2] || "").trim().replace(/^"|"$/g, "") || fallback;
-  return fallback;
+  const preview = window.open(abs, "_blank", "noopener");
+  if(!preview) location.assign(abs);
 }
 async function openSheetPdf(){
   if(!state.forms){ alert("กำลังจัดใบสั่งซื้อ"); return; }
   // Do NOT open about:blank before fetch — LINE / mobile WebViews often navigate
   // the same window, so relative fetch then fails with "Failed to fetch".
   setBusy(true, "กำลังสร้าง PDF…");
-  let url = "";
   try {
     const res = await fetch(new URL("/hq-po/api/sheet/pdf", window.location.origin).href, {
       method:"POST",
       headers:{"Content-Type":"application/json"},
       body: JSON.stringify({ ...sheetPayload(), variant: state.variant }),
     });
+    const data = await res.json().catch(()=>({}));
     if(!res.ok){
-      const data = await res.json().catch(()=>({}));
       throw new Error(data.message || "สร้าง PDF ไม่สำเร็จ");
     }
-    const blob = await res.blob();
-    const name = pdfFilenameFromHeader(res.headers.get("Content-Disposition"), "PO.pdf");
-    const file = new File([blob], name, { type: "application/pdf" });
-    if(navigator.canShare && navigator.canShare({ files: [file] })){
-      try {
-        await navigator.share({ files: [file], title: name });
-        return;
-      } catch (shareErr) {
-        if(shareErr && shareErr.name === "AbortError") return;
-      }
+    if(!data.url){
+      throw new Error("สร้าง PDF ไม่สำเร็จ");
     }
-    url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = name;
-    a.rel = "noopener";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    const preview = window.open(url, "_blank", "noopener");
-    if(!preview){
-      // Popup blocked — download above still provides the named PDF.
-    }
-    setTimeout(() => { if(url) URL.revokeObjectURL(url); }, 120000);
+    openPdfInBrowser(data.url);
   } catch (err) {
     const msg = String((err && err.message) || "");
     alert(
