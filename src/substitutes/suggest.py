@@ -3,8 +3,9 @@
 Signals (suggestion only — never gates ส่งแทน):
   - remarks: directed REMARKS “use BCODE instead”
   - code_size: same CODE1 + exact SIZE1/2/3
-  - pcode: same OEM / เบอร์แท้
-  - mcode: same factory / เบอร์โรงงาน
+  - part numbers: เบอร์แท้ / เบอร์โรงงาน across all 4 compare cases
+    (แท้=แท้, โรงงาน=โรงงาน, แท้=โรงงาน, โรงงาน=แท้), ignoring
+    hyphen / space / case
 """
 
 from __future__ import annotations
@@ -23,12 +24,21 @@ from src.substitutes.enrich import EngineFactory, enrich_member_rows
 
 logger = logging.getLogger(__name__)
 
-SOURCE_PRIORITY = {"remarks": 0, "code_size": 1, "pcode": 2, "mcode": 3}
+SOURCE_PRIORITY = {
+    "remarks": 0,
+    "code_size": 1,
+    "pcode": 2,
+    "mcode": 3,
+    "pcode_x_mcode": 4,
+    "mcode_x_pcode": 5,
+}
 SOURCE_LABELS = {
     "remarks": "REMARKS",
     "code_size": "รหัส+ขนาด",
-    "pcode": "PCODE",
-    "mcode": "MCODE",
+    "pcode": "เบอร์แท้",
+    "mcode": "เบอร์โรงงาน",
+    "pcode_x_mcode": "แท้=โรงงาน",
+    "mcode_x_pcode": "โรงงาน=แท้",
 }
 
 _PEER_CAP = 8
@@ -66,6 +76,24 @@ def is_clean_part_number(code: str) -> bool:
     if _DIRTY_PN.search(c):
         return False
     return True
+
+
+def normalize_part_number(code: str) -> str:
+    """Compare key: drop hyphens/spaces, fold case. Empty in → empty out."""
+    c = (code or "").strip()
+    if not c:
+        return ""
+    return re.sub(r"[-\s]+", "", c).upper()
+
+
+def _norm_sql_expr(column: str) -> str:
+    """SQL Server expression matching normalize_part_number for PCODE/MCODE."""
+    assert column in ("PCODE", "MCODE")
+    return (
+        "UPPER(REPLACE(REPLACE("
+        f"LTRIM(RTRIM(CONVERT(nvarchar(80), COALESCE({column}, N'')))), "
+        "N'-', N''), N' ', N''))"
+    )
 
 
 def extract_remarks_peers(source_bcode: str, remarks: str) -> list[str]:
@@ -269,6 +297,7 @@ def _find_cross_code_peers(
     get_engine: EngineFactory = get_site_engine,
     limit: int = _PEER_CAP,
 ) -> list[dict[str, Any]]:
+    """Legacy same-column exact match (kept for injectable test hooks)."""
     assert field in ("PCODE", "MCODE")
     val = (value or "").strip()
     if not is_clean_part_number(val):
@@ -308,6 +337,140 @@ def _find_cross_code_peers(
     ]
 
 
+def _query_peers_by_norm_part(
+    *,
+    source_bcode: str,
+    norm: str,
+    get_engine: EngineFactory = get_site_engine,
+    limit: int = _PEER_CAP,
+) -> list[dict[str, Any]]:
+    """Rows whose PCODE or MCODE normalizes to *norm* (either column)."""
+    if not norm:
+        return []
+    try:
+        engine = get_engine("hq")
+    except Exception:
+        return []
+    # Fetch extra rows: one query covers both columns; merge still applies cap.
+    sql_lim = max(int(limit) * 4, 16)
+    sql = text(
+        f"""
+        SELECT TOP (:lim)
+          LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) AS bcode,
+          LTRIM(RTRIM(CONVERT(nvarchar(200), COALESCE(DESCR, '')))) AS descr,
+          LTRIM(RTRIM(CONVERT(nvarchar(80), COALESCE(PCODE, '')))) AS pcode,
+          LTRIM(RTRIM(CONVERT(nvarchar(80), COALESCE(MCODE, '')))) AS mcode
+        FROM dbo.ICMAS WITH (NOLOCK)
+        WHERE LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) <> :src
+          AND (
+            {_norm_sql_expr("PCODE")} = :norm
+            OR {_norm_sql_expr("MCODE")} = :norm
+          )
+        ORDER BY BCODE
+        """
+    )
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(
+                sql,
+                {"src": source_bcode.strip(), "norm": norm, "lim": sql_lim},
+            ).mappings().all()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("normalized part-number peer query failed: %s", exc)
+        return []
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        code = str(r.get("bcode") or "").strip()
+        if not code:
+            continue
+        out.append(
+            {
+                "bcode": code,
+                "descr": str(r.get("descr") or "").strip(),
+                "pcode": str(r.get("pcode") or "").strip(),
+                "mcode": str(r.get("mcode") or "").strip(),
+            }
+        )
+    return out
+
+
+def _part_number_match_tags(
+    *,
+    source_side: str,
+    source_raw: str,
+    peer_pcode: str,
+    peer_mcode: str,
+    norm: str,
+) -> list[tuple[str, str]]:
+    """Map a peer row to (source_tag, evidence) for the four compare cases."""
+    tags: list[tuple[str, str]] = []
+    peer_p_norm = normalize_part_number(peer_pcode)
+    peer_m_norm = normalize_part_number(peer_mcode)
+    raw = (source_raw or "").strip()
+    if source_side == "pcode":
+        if peer_p_norm == norm:
+            tags.append(("pcode", f"PCODE↔PCODE={raw}"))
+        if peer_m_norm == norm:
+            tags.append(("pcode_x_mcode", f"PCODE↔MCODE={raw}"))
+    elif source_side == "mcode":
+        if peer_m_norm == norm:
+            tags.append(("mcode", f"MCODE↔MCODE={raw}"))
+        if peer_p_norm == norm:
+            tags.append(("mcode_x_pcode", f"MCODE↔PCODE={raw}"))
+    return tags
+
+
+def _collect_part_number_hits(
+    *,
+    source_bcode: str,
+    pcode: str,
+    mcode: str,
+    get_engine: EngineFactory = get_site_engine,
+    limit: int = _PEER_CAP,
+) -> list[dict[str, Any]]:
+    """Four-case part-number match; skip empty; ignore hyphen/space/case."""
+    sides: list[tuple[str, str, str]] = []
+    for side, raw in (("pcode", pcode), ("mcode", mcode)):
+        raw_s = (raw or "").strip()
+        if not is_clean_part_number(raw_s):
+            continue
+        norm = normalize_part_number(raw_s)
+        if not norm:
+            continue
+        sides.append((side, raw_s, norm))
+
+    by_norm: dict[str, list[tuple[str, str]]] = {}
+    for side, raw_s, norm in sides:
+        by_norm.setdefault(norm, []).append((side, raw_s))
+
+    hits: list[dict[str, Any]] = []
+    for norm, side_raws in by_norm.items():
+        rows = _query_peers_by_norm_part(
+            source_bcode=source_bcode,
+            norm=norm,
+            get_engine=get_engine,
+            limit=limit,
+        )
+        for row in rows:
+            for side, raw_s in side_raws:
+                for tag, evid in _part_number_match_tags(
+                    source_side=side,
+                    source_raw=raw_s,
+                    peer_pcode=str(row.get("pcode") or ""),
+                    peer_mcode=str(row.get("mcode") or ""),
+                    norm=norm,
+                ):
+                    hits.append(
+                        {
+                            "bcode": row["bcode"],
+                            "descr": row.get("descr") or "",
+                            "source": tag,
+                            "evidence": evid,
+                        }
+                    )
+    return hits
+
+
 def collect_suggestion_hits(
     source: dict[str, Any],
     *,
@@ -345,23 +508,34 @@ def collect_suggestion_hits(
         )
     )
 
-    pc_fn = find_pcode or (
-        lambda **kw: _find_cross_code_peers(
-            field="PCODE", source_tag="pcode", get_engine=get_engine, limit=cap, **kw
+    if find_pcode is not None or find_mcode is not None:
+        # Injectable hooks (tests / custom callers) keep the old per-column path.
+        pc_fn = find_pcode or (
+            lambda **kw: _find_cross_code_peers(
+                field="PCODE", source_tag="pcode", get_engine=get_engine, limit=cap, **kw
+            )
         )
-    )
-    hits.extend(
-        pc_fn(source_bcode=bcode, value=str(source.get("pcode") or ""))
-    )
-
-    mc_fn = find_mcode or (
-        lambda **kw: _find_cross_code_peers(
-            field="MCODE", source_tag="mcode", get_engine=get_engine, limit=cap, **kw
+        hits.extend(
+            pc_fn(source_bcode=bcode, value=str(source.get("pcode") or ""))
         )
-    )
-    hits.extend(
-        mc_fn(source_bcode=bcode, value=str(source.get("mcode") or ""))
-    )
+        mc_fn = find_mcode or (
+            lambda **kw: _find_cross_code_peers(
+                field="MCODE", source_tag="mcode", get_engine=get_engine, limit=cap, **kw
+            )
+        )
+        hits.extend(
+            mc_fn(source_bcode=bcode, value=str(source.get("mcode") or ""))
+        )
+    else:
+        hits.extend(
+            _collect_part_number_hits(
+                source_bcode=bcode,
+                pcode=str(source.get("pcode") or ""),
+                mcode=str(source.get("mcode") or ""),
+                get_engine=get_engine,
+                limit=cap,
+            )
+        )
 
     return merge_suggestion_hits(
         [h for h in hits if str(h.get("bcode") or "").strip() != bcode],

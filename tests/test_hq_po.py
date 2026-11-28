@@ -885,6 +885,20 @@ def test_peer_groups_keep_catalog_ahead_of_part_numbers():
             {"bcode": "C3", "source": "pcode", "sources": ["pcode", "mcode"], "descr": "oem"},
             {"bcode": "D4", "source": "mcode", "sources": ["mcode"], "descr": "factory"},
             {"bcode": "E5", "source": "remarks", "sources": ["remarks"], "descr": "note"},
+            {
+                "bcode": "F6",
+                "source": "pcode_x_mcode",
+                "sources": ["pcode_x_mcode"],
+                "descr": "cross",
+                "evidence": "PCODE↔MCODE=011-684",
+            },
+            {
+                "bcode": "G7",
+                "source": "mcode_x_pcode",
+                "sources": ["mcode_x_pcode"],
+                "descr": "cross2",
+                "evidence": "MCODE↔PCODE=FAC-1",
+            },
         ],
         pcode="OEM-1",
         mcode="FAC-1",
@@ -893,8 +907,10 @@ def test_peer_groups_keep_catalog_ahead_of_part_numbers():
     assert groups[0]["label"] == "กลุ่มทดแทน"
     assert [line["bcode"] for line in groups[0]["lines"]] == ["B2"]
     assert groups[1]["label"] == "เบอร์แท้เดียวกัน OEM-1"
-    assert [line["bcode"] for line in groups[1]["lines"]] == ["C3"]
-    assert [line["bcode"] for line in groups[2]["lines"]] == ["D4"]
+    assert [line["bcode"] for line in groups[1]["lines"]] == ["C3", "F6"]
+    assert groups[1]["lines"][1]["reason"] == "แท้=โรงงาน 011-684"
+    assert [line["bcode"] for line in groups[2]["lines"]] == ["D4", "G7"]
+    assert groups[2]["lines"][1]["reason"] == "โรงงาน=แท้ FAC-1"
     assert [line["bcode"] for line in groups[3]["lines"]] == ["E5"]
 
 

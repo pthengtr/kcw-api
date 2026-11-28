@@ -562,6 +562,19 @@ function fmtLocation(row){
   const cur = (row && row.location || "").trim();
   return cur ? `<div class="meta">ที่เก็บ ${escText(cur)}</div>` : "";
 }
+function fmtSuggestEvidence(p){
+  const raw = (p && p.evidence || "").trim();
+  if(!raw) return "";
+  return raw
+    .replace(/PCODE↔PCODE=/gi, "แท้=แท้ ")
+    .replace(/PCODE↔MCODE=/gi, "แท้=โรงงาน ")
+    .replace(/MCODE↔MCODE=/gi, "โรงงาน=โรงงาน ")
+    .replace(/MCODE↔PCODE=/gi, "โรงงาน=แท้ ")
+    .replace(/\bPCODE=/gi, "แท้ ")
+    .replace(/\bMCODE=/gi, "โรงงาน ")
+    .replace(/\bCODE1=/gi, "รหัส ")
+    .replace(/\bSIZE=/gi, "ขนาด ");
+}
 function fmtSubsHint(row){
   const peers = row && (Array.isArray(row.suggestions) ? row.suggestions
     : (Array.isArray(row.substitutes) ? row.substitutes : []));
@@ -569,12 +582,14 @@ function fmtSubsHint(row){
   const bits = peers.slice(0, 6).map(p=>{
     const src = (p.source_label || p.source || "").trim();
     const badge = src ? `<span class="badge">${escText(src)}</span> ` : "";
+    const evid = fmtSuggestEvidence(p);
+    const evidBit = evid ? ` · ${escText(evid)}` : "";
     const hq = p.hq_qtyoh2 != null ? p.hq_qtyoh2 : "—";
     const syp = p.syp_qtyoh2 != null ? p.syp_qtyoh2 : "—";
     const l1 = p.hq_l1 ? " L-1" : "";
-    return `${badge}${escText(p.bcode)} ${escText(String(p.descr||"").slice(0,28))} (HQ ${escText(hq)} / SYP ${escText(syp)}${l1})`;
+    return `${badge}${escText(p.bcode)} ${escText(String(p.descr||"").slice(0,28))}${evidBit} (HQ ${escText(hq)} / SYP ${escText(syp)}${l1})`;
   });
-  return `<div class="meta" style="color:var(--accent,#c9a227)">แนะนำทดแทน: ${bits.join(" · ")}</div>`;
+  return `<div class="meta" style="color:var(--accent,#c9a227)">แนะนำทดแทน (ตรวจก่อนใช้): ${bits.join(" · ")}</div>`;
 }
 function fmtDescr(row){
   return `${escText((row && row.descr) || "")}${fmtBrand(row)}${fmtOemCodes(row)}${fmtModel(row)}${fmtLocation(row)}${fmtSubsHint(row)}`;

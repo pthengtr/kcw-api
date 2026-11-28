@@ -2600,6 +2600,10 @@ function fmtSuggestEvidence(p) {
   const raw = (p && p.evidence || "").trim();
   if (!raw) return "";
   return raw
+    .replace(/PCODE↔PCODE=/gi, "แท้=แท้ ")
+    .replace(/PCODE↔MCODE=/gi, "แท้=โรงงาน ")
+    .replace(/MCODE↔MCODE=/gi, "โรงงาน=โรงงาน ")
+    .replace(/MCODE↔PCODE=/gi, "โรงงาน=แท้ ")
     .replace(/\bPCODE=/gi, "แท้ ")
     .replace(/\bMCODE=/gi, "โรงงาน ")
     .replace(/\bCODE1=/gi, "รหัส ")
@@ -2969,6 +2973,10 @@ function render(data, suggestions){
     html += "<div class='card'><h3 style='margin:.2rem 0'>แนะนำทดแทน (ยังไม่ยืนยัน)</h3>"
       + suggestions.map(s => {
           const evid = (s.evidence||"").trim()
+            .replace(/PCODE↔PCODE=/gi, "แท้=แท้ ")
+            .replace(/PCODE↔MCODE=/gi, "แท้=โรงงาน ")
+            .replace(/MCODE↔MCODE=/gi, "โรงงาน=โรงงาน ")
+            .replace(/MCODE↔PCODE=/gi, "โรงงาน=แท้ ")
             .replace(/\bPCODE=/gi, "แท้ ")
             .replace(/\bMCODE=/gi, "โรงงาน ")
             .replace(/\bCODE1=/gi, "รหัส ")

@@ -779,6 +779,7 @@ def test_live_suggest_remarks_code_size_pcode_mcode_merge():
         extract_remarks_peers,
         is_clean_part_number,
         merge_suggestion_hits,
+        normalize_part_number,
         suggest_for_bcode,
     )
 
@@ -788,6 +789,11 @@ def test_live_suggest_remarks_code_size_pcode_mcode_merge():
     assert is_clean_part_number("203-07150B") is True
     assert is_clean_part_number("ราคา 09/2008") is False
     assert is_clean_part_number("") is False
+    assert normalize_part_number("011-684") == "011684"
+    assert normalize_part_number("011 684") == "011684"
+    assert normalize_part_number("oem-Ab") == "OEMAB"
+    assert normalize_part_number("") == ""
+    assert normalize_part_number("   ") == ""
 
     source = {
         "bcode": "10000001",
@@ -856,6 +862,146 @@ def test_live_suggest_remarks_code_size_pcode_mcode_merge():
         get_engine=fake_engine,
     )
     assert {p["bcode"] for p in out} >= {"20000001", "30000001", "40000001", "50000001"}
+
+
+def test_part_number_four_case_normalize_and_dedupe():
+    """Ops: 4 compare cases, ignore hyphen/space/case, skip empty, no dup bcode."""
+    from unittest.mock import patch
+
+    from src.substitutes.suggest import (
+        SOURCE_LABELS,
+        _collect_part_number_hits,
+        _part_number_match_tags,
+        collect_suggestion_hits,
+        merge_suggestion_hits,
+    )
+
+    assert _part_number_match_tags(
+        source_side="pcode",
+        source_raw="011-684",
+        peer_pcode="011684",
+        peer_mcode="",
+        norm="011684",
+    ) == [("pcode", "PCODE↔PCODE=011-684")]
+    assert _part_number_match_tags(
+        source_side="pcode",
+        source_raw="011-684",
+        peer_pcode="",
+        peer_mcode="011 684",
+        norm="011684",
+    ) == [("pcode_x_mcode", "PCODE↔MCODE=011-684")]
+    assert _part_number_match_tags(
+        source_side="mcode",
+        source_raw="FAC-99",
+        peer_pcode="",
+        peer_mcode="fac99",
+        norm="FAC99",
+    ) == [("mcode", "MCODE↔MCODE=FAC-99")]
+    assert _part_number_match_tags(
+        source_side="mcode",
+        source_raw="FAC-99",
+        peer_pcode="fac99",
+        peer_mcode="",
+        norm="FAC99",
+    ) == [("mcode_x_pcode", "MCODE↔PCODE=FAC-99")]
+
+    assert SOURCE_LABELS["pcode_x_mcode"] == "แท้=โรงงาน"
+    assert SOURCE_LABELS["mcode_x_pcode"] == "โรงงาน=แท้"
+
+    def fake_engine(_site):
+        raise RuntimeError("no sql")
+
+    assert (
+        _collect_part_number_hits(
+            source_bcode="A1",
+            pcode="",
+            mcode="ราคา 09/2008",
+            get_engine=fake_engine,
+        )
+        == []
+    )
+
+    peer_rows = {
+        "011684": [
+            {
+                "bcode": "20000001",
+                "descr": "peer oem col",
+                "pcode": "011684",
+                "mcode": "",
+            },
+            {
+                "bcode": "20000002",
+                "descr": "peer factory col",
+                "pcode": "",
+                "mcode": "011-684",
+            },
+            {
+                "bcode": "20000002",
+                "descr": "peer factory col",
+                "pcode": "",
+                "mcode": "011 684",
+            },
+        ],
+        "FAC99999": [
+            {
+                "bcode": "30000001",
+                "descr": "factory same",
+                "pcode": "",
+                "mcode": "fac-99999",
+            },
+            {
+                "bcode": "30000002",
+                "descr": "factory on oem col",
+                "pcode": "FAC99999",
+                "mcode": "",
+            },
+        ],
+    }
+
+    def fake_query(*, source_bcode, norm, get_engine=None, limit=8):
+        assert source_bcode == "10000001"
+        return list(peer_rows.get(norm) or [])
+
+    with patch(
+        "src.substitutes.suggest._query_peers_by_norm_part",
+        side_effect=fake_query,
+    ):
+        hits = _collect_part_number_hits(
+            source_bcode="10000001",
+            pcode="011-684",
+            mcode="FAC-99999",
+            get_engine=fake_engine,
+        )
+    by_src = {(h["bcode"], h["source"]): h for h in hits}
+    assert ("20000001", "pcode") in by_src
+    assert ("20000002", "pcode_x_mcode") in by_src
+    assert ("30000001", "mcode") in by_src
+    assert ("30000002", "mcode_x_pcode") in by_src
+
+    merged = merge_suggestion_hits(hits, cap=20)
+    codes = [h["bcode"] for h in merged]
+    assert len(codes) == len(set(codes))
+    assert set(codes) == {"20000001", "20000002", "30000001", "30000002"}
+
+    source = {
+        "bcode": "10000001",
+        "remarks": "",
+        "code1": "",
+        "size1": "",
+        "size2": "",
+        "size3": "",
+        "pcode": "011-684",
+        "mcode": "",
+    }
+    with patch(
+        "src.substitutes.suggest._query_peers_by_norm_part",
+        side_effect=fake_query,
+    ):
+        live = collect_suggestion_hits(source, get_engine=fake_engine, cap=8)
+    assert {h["bcode"] for h in live} == {"20000001", "20000002"}
+    reasons = {h["bcode"]: h["evidence"] for h in live}
+    assert "PCODE↔PCODE=" in reasons["20000001"]
+    assert "PCODE↔MCODE=" in reasons["20000002"]
 
 
 def test_ship_as_rejects_live_only_peer_not_in_catalog():

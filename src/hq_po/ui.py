@@ -2507,6 +2507,7 @@ function peerLText(line){
 }
 function peerLineHtml(owner, line, section){
   const bits = [];
+  if(line.reason) bits.push(line.reason);
   if(line.model) bits.push("รุ่น " + line.model);
   if(line.brand) bits.push("ยี่ห้อ " + line.brand);
   if(line.vendor_name || line.vendor) bits.push("เจ้าสั่ง " + (line.vendor_name || line.vendor));
@@ -2527,7 +2528,9 @@ function peerPanelHtml(row){
   return groups.map(g => {
     const note = g.key === "location"
       ? `<div class="meta">ตรวจก่อนเลือก — สินค้าใน Location เดียวกันอาจไม่ได้ใช้ทดแทนกันทุกตัว</div>`
-      : "";
+      : (g.key === "pcode" || g.key === "mcode" || g.key === "other"
+        ? `<div class="meta">ตรวจก่อนเลือก — แนะนำจากเบอร์อะไหล่ ยังไม่ยืนยันกลุ่มทดแทน</div>`
+        : "");
     return `<div class="peer-sec"><div class="meta">${esc(g.label||"")}</div>${note}${(g.lines||[]).map(line => peerLineHtml(row, line, g.key)).join("")}</div>`;
   }).join("");
 }
