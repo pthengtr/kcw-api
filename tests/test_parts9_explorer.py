@@ -307,9 +307,13 @@ def test_product_search_matches_pcode_mcode_and_code1():
     assert "CODE1" in sql
     assert "LOCATION1" in sql
     assert "LOCATION2" in sql
+    assert "REMARKS" in sql
+    assert ":t0n" in sql
     sized = _term_match_sql("sz1", include_size_slot=1)
     assert "SIZE1" in sized
     assert "PCODE LIKE :sz1" in sized
+    primary = _term_match_sql("t0", include_remarks=False)
+    assert "REMARKS" not in primary
 
 
 def test_product_search_includes_acode_column():
@@ -317,6 +321,101 @@ def test_product_search_includes_acode_column():
 
     assert "ACODE" in PRODUCT_COLS
     assert "OEM" in PRODUCT_COLS
+    assert "REMARKS" in PRODUCT_COLS
+
+
+def test_normalize_part_token_strips_dash_and_space():
+    from src.parts9_explorer.search import _normalize_part_token
+
+    assert _normalize_part_token("123-456 78") == "12345678"
+    assert _normalize_part_token("  AB-12 ") == "AB12"
+
+
+def test_search_products_includes_remarks_and_ranks_lower(monkeypatch):
+    from src.parts9_explorer.search import search_products
+
+    captured: dict = {}
+
+    class FakeResult:
+        def mappings(self):
+            return self
+
+        def all(self):
+            return []
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params):
+            captured["sql"] = str(sql)
+            captured["params"] = dict(params)
+            return FakeResult()
+
+    class FakeEngine:
+        def connect(self):
+            return FakeConn()
+
+    monkeypatch.setattr(
+        "src.parts9_explorer.search.get_site_engine",
+        lambda site: FakeEngine(),
+    )
+    search_products("33740-80290", site="hq", sort="relevance")
+    sql = captured["sql"]
+    params = captured["params"]
+    assert "REMARKS" in sql
+    assert "_MATCH_VIA_REMARKS" in sql
+    assert "ELSE 4 END" in sql
+    assert params["t0"] == "%33740-80290%"
+    assert params["t0n"] == "%3374080290%"
+
+    # Digit BCODE-prefix path also OR-matches REMARKS (no duplicates via single SELECT).
+    search_products("15001234", site="hq", sort="relevance")
+    sql = captured["sql"]
+    assert "REMARKS" in sql
+    assert captured["params"]["bcode_any"] == "%15001234%"
+    assert captured["params"]["bcode_anyn"] == "%15001234%"
+
+
+def test_serialize_product_remarks_only_when_matched_via_remarks():
+    from src.parts9_explorer.search import _serialize_product
+
+    base = {
+        "BCODE": "15001234",
+        "DESCR": "ลูกปืน",
+        "PCODE": "",
+        "MCODE": "",
+        "BRAND": "",
+        "MODEL": "",
+        "ACODE": "",
+        "CODE1": "I",
+        "SIZE1": "",
+        "SIZE2": "",
+        "SIZE3": "",
+        "UI1": "ลูก",
+        "UI2": "",
+        "MTP2": None,
+        "QTYOH2": 1,
+        "QTYMIN": 0,
+        "QTYGET": 0,
+        "LOCATION1": "",
+        "LOCATION2": "",
+        "CANCELED": "N",
+        "OEM": "",
+        "VENDOR": "",
+        "REMARKS": "เบอร์เพิ่ม 33740-80290",
+        "_MATCH_VIA_REMARKS": 1,
+    }
+    hit = _serialize_product(base, site="hq")
+    assert hit["matched_via_remarks"] is True
+    assert "33740-80290" in hit["remarks"]
+
+    primary = _serialize_product({**base, "_MATCH_VIA_REMARKS": 0}, site="hq")
+    assert primary["matched_via_remarks"] is False
+    assert primary["remarks"] == ""
 
 
 def test_serialize_product_includes_acode():
@@ -636,6 +735,9 @@ def test_explorer_page_mentions_oem_and_code1():
     assert "MCODE" in html
     assert "p.model" in html
     assert "function sizeBits" in html
+    assert "หมายเหตุ" in html
+    assert "function highlightRemark" in html
+    assert "matched_via_remarks" in html
 
 
 def test_pack_note_only_pv_uses_noteno():

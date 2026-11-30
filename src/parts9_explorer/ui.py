@@ -283,7 +283,7 @@ main {
   max-height:2.7em; /* 2 × line-height 1.35; keeps table-cell layout intact */
 }
 .results-table .cell-code { font-weight:500; }
-.results-table .cell-name { font-weight:400; }
+.results-table .cell-name { font-weight:400; max-height:4.4em; } /* room for remarks hit line */
 .results-table .cell-pcode, .results-table .cell-mcode {
   font-variant-numeric:tabular-nums; font-weight:400;
 }
@@ -313,6 +313,15 @@ main {
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis; line-height:1.3;
 }
 .card.compact .c-meta { font-size:.72rem; color:var(--muted); line-height:1.35; min-width:0; }
+.card.compact .c-remark, .results-table .cell-remark {
+  font-size:.72rem; color:var(--muted); line-height:1.35; margin-top:.12rem;
+  max-height:2.7em; overflow:hidden; word-break:break-word; overflow-wrap:anywhere;
+}
+.card.compact .c-remark mark, .results-table .cell-remark mark,
+.remark-hit mark {
+  background:color-mix(in srgb, var(--acc) 28%, transparent);
+  color:inherit; padding:0 .1em; border-radius:.15rem;
+}
 .card.compact .c-price {
   display:flex; flex-direction:column; align-items:flex-end; gap:.05rem;
   text-align:right; align-self:start; white-space:nowrap;
@@ -695,7 +704,7 @@ h3 { font-size:.95rem; margin:1rem 0 .35rem; color:var(--heading); }
   <div class="search-panel" id="searchPanel">
   <form class="search-form" id="f" onsubmit="go(event); return false;">
     <div class="search-main">
-      <input id="q" type="search" enterkeyhint="search" autocomplete="off" placeholder="รหัสสินค้า / เบอร์แท้ / เบอร์โรงงาน / ชื่อย่อ ACODE / ที่เก็บ / I K C ซีล 31 46 / ยี่ห้อ" autofocus />
+      <input id="q" type="search" enterkeyhint="search" autocomplete="off" placeholder="รหัสสินค้า / เบอร์แท้ / เบอร์โรงงาน / หมายเหตุ / ชื่อย่อ ACODE / ที่เก็บ / I K C ซีล 31 46 / ยี่ห้อ" autofocus />
       <div class="product-filters" id="productFilters">
         <label class="field" id="categoryField" for="category">
           <span class="field-lbl">หมวดสินค้า</span>
@@ -857,6 +866,76 @@ function esc(s) {
     return "&#39;";
   });
 }
+function normPartToken(s) {
+  return String(s == null ? "" : s).replace(/[-\s]+/g, "").toUpperCase();
+}
+function highlightRemark(text, query) {
+  const raw = String(text == null ? "" : text);
+  if (!raw) return "";
+  const q = String(query == null ? "" : query).trim();
+  if (!q) return esc(raw);
+  const terms = q.split(/\s+/).filter(Boolean);
+  // Prefer longest term first so overlapping part-number hits stay coherent.
+  terms.sort((a, b) => b.length - a.length);
+  const upper = raw.toUpperCase();
+  const normHay = normPartToken(raw);
+  const ranges = [];
+  function addRange(start, end) {
+    if (start < 0 || end <= start) return;
+    for (const r of ranges) {
+      if (!(end <= r[0] || start >= r[1])) return;
+    }
+    ranges.push([start, end]);
+  }
+  function mapNormHit(hit, nLen) {
+    let origStart = -1, origEnd = -1, seen = 0;
+    for (let oi = 0; oi < raw.length; oi++) {
+      if (/[-\s]/.test(raw[oi])) continue;
+      if (seen === hit && origStart < 0) origStart = oi;
+      seen++;
+      if (seen === hit + nLen) { origEnd = oi + 1; break; }
+    }
+    if (origStart >= 0 && origEnd > origStart) addRange(origStart, origEnd);
+  }
+  for (const term of terms) {
+    const lit = term.toUpperCase();
+    let from = 0;
+    while (from < upper.length) {
+      const i = upper.indexOf(lit, from);
+      if (i < 0) break;
+      addRange(i, i + term.length);
+      from = i + term.length;
+    }
+    // Also match ignoring hyphens/spaces (same flexibility as part-number search).
+    const nTerm = normPartToken(term);
+    if (nTerm.length >= 2) {
+      let ni = 0;
+      while (ni < normHay.length) {
+        const hit = normHay.indexOf(nTerm, ni);
+        if (hit < 0) break;
+        mapNormHit(hit, nTerm.length);
+        ni = hit + nTerm.length;
+      }
+    }
+  }
+  if (!ranges.length) return esc(raw);
+  ranges.sort((a, b) => a[0] - b[0]);
+  let out = "", cursor = 0;
+  for (const [a, b] of ranges) {
+    out += esc(raw.slice(cursor, a)) + "<mark>" + esc(raw.slice(a, b)) + "</mark>";
+    cursor = b;
+  }
+  out += esc(raw.slice(cursor));
+  return out;
+}
+function remarksHitHtml(p) {
+  if (!p || !p.matched_via_remarks) return "";
+  const rem = String(p.remarks || "").trim();
+  if (!rem) return "";
+  const q = (typeof currentQuery === "function") ? currentQuery() : (($("q") && $("q").value) || "");
+  return "<div class='remark-hit cell-remark c-remark'>หมายเหตุ "
+    + highlightRemark(rem, q) + "</div>";
+}
 function colTh(k) { return COL_TH[k] || k; }
 function money(v) {
   const n = Number(String(v == null ? "" : v).replace(/,/g,""));
@@ -978,10 +1057,12 @@ function markActiveResult(i) {
 function productRowHtml(p, i) {
   const s = productStockFields(p);
   const priceTxt = s.price1 != null ? Number(s.price1).toLocaleString("th-TH") : "—";
+  const remHtml = remarksHitHtml(p);
+  const nameCell = esc(p.descr||"—") + (remHtml || "");
   return "<tr class='result-sel' data-pi='"+i+"' onclick='showP("+i+")'>"
     +"<td class='cell-code' title='"+esc(p.bcode||"")+"'>"+esc(p.bcode)
     +(p.do_not_restock?" <span class='badge'>ไม่สั่งเพิ่ม</span>":"")+"</td>"
-    +"<td class='cell-name' title='"+esc(p.descr||"")+"'>"+esc(p.descr||"—")+"</td>"
+    +"<td class='cell-name' title='"+esc(p.descr||"")+"'>"+nameCell+"</td>"
     +"<td class='cell-clip cell-model' title='"+esc(p.model||"")+"'>"+esc(p.model||"")+"</td>"
     +"<td class='cell-clip cell-brand' title='"+esc(p.brand||"")+"'>"+esc(p.brand||"")+"</td>"
     +"<td class='cell-pcode' title='"+esc(p.pcode||"")+"'>"+esc(p.pcode||"")+"</td>"
@@ -1019,6 +1100,7 @@ function productCardHtml(p, i) {
     +(metaBits.length && codes.length ? "<br/>" : "")
     +(codes.length ? esc(codes.join(" · ")) : "")
     +"</div>"
+    +(remarksHitHtml(p) || "")
     +priceHtml
     +(stock ? "<div class='c-stock'>"+stock+"</div>" : "")
     +"</button>";

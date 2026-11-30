@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -55,7 +56,8 @@ PRODUCT_COLS = """
   UPPER(LTRIM(RTRIM(COALESCE(OEM,'')))) AS OEM,
   LTRIM(RTRIM(COALESCE(LOCATION1,''))) AS LOCATION1,
   LTRIM(RTRIM(COALESCE(LOCATION2,''))) AS LOCATION2,
-  LTRIM(RTRIM(COALESCE(CANCELED,''))) AS CANCELED
+  LTRIM(RTRIM(COALESCE(CANCELED,''))) AS CANCELED,
+  LTRIM(RTRIM(CONVERT(nvarchar(4000), COALESCE(CONVERT(nvarchar(4000), REMARKS), N'')))) AS REMARKS
 """
 
 # Allowed product-search sort keys (UI + API).
@@ -85,8 +87,16 @@ _PRICE_SORT_EXPR = _numeric_sort_expr("PRICE1", missing="NULL")
 _QTY_SORT_EXPR = _numeric_sort_expr("QTYOH2", missing="0")
 
 
-def _product_order_sql(sort: str | None) -> tuple[str, bool]:
-    """Return (ORDER BY clause, needs_relevance_params)."""
+def _product_order_sql(
+    sort: str | None,
+    *,
+    primary_match_sql: str | None = None,
+) -> tuple[str, bool]:
+    """Return (ORDER BY clause, needs_relevance_params).
+
+    When primary_match_sql is set, remarks-only hits rank below BCODE/PCODE/MCODE
+    and other primary-field matches (ticket: remarks are lower priority).
+    """
     key = (sort or "relevance").strip().lower()
     if key not in PRODUCT_SORT_KEYS:
         key = "relevance"
@@ -118,6 +128,15 @@ def _product_order_sql(sort: str | None) -> tuple[str, bool]:
         return "ORDER BY " + _QTY_SORT_EXPR + " ASC, BCODE", False
     if key == "qty_desc":
         return "ORDER BY " + _QTY_SORT_EXPR + " DESC, BCODE", False
+    if primary_match_sql:
+        return (
+            "ORDER BY CASE WHEN LTRIM(RTRIM(BCODE)) = :exact THEN 0"
+            " WHEN LTRIM(RTRIM(COALESCE(PCODE,''))) = :exact THEN 1"
+            " WHEN LTRIM(RTRIM(COALESCE(MCODE,''))) = :exact THEN 1"
+            " WHEN LTRIM(RTRIM(BCODE)) LIKE :pre THEN 2"
+            f" WHEN ({primary_match_sql}) THEN 3 ELSE 4 END, BCODE",
+            True,
+        )
     return (
         "ORDER BY CASE WHEN LTRIM(RTRIM(BCODE)) = :exact THEN 0"
         " WHEN LTRIM(RTRIM(COALESCE(PCODE,''))) = :exact THEN 1"
@@ -125,6 +144,36 @@ def _product_order_sql(sort: str | None) -> tuple[str, bool]:
         " WHEN LTRIM(RTRIM(BCODE)) LIKE :pre THEN 2 ELSE 3 END, BCODE",
         True,
     )
+
+
+def _normalize_part_token(value: str) -> str:
+    """Drop hyphens/spaces for part-number flexible match (same idea as OEM search)."""
+    return re.sub(r"[-\s]+", "", value or "")
+
+
+def _remarks_col_sql() -> str:
+    """ICMAS.REMARKS is ntext on HQ — CONVERT before LTRIM/RTRIM/COALESCE."""
+    return (
+        "CONVERT(nvarchar(4000), COALESCE(CONVERT(nvarchar(4000), REMARKS), N''))"
+    )
+
+
+def _remarks_norm_sql() -> str:
+    rem = _remarks_col_sql()
+    return f"REPLACE(REPLACE({rem}, N'-', N''), N' ', N'')"
+
+
+def _remarks_match_clauses(key: str) -> list[str]:
+    """Partial + dash/space-insensitive REMARKS match. Uses :key and :{key}n."""
+    return [
+        f"{_remarks_col_sql()} LIKE :{key}",
+        f"{_remarks_norm_sql()} LIKE :{key}n",
+    ]
+
+
+def _set_term_like_params(params: dict[str, Any], key: str, term: str) -> None:
+    params[key] = f"%{term}%"
+    params[f"{key}n"] = f"%{_normalize_part_token(term)}%"
 
 
 def _sql_fail(site: str, exc: BaseException) -> str:
@@ -222,6 +271,8 @@ def _serialize_product(row: dict, *, site: str) -> dict[str, Any]:
     if cost is None:
         cost = _num(row.get("COSTNET"))
     oem = str(row.get("OEM") or "").strip().upper()
+    remarks = str(row.get("REMARKS") or "").strip()
+    matched_via_remarks = bool(row.get("_MATCH_VIA_REMARKS"))
     return {
         "site": site_key.upper(),
         "bcode": bcode,
@@ -261,6 +312,9 @@ def _serialize_product(row: dict, *, site: str) -> dict[str, Any]:
         "prices": _price_map(row),
         "photos": product_image_urls(bcode),
         "waiting": None,
+        # Only surface remarks text when this hit came from REMARKS (UI highlights).
+        "remarks": remarks if matched_via_remarks else "",
+        "matched_via_remarks": matched_via_remarks,
     }
 
 
@@ -349,8 +403,10 @@ def _enrich_with_vendor_names(products: list[dict[str, Any]]) -> list[dict[str, 
     return products
 
 
-def _term_match_sql(key: str, *, include_size_slot: int | None = None) -> str:
-    """Match a token against OEM (PCODE), factory (MCODE), codes, name, location, and optional SIZE slot."""
+def _primary_term_match_parts(
+    key: str, *, include_size_slot: int | None = None
+) -> list[str]:
+    """Match a token against OEM (PCODE), factory (MCODE), codes, name, location, SIZE."""
     parts = [
         f"DESCR LIKE :{key}",
         f"PCODE LIKE :{key}",
@@ -368,7 +424,25 @@ def _term_match_sql(key: str, *, include_size_slot: int | None = None) -> str:
             0,
             f"LTRIM(RTRIM(COALESCE(CONVERT(varchar(40), SIZE{include_size_slot}), ''))) LIKE :{key}",
         )
+    return parts
+
+
+def _term_match_sql(
+    key: str,
+    *,
+    include_size_slot: int | None = None,
+    include_remarks: bool = True,
+) -> str:
+    """Match a token against primary product fields and optionally ICMAS.REMARKS."""
+    parts = _primary_term_match_parts(key, include_size_slot=include_size_slot)
+    if include_remarks:
+        parts.extend(_remarks_match_clauses(key))
     return "(" + " OR ".join(parts) + ")"
+
+
+def _primary_term_match_sql(key: str, *, include_size_slot: int | None = None) -> str:
+    """Primary fields only — used to rank remarks-only hits below code matches."""
+    return "(" + " OR ".join(_primary_term_match_parts(key, include_size_slot=include_size_slot)) + ")"
 
 
 def _size_exact_sql(slot: int, key: str) -> str:
@@ -398,19 +472,30 @@ def search_products(
         return [], _sql_fail(site_key, exc)
     where = ["UPPER(LTRIM(RTRIM(COALESCE(CANCELED,'')))) <> 'Y'"]
     params: dict[str, Any] = {}
+    # Primary-field predicates (no REMARKS) — used to rank remarks-only hits lower.
+    primary_bits: list[str] = []
     if not include_skip:
         where.append(
             "(QTYMIN IS NULL OR ISNUMERIC(REPLACE(CONVERT(varchar(50), QTYMIN), ',', '')) = 0"
             " OR CONVERT(float, REPLACE(CONVERT(varchar(50), QTYMIN), ',', '')) >= 0)"
         )
     if parsed.bcode_prefix:
-        where.append(
+        bcode_primary = (
             "(LTRIM(RTRIM(BCODE)) LIKE :bpre"
             " OR LTRIM(RTRIM(COALESCE(PCODE,''))) LIKE :bcode_any"
             " OR LTRIM(RTRIM(COALESCE(MCODE,''))) LIKE :bcode_any)"
         )
+        primary_bits.append(bcode_primary)
+        # Also match alternate part numbers stored in product REMARKS.
+        where.append(
+            "("
+            + bcode_primary[1:-1]
+            + " OR "
+            + " OR ".join(_remarks_match_clauses("bcode_any"))
+            + ")"
+        )
         params["bpre"] = parsed.bcode_prefix + "%"
-        params["bcode_any"] = f"%{parsed.bcode_prefix}%"
+        _set_term_like_params(params, "bcode_any", parsed.bcode_prefix)
     if parsed.code1:
         where.append("UPPER(LTRIM(RTRIM(COALESCE(CODE1,'')))) = :code1")
         params["code1"] = parsed.code1
@@ -436,22 +521,34 @@ def search_products(
     else:
         for i, sz in enumerate(parsed.sizes, start=1):
             key = f"sz{i}"
+            primary_bits.append(_primary_term_match_sql(key, include_size_slot=i))
             where.append(_term_match_sql(key, include_size_slot=i))
-            params[key] = f"%{sz}%"
+            _set_term_like_params(params, key, sz)
         for i, term in enumerate(parsed.text_terms):
             key = f"t{i}"
+            primary_bits.append(_primary_term_match_sql(key))
             where.append(_term_match_sql(key))
-            params[key] = f"%{term}%"
+            _set_term_like_params(params, key, term)
     if not code_size and not parsed.bcode_prefix and not parsed.code1 and not parsed.sizes and not parsed.text_terms:
         if parsed.raw:
+            primary_bits.append(_primary_term_match_sql("q"))
             where.append(_term_match_sql("q"))
-            params["q"] = f"%{parsed.raw}%"
+            _set_term_like_params(params, "q", parsed.raw)
         else:
             return [], None
     top_n = max(1, min(int(limit), 50))
-    order_sql, needs_relevance = _product_order_sql(sort)
+    # Remarks search is for the main product box, not CODE1+size mode.
+    primary_match_sql = " AND ".join(primary_bits) if (primary_bits and not code_size) else None
+    order_sql, needs_relevance = _product_order_sql(
+        sort, primary_match_sql=primary_match_sql
+    )
+    match_via_remarks_col = (
+        f", CASE WHEN ({primary_match_sql}) THEN 0 ELSE 1 END AS _MATCH_VIA_REMARKS"
+        if primary_match_sql
+        else ", 0 AS _MATCH_VIA_REMARKS"
+    )
     sql = text(
-        f"SELECT TOP {top_n} {PRODUCT_COLS} FROM dbo.ICMAS WHERE "
+        f"SELECT TOP {top_n} {PRODUCT_COLS}{match_via_remarks_col} FROM dbo.ICMAS WHERE "
         + " AND ".join(where)
         + " "
         + order_sql
