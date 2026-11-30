@@ -185,7 +185,12 @@ def attach_payment_attempt(
     payment_attempt_id: str,
     expected_status: str = "pending",
 ) -> dict[str, Any] | None:
-    """pending → awaiting_tiger with payment_attempt_id (idempotent if same attempt)."""
+    """pending/queued → awaiting_tiger with payment_attempt_id (idempotent if same attempt).
+
+    Queued rows are ``awaiting_tiger`` with ``payment_attempt_id`` null (Railway
+    LINE cannot reach LAN Open API; HQ poller attaches the real attempt).
+    """
+    _ = expected_status  # kept for call-site compatibility
     sql = text(
         """
         update public.expense_cash_return
@@ -194,7 +199,10 @@ def attach_payment_attempt(
             updated_at = now()
         where id = cast(:id as uuid)
           and (
-            (status = :expected and payment_attempt_id is null)
+            (
+              status in ('pending', 'awaiting_tiger')
+              and payment_attempt_id is null
+            )
             or (status = 'awaiting_tiger' and payment_attempt_id = :pid)
           )
         returning *
@@ -206,9 +214,62 @@ def attach_payment_attempt(
             {
                 "id": str(return_id),
                 "pid": payment_attempt_id,
-                "expected": expected_status,
             },
         ).fetchone()
+    return _row(row) if row else None
+
+
+def mark_send_queued(engine: Engine, return_id: str) -> dict[str, Any] | None:
+    """pending → awaiting_tiger without payment_attempt_id (HQ poller will Open-API send)."""
+    sql = text(
+        """
+        update public.expense_cash_return
+        set status = 'awaiting_tiger',
+            updated_at = now()
+        where id = cast(:id as uuid)
+          and status = 'pending'
+          and payment_attempt_id is null
+        returning *
+        """
+    )
+    with engine.begin() as conn:
+        row = conn.execute(sql, {"id": str(return_id)}).fetchone()
+    return _row(row) if row else None
+
+
+def list_queued_for_tiger_send(
+    engine: Engine, *, limit: int = 20
+) -> list[dict[str, Any]]:
+    """Returns awaiting HQ Open API send (awaiting_tiger, no payment_attempt_id yet)."""
+    sql = text(
+        """
+        select * from public.expense_cash_return
+        where status = 'awaiting_tiger'
+          and payment_attempt_id is null
+        order by updated_at asc
+        limit :limit
+        """
+    )
+    with engine.connect() as conn:
+        rows = conn.execute(sql, {"limit": int(limit)}).fetchall()
+    return [_row(r) for r in rows]
+
+
+def mark_queued_failed(engine: Engine, return_id: str) -> dict[str, Any] | None:
+    """Release a queued send that never got a payment_attempt_id."""
+    sql = text(
+        """
+        update public.expense_cash_return
+        set status = 'failed',
+            updated_at = now()
+        where id = cast(:id as uuid)
+          and status = 'awaiting_tiger'
+          and payment_attempt_id is null
+        returning *
+        """
+    )
+    with engine.begin() as conn:
+        row = conn.execute(sql, {"id": str(return_id)}).fetchone()
     return _row(row) if row else None
 
 
@@ -362,8 +423,8 @@ def claim_return_for_send(
         status = str(ret_map.get("status") or "")
         if status == "returned":
             raise ValueError("already_returned")
-        if status == "awaiting_tiger" and ret_map.get("payment_attempt_id"):
-            # Caller should treat as already-sent.
+        if status == "awaiting_tiger":
+            # Already queued for HQ Open API and/or has a live Tiger attempt.
             return _row(ret)
         if status not in {"pending", "awaiting_tiger"}:
             raise ValueError("bad_return_state")
