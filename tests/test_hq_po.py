@@ -2027,16 +2027,18 @@ def test_page_confirms_before_removing_a_waiting_line():
     assert "data-block-ordered" in html
     assert "/hq-po/api/iclow/" in html
     assert "data-l=" in html
+    assert "แก้ไขค่า L" in html
     assert "ค่า L" in html
     assert "L ปัจจุบัน" in html
     assert "ไม่สั่งซ้ำ" in html
-    assert "function lowStockQtyHtml" in html
+    assert "function lowStockEdit" in html
     assert "function lowStockLabel" in html
     assert "function draftQtymin" in html
     assert "function catalogLowStockHtml" in html
-    assert "lowStockQtyHtml(row)" in html.split("function qtyCell", 1)[1].split("function liveLowStock", 1)[0]
-    assert "data-l=" in html.split("function lowStockQtyHtml", 1)[1].split("function stockRecovered", 1)[0]
-    assert "data-l=" not in html.split("function lowStockLabel", 1)[1].split("function lowStockQtyHtml", 1)[0]
+    assert "lowStockEdit(row)" in html.split("function productTools", 1)[1].split("function linesHead", 1)[0]
+    assert "lowStockEdit" not in html.split("function qtyCell", 1)[1].split("function liveLowStock", 1)[0]
+    assert "data-l=" in html.split("function lowStockEdit", 1)[1].split("function stockRecovered", 1)[0]
+    assert "data-l=" not in html.split("function lowStockLabel", 1)[1].split("function lowStockEdit", 1)[0]
     assert "data-l=" not in html.split("function stockCellHtml", 1)[1].split("function lineHtml", 1)[0]
     assert "HQ ถึง L แล้ว" in html.split("function stockCellHtml", 1)[1].split("function lineHtml", 1)[0]
     assert "data-catalog-l" in html
@@ -2044,7 +2046,7 @@ def test_page_confirms_before_removing_a_waiting_line():
     assert "ต้องมากกว่า 0" in html
     assert "applyDraftLowStock" in html
     assert "saveLowStock" not in html
-    assert "lowStockEdit" not in html
+    assert "lowStockQtyHtml" not in html
 
 
 def test_page_autosaves_waiting_drafts():
