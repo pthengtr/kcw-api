@@ -225,6 +225,116 @@ def commit_all(cwd: Path, message: str) -> None:
     _run(["git", "commit", "-m", message], cwd=cwd)
 
 
+def _node_path_env() -> dict[str, str]:
+    """Prefer ~/.local/node/bin (HQ install) so npm/next resolve outside agent sandbox."""
+    node_bin = Path.home() / ".local" / "node" / "bin"
+    path = os.environ.get("PATH", "")
+    if node_bin.is_dir():
+        prefix = str(node_bin)
+        parts = path.split(":") if path else []
+        if prefix not in parts:
+            path = f"{prefix}:{path}" if path else prefix
+    return {"PATH": path}
+
+
+def _ensure_worktree_node_modules(worktree: Path, main_repo: Path) -> None:
+    """Support worktrees do not copy node_modules; symlink the main clone's install."""
+    dest = worktree / "node_modules"
+    if dest.exists() or dest.is_symlink():
+        return
+    src = main_repo / "node_modules"
+    if not src.is_dir():
+        raise RuntimeError(
+            f"Missing node_modules at {src}; cannot verify kcw-v2 build. "
+            "Run npm ci in the main kcw-v2 clone."
+        )
+    dest.symlink_to(src, target_is_directory=True)
+
+
+def _kcw_v2_build_env() -> dict[str, str]:
+    """Env for ``npm run build``: Node on PATH + Supabase vars Next prerender needs.
+
+    Support worker already loads ``kcw-api/.env`` (SUPABASE_URL / SUPABASE_KEY /
+    SUPABASE_SERVICE_ROLE_KEY). Map those onto the NEXT_PUBLIC_* names Vercel uses.
+    """
+    env = os.environ.copy()
+    env.update(_node_path_env())
+    env.setdefault("NEXT_TELEMETRY_DISABLED", "1")
+    env.setdefault("CI", "1")
+
+    url = (
+        env.get("NEXT_PUBLIC_SUPABASE_URL")
+        or env.get("SUPABASE_URL")
+        or ""
+    ).strip()
+    anon = (
+        env.get("NEXT_PUBLIC_SUPABASE_ANON_KEY")
+        or env.get("SUPABASE_ANON_KEY")
+        or env.get("SUPABASE_KEY")
+        or ""
+    ).strip()
+    service = (
+        env.get("SUPABASE_SERVICE_KEY")
+        or env.get("SUPABASE_SERVICE_ROLE_KEY")
+        or ""
+    ).strip()
+    if url:
+        env["NEXT_PUBLIC_SUPABASE_URL"] = url
+        env.setdefault("SUPABASE_URL", url)
+    if anon:
+        env["NEXT_PUBLIC_SUPABASE_ANON_KEY"] = anon
+    if service:
+        env["SUPABASE_SERVICE_KEY"] = service
+        env.setdefault("SUPABASE_SERVICE_ROLE_KEY", service)
+    return env
+
+
+def verify_before_merge(cwd: Path, target_source: str) -> None:
+    """Block support merges that would fail production deploy.
+
+    kcw-v2: run ``npm run build`` (same lint + typecheck gate as Vercel).
+    """
+    if target_source != "kcw-v2":
+        return
+
+    main_repo = repo_root_for("kcw-v2")
+    _ensure_worktree_node_modules(cwd, main_repo)
+
+    timeout_sec = int((os.getenv("SUPPORT_BUILD_TIMEOUT_SEC") or "600").strip() or "600")
+    env = _kcw_v2_build_env()
+    if not env.get("NEXT_PUBLIC_SUPABASE_URL") or not env.get(
+        "NEXT_PUBLIC_SUPABASE_ANON_KEY"
+    ):
+        raise RuntimeError(
+            "kcw-v2 build gate needs NEXT_PUBLIC_SUPABASE_URL and "
+            "NEXT_PUBLIC_SUPABASE_ANON_KEY (or SUPABASE_URL + SUPABASE_KEY in "
+            "kcw-api/.env)."
+        )
+
+    print(f"[support] verifying kcw-v2 build in {cwd}")
+    proc = subprocess.run(
+        ["npm", "run", "build"],
+        cwd=str(cwd),
+        check=False,
+        text=True,
+        capture_output=True,
+        env=env,
+        timeout=timeout_sec,
+    )
+    if proc.returncode == 0:
+        print("[support] kcw-v2 build ok")
+        return
+
+    detail = (proc.stderr or proc.stdout or "").strip()
+    if len(detail) > 6000:
+        detail = detail[-6000:]
+    raise RuntimeError(
+        "kcw-v2 `npm run build` failed — refusing to push/merge "
+        "(matches Vercel production gate).\n"
+        + detail
+    )
+
+
 def _pr_state(cwd: Path, pr_url: str) -> tuple[str | None, str | None]:
     """Return (state, merge_sha) for a PR URL."""
     view = _run(

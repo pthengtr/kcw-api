@@ -85,3 +85,82 @@ def test_reclaim_stale_running_age_filter():
     assert "make_interval" not in select_sql
     params = conn.execute.call_args_list[0].args[1]
     assert params["mins"] == 12.0
+
+
+def test_verify_before_merge_skips_non_kcw_v2(tmp_path):
+    from src.support import git_pr
+
+    git_pr.verify_before_merge(tmp_path, "kcw-api")
+
+
+def test_verify_before_merge_runs_npm_build(tmp_path, monkeypatch):
+    from src.support import git_pr
+
+    main = tmp_path / "main"
+    work = tmp_path / "work"
+    main.mkdir()
+    (main / "node_modules").mkdir()
+    work.mkdir()
+
+    calls: list[list[str]] = []
+
+    def fake_run(args, **kwargs):
+        calls.append(list(args))
+        return MagicMock(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("SUPABASE_KEY", "anon-key")
+    monkeypatch.setattr(git_pr, "repo_root_for", lambda _src: main)
+    monkeypatch.setattr(git_pr.subprocess, "run", fake_run)
+
+    git_pr.verify_before_merge(work, "kcw-v2")
+    assert (work / "node_modules").is_symlink()
+    assert calls and calls[0][:3] == ["npm", "run", "build"]
+
+
+def test_verify_before_merge_raises_on_build_failure(tmp_path, monkeypatch):
+    from src.support import git_pr
+
+    main = tmp_path / "main"
+    work = tmp_path / "work"
+    main.mkdir()
+    (main / "node_modules").mkdir()
+    work.mkdir()
+
+    def fake_run(args, **kwargs):
+        return MagicMock(returncode=1, stdout="", stderr="Type error: implicit any")
+
+    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("SUPABASE_KEY", "anon-key")
+    monkeypatch.setattr(git_pr, "repo_root_for", lambda _src: main)
+    monkeypatch.setattr(git_pr.subprocess, "run", fake_run)
+
+    try:
+        git_pr.verify_before_merge(work, "kcw-v2")
+        raise AssertionError("expected RuntimeError")
+    except RuntimeError as exc:
+        assert "npm run build" in str(exc)
+        assert "implicit any" in str(exc)
+
+
+def test_verify_before_merge_requires_supabase_env(tmp_path, monkeypatch):
+    from src.support import git_pr
+
+    main = tmp_path / "main"
+    work = tmp_path / "work"
+    main.mkdir()
+    (main / "node_modules").mkdir()
+    work.mkdir()
+
+    monkeypatch.delenv("NEXT_PUBLIC_SUPABASE_URL", raising=False)
+    monkeypatch.delenv("NEXT_PUBLIC_SUPABASE_ANON_KEY", raising=False)
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.delenv("SUPABASE_KEY", raising=False)
+    monkeypatch.delenv("SUPABASE_ANON_KEY", raising=False)
+    monkeypatch.setattr(git_pr, "repo_root_for", lambda _src: main)
+
+    try:
+        git_pr.verify_before_merge(work, "kcw-v2")
+        raise AssertionError("expected RuntimeError")
+    except RuntimeError as exc:
+        assert "SUPABASE" in str(exc)

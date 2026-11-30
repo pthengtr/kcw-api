@@ -25,6 +25,7 @@ from src.support.git_pr import (
     has_changes,
     prepare_worktree,
     push_and_pr_merge,
+    verify_before_merge,
     remove_worktree,
     run_local_agent,
 )
@@ -477,6 +478,9 @@ def process_code_ticket(engine, ticket: dict, *, local_files: list[str]) -> None
         raise RuntimeError(
             "Agent finished with no code changes to commit/push"
         )
+
+    # Fail the ticket before push/merge if production build would break (Vercel).
+    verify_before_merge(worktree, target_source)
 
     pr_title = f"support: {ticket.get('title') or ticket_id}"
     pr_body = (
