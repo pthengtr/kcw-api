@@ -134,6 +134,57 @@ def test_router_preserves_return_session_for_short_code():
     assert get_session("U1")["step"] == "await_amount"
 
 
+def test_missing_return_table_maps_to_expense_error_not_route_crash():
+    """Undeployed expense_cash_return must not become ระบบมีปัญหาชั่วคราว."""
+    from src.expense_cash.return_service import prepare_return_preview
+    from src.expense_cash.service import ExpenseCashError
+
+    engine = MagicMock()
+    request = {
+        "id": "req-1",
+        "short_code": 72,
+        "status": "paid",
+        "amount": 500,
+        "requester_line_user_id": "U1",
+    }
+    with (
+        patch(
+            "src.expense_cash.return_service.repos.get_by_short_code",
+            return_value=request,
+        ),
+        patch(
+            "src.expense_cash.return_service.return_repos.remaining_returnable",
+            side_effect=Exception(
+                'relation "public.expense_cash_return" does not exist'
+            ),
+        ),
+    ):
+        with pytest.raises(ExpenseCashError) as exc:
+            prepare_return_preview(
+                engine,
+                short_code=72,
+                line_user_id="U1",
+                access={"line_user_id": "U1", "is_allowed": True},
+            )
+    assert exc.value.code == "db_unavailable"
+    assert "ตารางคืนเงิน" in exc.value.message
+
+    start_return_session("U1")
+    with patch(
+        "src.handlers.expense_cash_return.prepare_return_preview",
+        side_effect=ExpenseCashError(exc.value.message, code="db_unavailable"),
+    ):
+        reply = handle_expense_cash_return_session_text(
+            engine,
+            "U1",
+            "72",
+            access={"line_user_id": "U1", "is_allowed": True},
+        )
+    assert reply and reply["type"] == "text"
+    assert "ตารางคืนเงิน" in reply["text"]
+    assert "ระบบมีปัญหาชั่วคราว" not in reply["text"]
+
+
 def test_session_short_code_and_amount_flow():
     engine = MagicMock()
     start_return_session("U1")

@@ -17,6 +17,25 @@ from src.expense_cash.service import ExpenseCashError, parse_amount
 
 logger = logging.getLogger("kcw.expense_cash.return")
 
+_MISSING_RETURN_TABLE_MSG = (
+    "ระบบคืนเงินเบิกยังไม่พร้อมใช้งานชั่วคราว "
+    "(ตารางคืนเงินยังไม่ได้สร้าง) — แจ้งแอดมินให้รัน migration"
+)
+
+
+def _raise_if_missing_return_table(exc: Exception) -> None:
+    """Map undeployed expense_cash_return to ExpenseCashError (not generic ROUTE ERROR)."""
+    detail = str(exc).lower()
+    if "expense_cash_return" in detail and (
+        "does not exist" in detail
+        or "undefinedtable" in detail
+        or "42p01" in detail
+    ):
+        raise ExpenseCashError(
+            _MISSING_RETURN_TABLE_MSG,
+            code="db_unavailable",
+        ) from exc
+
 
 def can_return_request(
     request_row: dict[str, Any],
@@ -51,7 +70,11 @@ def prepare_return_preview(
         )
     if not can_return_request(row, line_user_id=line_user_id, access=access):
         raise ExpenseCashError("no permission", code="no_permission")
-    remaining = return_repos.remaining_returnable(engine, row)
+    try:
+        remaining = return_repos.remaining_returnable(engine, row)
+    except Exception as exc:
+        _raise_if_missing_return_table(exc)
+        raise
     if remaining <= 0:
         raise ExpenseCashError("nothing left to return", code="fully_returned")
     return {"request": row, "remaining": remaining}
@@ -79,7 +102,11 @@ def create_pending_return(
         request, line_user_id=line_user_id, access=access
     ):
         raise ExpenseCashError("no permission", code="no_permission")
-    remaining = return_repos.remaining_returnable(engine, request)
+    try:
+        remaining = return_repos.remaining_returnable(engine, request)
+    except Exception as exc:
+        _raise_if_missing_return_table(exc)
+        raise
     if amount <= 0:
         raise ExpenseCashError("invalid amount", code="invalid_amount")
     if amount > remaining:
@@ -87,14 +114,20 @@ def create_pending_return(
             f"max {remaining}",
             code="over_return",
         )
-    ret = return_repos.create_return(
-        engine,
-        source_request_id=str(request["id"]),
-        amount=amount,
-        returner_line_user_id=line_user_id,
-        returner_name=display_name,
-    )
-    left_after = return_repos.remaining_returnable(engine, request)
+    try:
+        ret = return_repos.create_return(
+            engine,
+            source_request_id=str(request["id"]),
+            amount=amount,
+            returner_line_user_id=line_user_id,
+            returner_name=display_name,
+        )
+        left_after = return_repos.remaining_returnable(engine, request)
+    except ExpenseCashError:
+        raise
+    except Exception as exc:
+        _raise_if_missing_return_table(exc)
+        raise
     return ret, request, left_after
 
 
