@@ -803,3 +803,247 @@ def test_note_tiger_cash_blockers():
         assert block["code"] == "tiger_in_flight"
     finally:
         svc.list_receipts_for_note = original
+
+
+def test_resolve_voucher_receive_bank_skips_cash_first_multi():
+    from src.receive_notes.service import (
+        resolve_voucher_receive_bank_key,
+        voucher_has_editable_receive_bank,
+    )
+
+    channels = [
+        {"settle_method": "cash", "amount": 3000, "receive_bank_key": None},
+        {
+            "settle_method": "transfer",
+            "amount": 7000,
+            "receive_bank_key": "kbank_91723",
+            "bankname": "กสิกร 064-8-91723-6",
+            "bank_gl": "2101.1",
+        },
+    ]
+    payments = [
+        {
+            "settle_method": "cash",
+            "CHKNO": "PA2601",
+            "BANKNAME": "",
+            "ACCTNO": "",
+        },
+        {
+            "settle_method": "transfer",
+            "CHKNO": "โอน",
+            "BANKNAME": "กสิกร 064-8-91723-6",
+            "ACCTNO": "2101.1",
+        },
+    ]
+    assert resolve_voucher_receive_bank_key(channels=channels, payments=payments) == (
+        "kbank_91723"
+    )
+    assert resolve_voucher_receive_bank_key(channels=[], payments=payments) == (
+        "kbank_91723"
+    )
+    assert voucher_has_editable_receive_bank(
+        channels=channels, payments=payments, settle_method="multi"
+    )
+    assert voucher_has_editable_receive_bank(
+        channels=[{"settle_method": "cash", "amount": 100}],
+        payments=[{"settle_method": "cash", "CHKNO": "PA1", "BANKNAME": "", "ACCTNO": ""}],
+        settle_method="cash",
+    ) is False
+    assert voucher_has_editable_receive_bank(
+        channels=[],
+        payments=[
+            {
+                "settle_method": "transfer",
+                "CHKNO": "โอน",
+                "BANKNAME": "กสิกร",
+                "ACCTNO": "2101.1",
+            }
+        ],
+        settle_method="transfer",
+    )
+
+
+def test_edit_vouchered_receive_meta_allows_multi_bank_change(monkeypatch):
+    """Cash+transfer must edit the transfer bank; cash/Tiger untouched."""
+    import src.receive_notes.service as svc
+
+    channels = [
+        {
+            "id": "ch-cash",
+            "settle_method": "cash",
+            "amount": 3000,
+            "chkdate": "2026-11-20",
+            "receive_bank_key": None,
+        },
+        {
+            "id": "ch-xfer",
+            "settle_method": "transfer",
+            "amount": 7000,
+            "chkdate": "2026-11-20",
+            "receive_bank_key": "kbank_91723",
+            "bankname": "กสิกร 064-8-91723-6",
+            "bank_gl": "2101.1",
+        },
+    ]
+    payments = [
+        {
+            "ID": 1,
+            "CHKNO": "PA2601",
+            "CHKDATE": "2026-11-20",
+            "BANKNAME": "",
+            "ACCTNO": "",
+            "DONE": "N",
+            "settle_method": "cash",
+        },
+        {
+            "ID": 2,
+            "CHKNO": "โอน",
+            "CHKDATE": "2026-11-20",
+            "BANKNAME": "กสิกร 064-8-91723-6",
+            "ACCTNO": "2101.1",
+            "DONE": "N",
+            "settle_method": "transfer",
+        },
+    ]
+    overlay = {
+        "id": "rcpt-1",
+        "voucno": "RCN6911-018",
+        "received_at": "2026-11-20",
+        "remark": "",
+        "receipt_channel": channels,
+    }
+    channel_patches: list[tuple[str, dict]] = []
+    kss_calls: list[dict] = []
+
+    class _Settings:
+        receive_notes_write_enabled = True
+        site = "HQ"
+
+    monkeypatch.setattr(svc, "get_receive_notes_settings", lambda: _Settings())
+    monkeypatch.setattr(svc, "get_receive_notes_supabase_client", lambda: object())
+    monkeypatch.setattr(
+        svc,
+        "get_note_header",
+        lambda *_a, **_k: {
+            "voucno": "RCN6911-018",
+            "VOUCDATE": "2026-11-20",
+            "POSTED1": "N",
+            "POSTED2": "N",
+            "DONE": "N",
+        },
+    )
+    monkeypatch.setattr(svc, "list_brdet", lambda *_a, **_k: payments)
+    monkeypatch.setattr(svc, "get_receipt_by_voucno", lambda *_a, **_k: overlay)
+    monkeypatch.setattr(svc, "get_note", lambda *_a, **_k: {"remark": ""})
+    monkeypatch.setattr(svc, "get_receipt", lambda *_a, **_k: overlay)
+    monkeypatch.setattr(svc, "patch_receipt", lambda *_a, **_k: overlay)
+    monkeypatch.setattr(
+        svc,
+        "patch_receipt_channel",
+        lambda _c, cid, patch: channel_patches.append((cid, dict(patch))),
+    )
+    monkeypatch.setattr(svc, "patch_note", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        svc,
+        "insert_receipt_edit_audit",
+        lambda *_a, **_k: {"id": "audit-1"},
+    )
+    monkeypatch.setattr(svc, "list_receipt_edit_audits", lambda *_a, **_k: [])
+
+    def _fake_kss(**kwargs):
+        kss_calls.append(dict(kwargs))
+        return {"voucno": "RCN6911-018", "bank_updated": True}
+
+    monkeypatch.setattr(svc, "update_voucher_receive_meta", _fake_kss)
+
+    result = svc.edit_vouchered_receive_meta(
+        acctno="C001",
+        noteno="BNN6911-001",
+        receive_bank_key="ktb_44244",
+        operator="tester",
+    )
+    assert result["unchanged"] is False
+    assert result["settle_method"] == "multi"
+    assert result["new_values"]["receive_bank_key"] == "ktb_44244"
+    assert result["old_values"]["receive_bank_key"] == "kbank_91723"
+    assert len(kss_calls) == 1
+    assert kss_calls[0]["update_bank"] is True
+    assert kss_calls[0]["bank_gl"] == "2101.7"
+    # Only non-cash channel gets bank fields; cash channel untouched.
+    assert channel_patches == [
+        (
+            "ch-xfer",
+            {
+                "receive_bank_key": "ktb_44244",
+                "bankname": resolve_company_receive_account("ktb_44244")["bank_name"],
+                "bank_gl": "2101.7",
+            },
+        )
+    ]
+
+
+def test_edit_vouchered_receive_meta_rejects_pure_cash(monkeypatch):
+    import src.receive_notes.service as svc
+
+    class _Settings:
+        receive_notes_write_enabled = True
+        site = "HQ"
+
+    monkeypatch.setattr(svc, "get_receive_notes_settings", lambda: _Settings())
+    monkeypatch.setattr(svc, "get_receive_notes_supabase_client", lambda: object())
+    monkeypatch.setattr(
+        svc,
+        "get_note_header",
+        lambda *_a, **_k: {
+            "voucno": "RC6911-001",
+            "VOUCDATE": "2026-11-20",
+            "POSTED1": "N",
+            "POSTED2": "N",
+            "DONE": "N",
+        },
+    )
+    monkeypatch.setattr(
+        svc,
+        "list_brdet",
+        lambda *_a, **_k: [
+            {
+                "CHKNO": "PA2601",
+                "BANKNAME": "",
+                "ACCTNO": "",
+                "DONE": "N",
+                "settle_method": "cash",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        svc,
+        "get_receipt_by_voucno",
+        lambda *_a, **_k: {
+            "id": "r1",
+            "receipt_channel": [
+                {"id": "c1", "settle_method": "cash", "amount": 100, "chkdate": "2026-11-20"}
+            ],
+        },
+    )
+    monkeypatch.setattr(svc, "get_note", lambda *_a, **_k: {"remark": ""})
+
+    try:
+        svc.edit_vouchered_receive_meta(
+            acctno="C001",
+            noteno="BN6911-001",
+            receive_bank_key="ktb_44244",
+        )
+        assert False, "expected not_editable"
+    except svc.ReceiveServiceError as exc:
+        assert exc.code == "not_editable"
+
+
+def test_ui_edit_receipt_bank_allows_multi():
+    from src.receive_notes import ui as rn_ui
+
+    html = rn_ui.page(user_name="Test", site="HQ", write_enabled=True)
+    assert "hasBankLeg" in html
+    assert "settle === 'multi'" in html
+    assert "m === 'transfer' || m === 'cheque'" in html
+    # Prefer transfer/cheque BRDET line for bank display, not cash-first [0].
+    assert "bankPay" in html

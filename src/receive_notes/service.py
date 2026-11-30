@@ -106,6 +106,91 @@ def settle_method_label(channels: list[dict[str, Any]]) -> str:
     return uniq[0]
 
 
+def _channel_method(ch: dict[str, Any] | None) -> str:
+    method = str((ch or {}).get("settle_method") or "").strip().lower()
+    if method == "check":
+        return "cheque"
+    return method
+
+
+def first_bank_receive_channel(
+    channels: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """First transfer/cheque receipt_channel (skips cash-first multi legs)."""
+    for ch in channels or []:
+        if not isinstance(ch, dict):
+            continue
+        method = _channel_method(ch)
+        if method in ("transfer", "cheque"):
+            return ch
+        if method == "cash":
+            continue
+        if str(
+            ch.get("receive_bank_key") or ch.get("bank_gl") or ch.get("bankname") or ""
+        ).strip():
+            return ch
+    return {}
+
+
+def first_bank_brdet_payment(
+    payments: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """First BRDET payment that carries a bank/GL (transfer or cheque)."""
+    for pay in payments or []:
+        if not isinstance(pay, dict):
+            continue
+        method = str(pay.get("settle_method") or "").strip().lower()
+        if method not in ("transfer", "cheque"):
+            method = infer_settle_method(
+                pay.get("CHKNO"),
+                bankname=pay.get("BANKNAME"),
+                acctno=pay.get("ACCTNO"),
+            )
+        if method in ("transfer", "cheque"):
+            return pay
+    return {}
+
+
+def resolve_voucher_receive_bank_key(
+    *,
+    channels: list[dict[str, Any]] | None = None,
+    payments: list[dict[str, Any]] | None = None,
+) -> str:
+    """Company receive-bank key for display/edit on single or multi-channel vouchers."""
+    channel = first_bank_receive_channel(channels)
+    payment = first_bank_brdet_payment(payments)
+    return (
+        str(channel.get("receive_bank_key") or "").strip()
+        or receive_bank_key_from_gl(
+            payment.get("ACCTNO") or channel.get("bank_gl")
+        )
+        or receive_bank_key_from_bankname(
+            payment.get("BANKNAME") or channel.get("bankname")
+        )
+        or ""
+    )
+
+
+def voucher_has_editable_receive_bank(
+    *,
+    channels: list[dict[str, Any]] | None = None,
+    payments: list[dict[str, Any]] | None = None,
+    settle_method: str | None = None,
+) -> bool:
+    """True when any transfer/cheque leg exists (incl. cash+transfer multi)."""
+    settle = (settle_method or "").strip().lower()
+    if settle in ("transfer", "cheque", "multi"):
+        return True
+    if settle == "cash" and not channels and not payments:
+        return False
+    if first_bank_receive_channel(channels) or first_bank_brdet_payment(payments):
+        return True
+    if channels:
+        label = settle_method_label(list(channels))
+        return label in ("transfer", "cheque", "multi")
+    return False
+
+
 def normalize_receive_channels(
     channels: list[dict[str, Any]],
     *,
@@ -1649,27 +1734,44 @@ def edit_vouchered_receive_meta(
     overlay = get_receipt_by_voucno(client, voucno)
     rem = get_note(client, acct, note)
     channels = list((overlay or {}).get("receipt_channel") or [])
+    # Multi-channel often stores cash first; bank edits must use the transfer/cheque leg.
+    bank_channel = first_bank_receive_channel(channels)
+    bank_payment = first_bank_brdet_payment(payments)
     pay0 = payments[0] if payments else {}
     channel0 = channels[0] if channels else {}
+    date_channel = bank_channel or channel0
+    date_payment = bank_payment or pay0
 
-    old_bank_key = (
-        str(channel0.get("receive_bank_key") or "").strip()
-        or receive_bank_key_from_gl(pay0.get("ACCTNO") or channel0.get("bank_gl"))
-        or receive_bank_key_from_bankname(pay0.get("BANKNAME") or channel0.get("bankname"))
-    )
+    old_bank_key = resolve_voucher_receive_bank_key(
+        channels=channels, payments=payments
+    ) or None
     old_remark = str((rem or {}).get("remark") or "").strip()
     if not old_remark and overlay:
         old_remark = str(overlay.get("remark") or "").strip()
     old_snap = _snapshot_receive_meta(
         received_at=(
-            str(channel0.get("chkdate") or "").strip()
+            str(date_channel.get("chkdate") or "").strip()
             or str((overlay or {}).get("received_at") or "").strip()
-            or str(pay0.get("CHKDATE") or "").strip()
+            or str(date_payment.get("CHKDATE") or "").strip()
         ),
         remark=old_remark,
         receive_bank_key=old_bank_key,
-        bankname=str(pay0.get("BANKNAME") or channel0.get("bankname") or "") or None,
-        bank_gl=str(pay0.get("ACCTNO") or channel0.get("bank_gl") or "") or None,
+        bankname=(
+            str(
+                bank_payment.get("BANKNAME")
+                or bank_channel.get("bankname")
+                or ""
+            )
+            or None
+        ),
+        bank_gl=(
+            str(
+                bank_payment.get("ACCTNO")
+                or bank_channel.get("bank_gl")
+                or ""
+            )
+            or None
+        ),
     )
 
     new_date = (
@@ -1691,15 +1793,33 @@ def edit_vouchered_receive_meta(
         str(receive_bank_key).strip() if update_bank else (old_snap["receive_bank_key"] or "")
     )
     bank_acct = None
-    settle = str(channel0.get("settle_method") or "").lower()
-    if not settle:
-        settle = infer_settle_method(
-            pay0.get("CHKNO"),
-            bankname=pay0.get("BANKNAME"),
-            acctno=pay0.get("ACCTNO"),
-        )
+    if channels:
+        settle = settle_method_label(channels)
+    else:
+        pay_methods = []
+        for pay in payments or []:
+            method = str(pay.get("settle_method") or "").strip().lower()
+            if method not in ("transfer", "cheque", "cash"):
+                method = infer_settle_method(
+                    pay.get("CHKNO"),
+                    bankname=pay.get("BANKNAME"),
+                    acctno=pay.get("ACCTNO"),
+                )
+            if method in ("transfer", "cheque", "cash"):
+                pay_methods.append(method)
+        uniq = sorted(set(pay_methods))
+        if len(pay_methods) > 1 or len(uniq) > 1:
+            settle = "multi"
+        elif uniq:
+            settle = uniq[0]
+        else:
+            settle = "transfer"
     if update_bank:
-        if settle == "cash":
+        if not voucher_has_editable_receive_bank(
+            channels=channels,
+            payments=payments,
+            settle_method=settle,
+        ):
             raise ReceiveServiceError(
                 "cash receipts have no receive bank to edit",
                 code="not_editable",

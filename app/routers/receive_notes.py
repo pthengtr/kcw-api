@@ -15,8 +15,6 @@ from src.receive_notes.company_banks import (
     DEFAULT_RECEIVE_BANK_KEY,
     brdet_line_from_payment,
     list_company_receive_accounts,
-    receive_bank_key_from_bankname,
-    receive_bank_key_from_gl,
     resolve_company_receive_account,
     resolve_optional_receive_account,
 )
@@ -40,6 +38,7 @@ from src.receive_notes.service import (
     normalize_receive_channels,
     note_refund_snapshot,
     note_tiger_cash_blockers,
+    resolve_voucher_receive_bank_key,
     settle_method_label,
     start_note_cash_via_tiger,
     start_note_receive,
@@ -579,16 +578,12 @@ def _note_detail_response(settings, acctno: str, noteno: str):
             edit_history = []
         pay0 = payments[0] if payments else {}
         channels = list((receipt or {}).get("receipt_channel") or [])
-        channel0 = channels[0] if isinstance(channels, list) and channels else {}
-        if not isinstance(channel0, dict):
-            channel0 = {}
-        pay_bank_key = (
-            str(channel0.get("receive_bank_key") or "").strip()
-            or receive_bank_key_from_gl(pay0.get("ACCTNO") or channel0.get("bank_gl"))
-            or receive_bank_key_from_bankname(
-                pay0.get("BANKNAME") or channel0.get("bankname")
-            )
-            or ""
+        if not isinstance(channels, list):
+            channels = []
+        channel0 = channels[0] if channels and isinstance(channels[0], dict) else {}
+        # Cash-first multi: bank key lives on the transfer/cheque leg, not line 0.
+        pay_bank_key = resolve_voucher_receive_bank_key(
+            channels=channels, payments=payments
         )
         received_at = (
             str(channel0.get("chkdate") or "").strip()[:10]
