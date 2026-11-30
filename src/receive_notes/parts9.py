@@ -520,7 +520,7 @@ def infer_settle_method(
 
 def _overlay_settle_method(rem: dict[str, Any] | None) -> str:
     method = str((rem or {}).get("settle_method") or "").strip().lower()
-    return method if method in ("transfer", "cheque", "cash") else ""
+    return method if method in ("transfer", "cheque", "cash", "multi") else ""
 
 
 def _brdet_settle_map(eng: Engine, voucnums: list[str]) -> dict[str, str] | None:

@@ -738,6 +738,18 @@ def test_ui_has_multi_channel_settle_controls():
     assert "collectMultiChannelsPayload" in html
     assert "updateMultiLiveTotals" in html
     assert "settle_method: 'multi'" in html
+    # Receipt detail must show aggregated settle (multi), not only BRDET line 0 (often cash).
+    assert "det.settle_method" in html
+    assert "uniq.length > 1 ? 'multi'" in html
+    assert "pay0 && pay0.settle_method" not in html
+
+
+def test_overlay_settle_method_keeps_multi():
+    from src.receive_notes.parts9 import _overlay_settle_method
+
+    assert _overlay_settle_method({"settle_method": "multi"}) == "multi"
+    assert _overlay_settle_method({"settle_method": "cash"}) == "cash"
+    assert _overlay_settle_method({"settle_method": "weird"}) == ""
 
 
 def test_voucher_create_accepts_channels():

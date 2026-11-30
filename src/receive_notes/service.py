@@ -546,7 +546,7 @@ def finalize_kss_for_receipt(
 
     note_patch: dict[str, Any] = {"status": "received"}
     label = settle_method_label(channels)
-    if label in ("transfer", "cheque", "cash"):
+    if label in ("transfer", "cheque", "cash", "multi"):
         note_patch["settle_method"] = label
 
     patch_receipt(

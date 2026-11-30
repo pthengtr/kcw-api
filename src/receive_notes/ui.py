@@ -2498,9 +2498,15 @@ async function openDetailByKey(key, opts) {
       }
     }
     if ($('detPayMethodView')) {
-      const pay0 = (det.payments || [])[0];
-      if (row.voucno || pay0) {
-        const paySettle = (pay0 && pay0.settle_method) || '';
+      const pays = det.payments || [];
+      if (row.voucno || pays.length) {
+        // Prefer API aggregate (multi when BRDET has cash+transfer/…); never only line 0.
+        let paySettle = String(det.settle_method || '').trim().toLowerCase();
+        if (!paySettle) {
+          const methods = pays.map(p => String(p.settle_method || '').trim().toLowerCase()).filter(Boolean);
+          const uniq = [...new Set(methods)];
+          paySettle = uniq.length > 1 ? 'multi' : (uniq[0] || '');
+        }
         if ($('detPayMethodLabel')) $('detPayMethodLabel').textContent = 'วิธีรับชำระ';
         $('detPayMethodView').innerHTML = settleBadge(paySettle);
       } else if (det.receive_bank) {
