@@ -142,8 +142,10 @@ def build_agent_prompt(
             "<path> -q   (worktree has no local .venv — do NOT search for pytest)."
         ),
         "kcw-v2": (
-            "Tests: from this worktree run  npm test  /  npx vitest  / project scripts "
-            "as documented; do NOT find binaries under /home/hqadmin."
+            "Tests: from this worktree run  npm test  /  npx vitest  on touched areas. "
+            "Before finishing you MUST run  npm run build  and fix any type/lint errors "
+            "(same gate as Vercel; the worker also refuses to merge if build fails). "
+            "Do NOT find binaries under /home/hqadmin."
         ),
     }.get(str(repo), "Use project-local test runners only; never search $HOME for binaries.")
 
