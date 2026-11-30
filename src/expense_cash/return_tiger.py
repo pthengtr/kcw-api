@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy.engine import Engine
 
 from src.tiger_pay import repos
+from src.tiger_pay.config import get_tiger_pay_settings
 from src.tiger_pay.open_api import TigerPayOpenApiClient, TigerPayOpenApiError
 from src.tiger_pay.payment_service import new_payment_attempt_id, tiger_create_amount
 from src.tiger_pay.submitter import normalize_submitter
@@ -20,6 +21,23 @@ class ExpenseCashReturnTigerError(RuntimeError):
         super().__init__(message)
         self.message = message
         self.code = code
+
+
+def open_api_configured() -> bool:
+    """True when this host can call the Tiger cashbox Open API (HQ companion).
+
+    LINE webhook on Railway typically has voucher creds only; cash-in must run on
+    HQ where ``TIGER_PAY_CLIENT_ID`` + ``TIGER_PAY_API_HOST`` reach the LAN box.
+    """
+    try:
+        settings = get_tiger_pay_settings()
+    except Exception:
+        return False
+    return bool(
+        (settings.tiger_pay_client_id or "").strip()
+        and (settings.tiger_pay_api_host or "").strip()
+        and (settings.tiger_pay_client_secret or "").strip()
+    )
 
 
 def expense_cash_return_pos_bill_id(return_id: str) -> str:

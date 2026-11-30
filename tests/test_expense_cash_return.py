@@ -292,6 +292,120 @@ def test_postback_tiger_busy():
     assert "ไม่ว่าง" in reply["text"]
 
 
+def test_send_queues_when_open_api_missing_on_railway():
+    """Railway LINE has no TIGER_PAY_CLIENT_ID — queue for HQ poller, do not fail."""
+    from src.expense_cash.return_service import send_return_to_tiger
+
+    engine = MagicMock()
+    pending = {
+        "id": "ret-1",
+        "short_code": 1,
+        "amount": 18,
+        "status": "pending",
+        "source_request_id": "req-1",
+        "returner_line_user_id": "U1",
+    }
+    request = {
+        "id": "req-1",
+        "short_code": 72,
+        "status": "paid",
+        "amount": 100,
+        "requester_line_user_id": "U1",
+    }
+    queued = {**pending, "status": "awaiting_tiger", "payment_attempt_id": None}
+    with (
+        patch(
+            "src.expense_cash.return_service.return_repos.get_by_id",
+            return_value=pending,
+        ),
+        patch(
+            "src.expense_cash.return_service.repos.get_by_id",
+            return_value=request,
+        ),
+        patch(
+            "src.expense_cash.return_service.return_repos.claim_return_for_send",
+            return_value=pending,
+        ),
+        patch(
+            "src.expense_cash.return_service.open_api_configured",
+            return_value=False,
+        ),
+        patch(
+            "src.expense_cash.return_service.return_repos.mark_send_queued",
+            return_value=queued,
+        ) as mark_q,
+        patch(
+            "src.expense_cash.return_service.start_expense_cash_return_cash_attempt"
+        ) as start,
+    ):
+        result = send_return_to_tiger(
+            engine,
+            return_id="ret-1",
+            line_user_id="U1",
+            display_name="U1",
+            access={"line_user_id": "U1", "is_allowed": True},
+        )
+    assert result["queued"] is True
+    assert result["already_sent"] is False
+    mark_q.assert_called_once()
+    start.assert_not_called()
+
+
+def test_process_queued_tiger_sends_on_hq():
+    from src.expense_cash.return_service import process_queued_tiger_sends
+
+    engine = MagicMock()
+    queued_row = {
+        "id": "ret-1",
+        "short_code": 1,
+        "amount": 18,
+        "status": "awaiting_tiger",
+        "payment_attempt_id": None,
+        "source_request_id": "req-1",
+        "returner_line_user_id": "U1",
+        "returner_name": "Staff",
+    }
+    request = {"id": "req-1", "short_code": 72}
+    with (
+        patch(
+            "src.expense_cash.return_service.open_api_configured",
+            return_value=True,
+        ),
+        patch(
+            "src.expense_cash.return_service.return_repos.list_queued_for_tiger_send",
+            return_value=[queued_row],
+        ),
+        patch(
+            "src.expense_cash.return_service.repos.get_by_id",
+            return_value=request,
+        ),
+        patch(
+            "src.expense_cash.return_service.start_expense_cash_return_cash_attempt",
+            return_value={"id": "att-1"},
+        ) as start,
+        patch(
+            "src.expense_cash.return_service.return_repos.attach_payment_attempt"
+        ) as attach,
+    ):
+        n = process_queued_tiger_sends(engine)
+    assert n == 1
+    start.assert_called_once()
+    attach.assert_called_once_with(
+        engine, "ret-1", payment_attempt_id="att-1"
+    )
+
+
+def test_process_queued_skips_without_open_api():
+    from src.expense_cash.return_service import process_queued_tiger_sends
+
+    engine = MagicMock()
+    with patch(
+        "src.expense_cash.return_service.open_api_configured",
+        return_value=False,
+    ):
+        assert process_queued_tiger_sends(engine) == 0
+
+
 def test_force_complete_blocked_for_expense_return():
     engine = MagicMock()
     attempt = {

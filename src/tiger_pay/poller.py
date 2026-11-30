@@ -165,6 +165,14 @@ class PaymentStatusPoller:
             await asyncio.to_thread(poll_active_cloud_qr_payments, engine)
         except Exception:
             logger.exception("Tiger Pay cloud QR poll failed")
+        try:
+            from src.expense_cash.return_service import process_queued_tiger_sends
+
+            n = await asyncio.to_thread(process_queued_tiger_sends, engine)
+            if n:
+                logger.info("Queued expense-cash returns sent to Tiger: %s", n)
+        except Exception:
+            logger.exception("expense-cash return Tiger queue processing failed")
         await asyncio.to_thread(self._warn_if_webhooks_stale, engine)
         try:
             await asyncio.to_thread(process_pending_commands, engine)

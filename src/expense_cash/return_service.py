@@ -11,6 +11,7 @@ from src.expense_cash import copy, notify, repos, return_repos
 from src.expense_cash.approvers import is_cash_approver
 from src.expense_cash.return_tiger import (
     ExpenseCashReturnTigerError,
+    open_api_configured,
     start_expense_cash_return_cash_attempt,
 )
 from src.expense_cash.service import ExpenseCashError, parse_amount
@@ -169,15 +170,25 @@ def send_return_to_tiger(
         code = str(exc)
         raise ExpenseCashError(code, code=code) from exc
 
-    if (
-        str(claimed.get("status") or "") == "awaiting_tiger"
-        and claimed.get("payment_attempt_id")
-    ):
+    if str(claimed.get("status") or "") == "awaiting_tiger":
+        pid = claimed.get("payment_attempt_id")
         return {
             "return": claimed,
             "request": request,
-            "attempt": {"id": claimed["payment_attempt_id"]},
+            "attempt": {"id": pid} if pid else {},
             "already_sent": True,
+            "queued": not bool(pid),
+        }
+
+    # Railway LINE has no LAN Open API — queue for HQ tiger-pay poller.
+    if not open_api_configured():
+        queued = return_repos.mark_send_queued(engine, str(ret["id"]))
+        return {
+            "return": queued or claimed,
+            "request": request,
+            "attempt": {},
+            "already_sent": False,
+            "queued": True,
         }
 
     try:
@@ -198,6 +209,18 @@ def send_return_to_tiger(
             raise ExpenseCashError(exc.message, code="already_completed") from exc
         if exc.code == "active_attempt":
             raise ExpenseCashError(exc.message, code="active_attempt") from exc
+        # Missing Open API on this host → queue for HQ (do not burn the return).
+        if "TIGER_PAY_CLIENT_ID is not configured" in (exc.message or "") or (
+            "TIGER_PAY_API_HOST is not configured" in (exc.message or "")
+        ):
+            queued = return_repos.mark_send_queued(engine, str(ret["id"]))
+            return {
+                "return": queued or claimed,
+                "request": request,
+                "attempt": {},
+                "already_sent": False,
+                "queued": True,
+            }
         return_repos.mark_pending_failed(engine, str(ret["id"]))
         raise ExpenseCashError(exc.message, code=exc.code) from exc
 
@@ -213,7 +236,68 @@ def send_return_to_tiger(
         "request": request,
         "attempt": attempt,
         "already_sent": False,
+        "queued": False,
     }
+
+
+def process_queued_tiger_sends(engine: Engine, *, limit: int = 20) -> int:
+    """HQ poller: create Open API cash-in for returns queued by Railway LINE."""
+    if not open_api_configured():
+        return 0
+    queued = return_repos.list_queued_for_tiger_send(engine, limit=limit)
+    sent = 0
+    for row in queued:
+        request = repos.get_by_id(engine, str(row["source_request_id"]))
+        if not request:
+            return_repos.mark_queued_failed(engine, str(row["id"]))
+            continue
+        amount = int(float(row.get("amount") or 0))
+        try:
+            attempt = start_expense_cash_return_cash_attempt(
+                engine,
+                return_id=str(row["id"]),
+                return_short_code=int(row["short_code"]),
+                source_short_code=int(request["short_code"]),
+                amount=amount,
+                submitted_by=str(row.get("returner_line_user_id") or "") or None,
+                submitted_by_name=str(row.get("returner_name") or "") or None,
+            )
+        except ExpenseCashReturnTigerError as exc:
+            if exc.code == "tiger_busy":
+                logger.info(
+                    "expense cash return %s waiting; Tiger busy",
+                    row.get("short_code"),
+                )
+                continue
+            if exc.code in {"already_completed", "active_attempt"}:
+                logger.warning(
+                    "expense cash return %s tiger state=%s",
+                    row.get("short_code"),
+                    exc.code,
+                )
+                continue
+            logger.exception(
+                "expense cash return %s Open API send failed: %s",
+                row.get("short_code"),
+                exc.message,
+            )
+            return_repos.mark_queued_failed(engine, str(row["id"]))
+            uid = str(row.get("returner_line_user_id") or "")
+            if uid:
+                notify.notify_requester_text(
+                    uid,
+                    copy.return_tiger_failed(err=exc.message),
+                )
+            continue
+        attempt_id = str(attempt.get("id") or "")
+        if not attempt_id:
+            return_repos.mark_queued_failed(engine, str(row["id"]))
+            continue
+        return_repos.attach_payment_attempt(
+            engine, str(row["id"]), payment_attempt_id=attempt_id
+        )
+        sent += 1
+    return sent
 
 
 def finalize_return_from_tiger_success(
