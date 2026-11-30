@@ -277,6 +277,78 @@ def notify_requester_text(line_user_id: str, text: str) -> None:
         logger.warning("Failed to push requester text to %s", line_user_id)
 
 
+def return_summary_flex(
+    *,
+    return_id: str,
+    source_short_code: int,
+    amount: int,
+    reason: str | None = None,
+) -> dict:
+    """Confirm card with postback to send cash deposit to Tiger."""
+    rid = str(return_id)
+    reason_line = (reason or "-").strip() or "-"
+    return {
+        "type": "flex",
+        "altText": f"คืนเงินเบิก #{source_short_code} {amount:,} บาท",
+        "contents": {
+            "type": "bubble",
+            "size": "kilo",
+            "body": {
+                "type": "box",
+                "layout": "vertical",
+                "spacing": "sm",
+                "paddingAll": "16px",
+                "contents": [
+                    {
+                        "type": "text",
+                        "text": "สรุปคืนเงินเบิก",
+                        "size": "xs",
+                        "weight": "bold",
+                        "color": "#64748B",
+                    },
+                    {
+                        "type": "text",
+                        "text": f"คำขอเบิก #{source_short_code}",
+                        "weight": "bold",
+                        "size": "lg",
+                        "color": "#111111",
+                    },
+                    {
+                        "type": "text",
+                        "text": f"ยอดเงินคืน {amount:,} บาท",
+                        "weight": "bold",
+                        "size": "xl",
+                        "color": "#166534",
+                        "margin": "sm",
+                    },
+                    {"type": "separator", "margin": "md"},
+                    _meta_row("เหตุผลเบิก", reason_line),
+                ],
+            },
+            "footer": {
+                "type": "box",
+                "layout": "vertical",
+                "spacing": "sm",
+                "paddingAll": "12px",
+                "contents": [
+                    {
+                        "type": "button",
+                        "style": "primary",
+                        "height": "sm",
+                        "color": "#166534",
+                        "action": {
+                            "type": "postback",
+                            "label": "ส่งไปที่ตู้ Tiger",
+                            "data": f"expense_cash_return:send:{rid}",
+                            "displayText": f"ส่งคืนเงินเบิก #{source_short_code}",
+                        },
+                    }
+                ],
+            },
+        },
+    }
+
+
 def notify_requester_approved(
     *,
     line_user_id: str,

@@ -54,3 +54,19 @@ kcw-v2 needs:
 ## Tiger link
 
 `pos_bill_id = expense-cash:{uuid}` in `tiger_pay.voucher_attempt`. QR PNG uploaded to `pictures/expense-cash/{id}.png` and pushed on LINE. When voucher becomes `used`, request status → `paid`.
+
+## คืนเงินเบิก (return unused advance)
+
+Text-only (no Service menu). Reuses Tiger **cash-in** (not voucher payout).
+
+1. `คืนเงินเบิก` / `คืนเบิก`
+2. Bot asks for request `#N` (must be `paid`; requester or cash approver)
+3. Shows original reason + amount + remaining returnable → ask integer baht
+4. Flex summary with **ส่งไปที่ตู้ Tiger**
+5. Creates `public.expense_cash_return` + `tiger_pay.payment_attempt` with
+   `pos_bill_id = expense-cash-return:{return_uuid}` / `ref EXR{short_code}`
+6. When Tiger webhook/poller marks success → status `returned` + LINE
+   `✅ คืนเงินสำเร็จ` (partial / multiple returns OK). Force Success is blocked.
+7. Busy / cancel / fail does **not** book the return; original request amount/status unchanged.
+
+Net advance for future V2 reports = original amount − sum(`returned`).

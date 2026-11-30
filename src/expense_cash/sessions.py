@@ -75,6 +75,19 @@ def start_extra_reason_session(
     return session
 
 
+def start_return_session(line_user_id: str) -> dict[str, Any]:
+    session = {
+        "kind": "return",
+        "step": "await_short_code",
+        "started_at": _now(),
+        "request_id": None,
+        "short_code": None,
+        "remaining": None,
+    }
+    _SESSIONS[line_user_id] = session
+    return session
+
+
 def touch(session: dict[str, Any]) -> None:
     session["started_at"] = _now()
 
