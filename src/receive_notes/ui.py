@@ -423,14 +423,33 @@ dialog.dlg:not([open]) { display:none !important; }
 #payBankLine { white-space:pre-line; }
 .sum-box .net .k, .sum-box .net .v { font-weight:700; }
 .sum-box .net .v { color:var(--acc); }
-.methods { display:grid; grid-template-columns:repeat(3, 1fr); gap:.45rem; margin:.25rem 0 .75rem; }
+.methods { display:grid; grid-template-columns:repeat(4, 1fr); gap:.45rem; margin:.25rem 0 .75rem; }
 .methods-2 { grid-template-columns:repeat(2, 1fr); max-width:22rem; }
 .grid-3 .methods-2 { max-width:none; }
 .method {
   border:1px solid var(--line); background:var(--card); border-radius:.65rem;
-  padding:.65rem .4rem; color:var(--muted); display:flex; flex-direction:column; align-items:center; gap:.25rem;
+  padding:.65rem .35rem; color:var(--muted); display:flex; flex-direction:column; align-items:center; gap:.25rem;
+  font-size:.82rem;
 }
 .method.on { border-color:var(--acc); color:var(--acc); background:var(--acc-soft); font-weight:600; }
+.multi-box {
+  border:1px solid var(--line); border-radius:.7rem; background:var(--inset);
+  padding:.7rem .75rem; margin:.35rem 0 .55rem;
+}
+.multi-row {
+  display:grid; grid-template-columns:7.5rem 1fr 1fr auto; gap:.4rem; align-items:end;
+  margin-bottom:.45rem; padding-bottom:.45rem; border-bottom:1px dashed var(--line);
+}
+.multi-row:last-child { border-bottom:0; margin-bottom:0; padding-bottom:0; }
+.multi-row .multi-del { min-width:2.2rem; height:2.4rem; padding:0; }
+.pay-live {
+  display:flex; flex-wrap:wrap; gap:.75rem 1.25rem; margin:.35rem 0 .15rem;
+  font-size:.88rem;
+}
+.pay-live .k { color:var(--muted); font-size:.75rem; }
+.pay-live .v { font-weight:700; }
+.pay-live .bad .v { color:var(--down); }
+.pay-live .ok .v { color:var(--ok); }
 .date-hint { font-size:.72rem; color:var(--muted); margin:.1rem 0 .35rem; }
 .remark {
   margin:.4rem 0 0; padding:.45rem .55rem; border-radius:.45rem;
@@ -562,6 +581,8 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
   .create-head h2 { font-size:1rem; }
   .grid-3, .grid-2, .disc-layout, .sum-box, .methods { grid-template-columns:1fr; gap:.4rem; }
   .methods.methods-2 { grid-template-columns:1fr 1fr; max-width:none; }
+  .multi-row { grid-template-columns:1fr 1fr; }
+  .multi-row .multi-del { grid-column: 1 / -1; justify-self:end; }
   .kpis { grid-template-columns:1fr 1fr; gap:.35rem; margin:.4rem 0; }
   .kpi { padding:.4rem .5rem; gap:.4rem; border-radius:.6rem; }
   .kpi .mark { width:1.55rem; height:1.55rem; border-radius:.45rem; font-size:.72rem; }
@@ -1001,6 +1022,7 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
           <option value="transfer">โอนเงิน</option>
           <option value="cheque">เช็ค</option>
           <option value="cash">เงินสด</option>
+          <option value="multi">หลายช่องทาง</option>
         </select>
       </div>
       <button type="button" class="btn soft" id="btnRefreshVouchers">↻ รีเฟรช</button>
@@ -1126,24 +1148,49 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
       <button type="button" class="method on" id="settleTransfer" data-settle="transfer">🏦<span>โอนเงิน</span></button>
       <button type="button" class="method" id="settleCheque" data-settle="cheque">✎<span>เช็ค</span></button>
       <button type="button" class="method" id="settleCash" data-settle="cash">💵<span>เงินสด</span></button>
+      <button type="button" class="method" id="settleMulti" data-settle="multi">🔀<span>หลายช่องทาง</span></button>
     </div>
-    <div class="grid-2">
-      <div>
-        <label class="lbl" for="payChkamt" id="payChkamtLabel">จำนวนเงินที่รับ (บาท)</label>
-        <input class="inp" id="payChkamt" type="number" inputmode="decimal" step="0.01" min="0"/>
+    <div id="paySingleWrap">
+      <div class="grid-2">
+        <div>
+          <label class="lbl" for="payChkamt" id="payChkamtLabel">จำนวนเงินที่รับ (บาท)</label>
+          <input class="inp" id="payChkamt" type="number" inputmode="decimal" step="0.01" min="0"/>
+        </div>
+        <div>
+          <label class="lbl" for="payChkdate" id="payChkdateLabel">วันที่รับเงิน</label>
+          <input class="inp date-ce" id="payChkdate" type="date" lang="en" inputmode="none"/>
+        </div>
       </div>
-      <div>
-        <label class="lbl" for="payChkdate" id="payChkdateLabel">วันที่รับเงิน</label>
-        <input class="inp date-ce" id="payChkdate" type="date" lang="en" inputmode="none"/>
+      <div id="payChknoWrap" class="hidden" style="margin-top:.65rem">
+        <label class="lbl" id="payChknoLabel" for="payChkno">เลขที่เช็ค</label>
+        <input class="inp" id="payChkno" maxlength="15"/>
+      </div>
+      <div id="payBankWrap" style="margin-top:.65rem">
+        <label class="lbl" for="payBankSelect" id="payBankLabel">บัญชีที่รับเงิน</label>
+        <select class="inp" id="payBankSelect"></select>
       </div>
     </div>
-    <div id="payChknoWrap" class="hidden" style="margin-top:.65rem">
-      <label class="lbl" id="payChknoLabel" for="payChkno">เลขที่เช็ค</label>
-      <input class="inp" id="payChkno" maxlength="15"/>
-    </div>
-    <div id="payBankWrap" style="margin-top:.65rem">
-      <label class="lbl" for="payBankSelect" id="payBankLabel">บัญชีที่รับเงิน</label>
-      <select class="inp" id="payBankSelect"></select>
+    <div id="payMultiWrap" class="hidden">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;margin:.15rem 0 .35rem">
+        <label class="lbl" style="margin:0">รายละเอียดแต่ละช่องทาง</label>
+        <button type="button" class="btn sm outline" id="btnAddChannel">+ เพิ่มช่องทาง</button>
+      </div>
+      <div class="multi-box" id="multiChannelList"></div>
+      <div class="grid-2" style="margin-top:.45rem">
+        <div>
+          <label class="lbl" for="payMultiDate">วันที่รับเงิน</label>
+          <input class="inp date-ce" id="payMultiDate" type="date" lang="en" inputmode="none"/>
+        </div>
+        <div>
+          <label class="lbl" for="payMultiBank">บัญชีที่รับโอน/เช็ค</label>
+          <select class="inp" id="payMultiBank"></select>
+        </div>
+      </div>
+      <div class="pay-live" id="payLiveTotals">
+        <div><div class="k">ยอดรับชำระรวม</div><div class="v" id="payLivePaid">0.00</div></div>
+        <div id="payLiveRemainBox"><div class="k">ยอดคงเหลือ</div><div class="v" id="payLiveRemain">0.00</div></div>
+      </div>
+      <p class="date-hint" id="payMultiHint">ยอดรวมทุกช่องทางต้องเท่ากับยอดสุทธิ · เงินสดส่งตู้ Tiger เฉพาะยอดเงินสด</p>
     </div>
     <div id="payProofWrap" class="hidden" style="margin-top:.65rem">
       <label class="lbl" id="payProofLabel">แนบหลักฐาน (ไม่บังคับ)</label>
@@ -1465,12 +1512,15 @@ function noteReceiveBankKeyOf(r) {
   return String((r && r.receive_bank_key) || rem.receive_bank_key || '').trim();
 }
 function settleLabel(m) {
-  return m === 'cheque' ? 'เช็ค' : (m === 'cash' ? 'เงินสด' : (m === 'transfer' ? 'โอนเงิน' : '—'));
+  return m === 'cheque' ? 'เช็ค'
+    : (m === 'cash' ? 'เงินสด'
+      : (m === 'transfer' ? 'โอนเงิน'
+        : (m === 'multi' ? 'หลายช่องทาง' : '—')));
 }
 function noteSettleMethod(r) {
   const rem = (r && r.reminder) || {};
   const m = String((r && r.settle_method) || rem.settle_method || '').trim().toLowerCase();
-  if (m === 'cheque' || m === 'cash' || m === 'transfer') return m;
+  if (m === 'cheque' || m === 'cash' || m === 'transfer' || m === 'multi') return m;
   return 'transfer';
 }
 function settleBadge(m) {
@@ -1478,6 +1528,7 @@ function settleBadge(m) {
   if (method === 'cheque') return `<span class="badge b-cheque">เช็ค</span>`;
   if (method === 'cash') return `<span class="badge b-pending">เงินสด</span>`;
   if (method === 'transfer') return `<span class="badge b-transfer">โอนเงิน</span>`;
+  if (method === 'multi') return `<span class="badge b-transfer">หลายช่องทาง</span>`;
   return '—';
 }
 function keyOf(r) { return `${r.acctno}|${r.noteno}`; }
@@ -2233,13 +2284,11 @@ function fillPrintSheet(det, row) {
   if (!bodyRows.length) {
     bodyRows.push('<tr><td colspan="5" style="text-align:center;color:#666">ไม่พบบิล</td></tr>');
   }
-  // Actual payment method from BRDET only (never fall back to note intent).
-  const settle = payments.length
-    ? String(payments[0].settle_method || '').trim().toLowerCase()
-    : '';
-  const isCash = settle === 'cash';
-  const isTransfer = settle === 'transfer';
-  const isCheque = settle === 'cheque';
+  // Actual payment methods from BRDET only (never fall back to note intent).
+  const payMethods = payments.map(p => String(p.settle_method || '').trim().toLowerCase()).filter(Boolean);
+  const isCash = payMethods.includes('cash');
+  const isTransfer = payMethods.includes('transfer');
+  const isCheque = payMethods.includes('cheque');
   const payRows = payments.map(p => {
     const method = String(p.settle_method || '').trim().toLowerCase();
     const kind = method === 'cash' ? 'เงินสด'
@@ -2797,6 +2846,13 @@ async function initPayBankSelect() {
     ).join('');
     sel.value = defKey || (accounts[0] && accounts[0].key) || '';
   }
+  const multiBank = $('payMultiBank');
+  if (multiBank) {
+    multiBank.innerHTML = accounts.map(a =>
+      `<option value="${esc(a.key)}">${esc(a.label)}</option>`
+    ).join('');
+    multiBank.value = defKey || (accounts[0] && accounts[0].key) || '';
+  }
   fillReceiveBankSelect($('noteReceiveBank'), noteReceiveBankKey);
   fillReceiveBankSelect($('editReceiveBank'), editReceiveBankKey);
 }
@@ -2846,11 +2902,18 @@ function addPayProofFiles(fileList) {
   }
   renderPayProofThumbs();
 }
+function multiNeedsProof() {
+  return multiChannels.some(c => c.method === 'transfer' || c.method === 'cheque');
+}
 function updatePayProofVisibility() {
   const wrap = $('payProofWrap');
   if (!wrap) return;
   const acct = payTarget && payTarget.acctno;
-  const show = (settleMethod === 'transfer' || settleMethod === 'cheque') && !isRviAcct(acct);
+  const show = !isRviAcct(acct) && (
+    settleMethod === 'transfer'
+    || settleMethod === 'cheque'
+    || (settleMethod === 'multi' && multiNeedsProof())
+  );
   wrap.classList.toggle('hidden', !show);
   if (!show) clearPayProofPending();
 }
@@ -2873,29 +2936,173 @@ async function uploadPayProofFiles(voucno, files) {
   }
   return any;
 }
-function setSettleMethod(method) {
-  settleMethod = method === 'cheque' ? 'cheque' : (method === 'cash' ? 'cash' : 'transfer');
-  ['transfer','cheque','cash'].forEach(m => {
-    const el = $('settle' + m.charAt(0).toUpperCase() + m.slice(1));
-    if (el) el.classList.toggle('on', settleMethod === m);
+let multiChannels = [];
+function defaultMultiChannels(net) {
+  const half = Math.round((Number(net) || 0) * 100) / 200;
+  const cash = Math.round(half * 100) / 100;
+  const transfer = Math.round(((Number(net) || 0) - cash) * 100) / 100;
+  return [
+    { method: 'cash', amount: cash > 0 ? cash : '', chkno: '' },
+    { method: 'transfer', amount: transfer > 0 ? transfer : '', chkno: 'โอน' },
+  ];
+}
+function multiPaidTotal() {
+  return Math.round(multiChannels.reduce((s, c) => s + (Number(c.amount) || 0), 0) * 100) / 100;
+}
+function updateMultiLiveTotals() {
+  if (!$('payLivePaid')) return;
+  const target = payTarget
+    ? (payTarget.is_refund ? Number(payTarget.remaining_refund || 0) : Number(payTarget.netamt || 0))
+    : 0;
+  const paid = multiPaidTotal();
+  const remain = Math.round((target - paid) * 100) / 100;
+  $('payLivePaid').textContent = fmtMoney(paid);
+  if ($('payLiveRemain')) $('payLiveRemain').textContent = fmtMoney(remain);
+  const box = $('payLiveRemainBox');
+  if (box) {
+    box.classList.toggle('bad', Math.abs(remain) > 0.01);
+    box.classList.toggle('ok', Math.abs(remain) <= 0.01);
+  }
+}
+function renderMultiChannels() {
+  const list = $('multiChannelList');
+  if (!list) return;
+  if (!multiChannels.length) multiChannels = defaultMultiChannels(payTarget && payTarget.netamt);
+  list.innerHTML = multiChannels.map((c, idx) => {
+    const method = c.method || 'transfer';
+    const showChk = method === 'cheque' || method === 'transfer';
+    const chkLabel = method === 'cheque' ? 'เลขที่เช็ค' : 'อ้างอิงโอน';
+    return `<div class="multi-row" data-idx="${idx}">
+      <div>
+        <label class="lbl">ช่องทาง</label>
+        <select class="inp multi-method" data-idx="${idx}">
+          <option value="cash" ${method === 'cash' ? 'selected' : ''}>เงินสด</option>
+          <option value="transfer" ${method === 'transfer' ? 'selected' : ''}>โอนเงิน</option>
+          <option value="cheque" ${method === 'cheque' ? 'selected' : ''}>เช็ค</option>
+        </select>
+      </div>
+      <div>
+        <label class="lbl">จำนวนเงิน</label>
+        <input class="inp multi-amt" data-idx="${idx}" type="number" inputmode="decimal" step="0.01" min="0" value="${c.amount !== '' && c.amount != null ? esc(String(c.amount)) : ''}"/>
+      </div>
+      <div class="${showChk ? '' : 'hidden'}">
+        <label class="lbl">${chkLabel}</label>
+        <input class="inp multi-chkno" data-idx="${idx}" maxlength="15" value="${esc(c.chkno || (method === 'transfer' ? 'โอน' : ''))}"/>
+      </div>
+      <button type="button" class="btn sm ghost multi-del" data-idx="${idx}" title="ลบ" ${multiChannels.length <= 2 ? 'disabled' : ''}>×</button>
+    </div>`;
+  }).join('');
+  updateMultiLiveTotals();
+  updatePayProofVisibility();
+}
+function syncMultiChannelsFromDom() {
+  multiChannels = multiChannels.map((c, idx) => {
+    const methodEl = document.querySelector(`.multi-method[data-idx="${idx}"]`);
+    const amtEl = document.querySelector(`.multi-amt[data-idx="${idx}"]`);
+    const chkEl = document.querySelector(`.multi-chkno[data-idx="${idx}"]`);
+    const method = methodEl ? methodEl.value : (c.method || 'transfer');
+    return {
+      method,
+      amount: amtEl ? amtEl.value : c.amount,
+      chkno: chkEl ? chkEl.value : (c.chkno || ''),
+    };
   });
-  $('payChknoWrap').classList.toggle('hidden', settleMethod !== 'cheque');
-  $('payBankWrap').classList.toggle('hidden', settleMethod === 'cash');
-  if (settleMethod === 'transfer') {
-    if (!$('payChkno').value.trim() || $('payChkno').dataset.auto === '1') {
-      $('payChkno').value = 'โอน';
+}
+function collectMultiChannelsPayload() {
+  syncMultiChannelsFromDom();
+  const day = ($('payMultiDate') && $('payMultiDate').value) || ($('payChkdate') && $('payChkdate').value) || todayISO();
+  const bank = ($('payMultiBank') && $('payMultiBank').value.trim())
+    || ($('payBankSelect') && $('payBankSelect').value.trim())
+    || '';
+  return multiChannels
+    .map(c => ({
+      settle_method: c.method,
+      amount: Number(c.amount || 0),
+      chkno: String(c.chkno || '').trim(),
+      chkdate: day,
+      pay_bank: c.method === 'cash' ? null : bank,
+      receive_bank_key: c.method === 'cash' ? null : bank,
+    }))
+    .filter(c => c.amount > 0);
+}
+function setSettleMethod(method) {
+  const m = String(method || 'transfer').toLowerCase();
+  settleMethod = (m === 'cheque' || m === 'cash' || m === 'multi') ? m : 'transfer';
+  ['transfer','cheque','cash','multi'].forEach(key => {
+    const el = $('settle' + key.charAt(0).toUpperCase() + key.slice(1));
+    if (el) el.classList.toggle('on', settleMethod === key);
+  });
+  const isMulti = settleMethod === 'multi';
+  if ($('paySingleWrap')) $('paySingleWrap').classList.toggle('hidden', isMulti);
+  if ($('payMultiWrap')) $('payMultiWrap').classList.toggle('hidden', !isMulti);
+  if (!isMulti) {
+    $('payChknoWrap').classList.toggle('hidden', settleMethod !== 'cheque');
+    $('payBankWrap').classList.toggle('hidden', settleMethod === 'cash');
+    if (settleMethod === 'transfer') {
+      if (!$('payChkno').value.trim() || $('payChkno').dataset.auto === '1') {
+        $('payChkno').value = 'โอน';
+        $('payChkno').dataset.auto = '1';
+      }
+    } else if ($('payChkno').value.trim() === 'โอน' || $('payChkno').dataset.auto === '1') {
+      $('payChkno').value = '';
       $('payChkno').dataset.auto = '1';
     }
-  } else if ($('payChkno').value.trim() === 'โอน' || $('payChkno').dataset.auto === '1') {
-    $('payChkno').value = '';
-    $('payChkno').dataset.auto = '1';
+  } else {
+    if ($('payMultiDate') && !$('payMultiDate').value) {
+      $('payMultiDate').value = ($('payChkdate') && $('payChkdate').value) || todayISO();
+    }
+    if ($('payMultiBank') && $('payBankSelect') && $('payBankSelect').value) {
+      $('payMultiBank').value = $('payBankSelect').value;
+    }
+    if (!multiChannels.length) {
+      multiChannels = defaultMultiChannels(payTarget && payTarget.netamt);
+    }
+    renderMultiChannels();
   }
   updatePayProofVisibility();
 }
 $('settleTransfer').onclick = () => setSettleMethod('transfer');
 $('settleCheque').onclick = () => setSettleMethod('cheque');
 $('settleCash').onclick = () => setSettleMethod('cash');
+if ($('settleMulti')) $('settleMulti').onclick = () => setSettleMethod('multi');
 $('payChkno').addEventListener('input', () => { $('payChkno').dataset.auto = '0'; });
+if ($('btnAddChannel')) {
+  $('btnAddChannel').onclick = () => {
+    syncMultiChannelsFromDom();
+    multiChannels.push({ method: 'transfer', amount: '', chkno: 'โอน' });
+    renderMultiChannels();
+  };
+}
+if ($('multiChannelList')) {
+  $('multiChannelList').addEventListener('input', (e) => {
+    const t = e.target;
+    if (!t || !t.classList) return;
+    const idx = Number(t.dataset.idx);
+    if (!Number.isFinite(idx) || !multiChannels[idx]) return;
+    if (t.classList.contains('multi-amt')) multiChannels[idx].amount = t.value;
+    if (t.classList.contains('multi-chkno')) multiChannels[idx].chkno = t.value;
+    updateMultiLiveTotals();
+  });
+  $('multiChannelList').addEventListener('change', (e) => {
+    const t = e.target;
+    if (!t || !t.classList || !t.classList.contains('multi-method')) return;
+    const idx = Number(t.dataset.idx);
+    if (!Number.isFinite(idx) || !multiChannels[idx]) return;
+    multiChannels[idx].method = t.value;
+    if (t.value === 'transfer' && !multiChannels[idx].chkno) multiChannels[idx].chkno = 'โอน';
+    if (t.value === 'cash') multiChannels[idx].chkno = '';
+    renderMultiChannels();
+  });
+  $('multiChannelList').addEventListener('click', (e) => {
+    const btn = e.target.closest('.multi-del');
+    if (!btn || btn.disabled) return;
+    const idx = Number(btn.dataset.idx);
+    syncMultiChannelsFromDom();
+    if (!Number.isFinite(idx) || multiChannels.length <= 2) return;
+    multiChannels.splice(idx, 1);
+    renderMultiChannels();
+  });
+}
 wireDropZone($('dropPayProof'), $('payProofFiles'), async (files) => {
   addPayProofFiles(files);
 });
@@ -2952,14 +3159,19 @@ function openPay(acct, note, billamt, discount) {
   applyPayDialogMode(refund, remain);
   $('payChkamt').value = (refund ? remain : net).toFixed(2);
   $('payChkdate').value = todayISO();
+  if ($('payMultiDate')) $('payMultiDate').value = todayISO();
   const preferBank = noteReceiveBankKeyOf(row) || DEFAULT_PAY_BANK || '';
   if ($('payBankSelect') && preferBank) $('payBankSelect').value = preferBank;
+  if ($('payMultiBank') && preferBank) $('payMultiBank').value = preferBank;
   $('payMsg').innerHTML = '';
   $('payChkno').dataset.auto = '1';
   clearPayProofPending();
+  multiChannels = refund ? [] : defaultMultiChannels(net);
   const confirmBtn = $('btnConfirmPay');
   if (confirmBtn) { confirmBtn.dataset.busy = '0'; confirmBtn.disabled = false; }
   // Actual settle chosen at receive/refund time (default transfer).
+  // Multi-channel is receive-only (not refund).
+  if ($('settleMulti')) $('settleMulti').classList.toggle('hidden', refund);
   setSettleMethod('transfer');
   stopTigerPoll();
   wireDatePickers($('dlgPay'));
@@ -2979,9 +3191,15 @@ function renderTigerAwaiting(res, { refund }) {
   const st = esc(res.tiger_status || 'pending');
   if (!refund) {
     const tno = esc(res.tiger_payment_no || res.tiger_attempt_id || '');
+    const cashHint = (res.cash_amt != null && Number(res.cash_amt) > 0)
+      ? ` · เงินสด ${fmtMoney(res.cash_amt)}`
+      : '';
+    const multiHint = (res.settle_method === 'multi')
+      ? ' — หลังตู้รับเงินสดสำเร็จ จะออกใบเสร็จรวมทุกช่องทาง'
+      : '';
     $('payMsg').innerHTML =
       `<p class="ok">รอ Tiger ยืนยันรับเงินสด… (${st}` +
-      (tno ? ` · ${tno}` : '') + `)</p>`;
+      (tno ? ` · ${tno}` : '') + cashHint + `)${multiHint}</p>`;
     return;
   }
   // Cash refund: show voucher QR for staff to scan at Tiger (KCN payout pattern).
@@ -3020,7 +3238,7 @@ async function finishPaySuccess(res, method, opts) {
     (attachedProof ? ' · แนบหลักฐานแล้ว' : '') + `</p>`;
   const skipProof = attachedProof
     || res.proof_required === false
-    || method === 'cash'
+    || (method === 'cash' && res.settle_method !== 'multi')
     || String(res.voucno || '').toUpperCase().startsWith('RVI')
     || String(res.voucno || '').toUpperCase().startsWith('PVN');
   clearPayProofPending();
@@ -3054,33 +3272,76 @@ $('btnConfirmPay').onclick = async () => {
   if (!payTarget) return;
   stopTigerPoll();
   const refund = !!payTarget.is_refund;
-  const chkno = settleMethod === 'transfer' ? ($('payChkno').value.trim() || 'โอน')
-    : settleMethod === 'cash' ? $('payChkno').value.trim()
-    : $('payChkno').value.trim();
-  const chkamt = Number($('payChkamt').value || 0);
-  if (settleMethod === 'cheque' && !chkno) {
-    $('payMsg').innerHTML = '<p class="err">กรอกเลขที่เช็ค</p>'; return;
+  if (refund && settleMethod === 'multi') {
+    $('payMsg').innerHTML = '<p class="err">คืนเงินไม่รองรับหลายช่องทาง</p>'; return;
   }
-  if (chkamt <= 0 && (payTarget.netamt > 0 || refund)) {
-    $('payMsg').innerHTML = `<p class="err">${refund ? 'กรอกจำนวนเงินที่คืน' : 'กรอกจำนวนเงินที่รับ'}</p>`; return;
-  }
-  if (refund && payTarget.remaining_refund != null && chkamt - Number(payTarget.remaining_refund) > 0.01) {
-    $('payMsg').innerHTML = '<p class="err">จำนวนเงินเกินยอดค้างคืน</p>'; return;
+  let payload;
+  if (settleMethod === 'multi') {
+    const channels = collectMultiChannelsPayload();
+    if (channels.length < 2) {
+      $('payMsg').innerHTML = '<p class="err">ระบุอย่างน้อย 2 ช่องทาง</p>'; return;
+    }
+    const methods = new Set(channels.map(c => c.settle_method));
+    if (methods.size < 2) {
+      $('payMsg').innerHTML = '<p class="err">เลือกอย่างน้อย 2 ช่องทางที่ต่างกัน (เช่น เงินสด+โอน)</p>'; return;
+    }
+    for (const c of channels) {
+      if (c.settle_method === 'cheque' && !c.chkno) {
+        $('payMsg').innerHTML = '<p class="err">กรอกเลขที่เช็ค</p>'; return;
+      }
+    }
+    const paid = Math.round(channels.reduce((s, c) => s + c.amount, 0) * 100) / 100;
+    const target = Number(payTarget.netamt || 0);
+    if (Math.abs(paid - target) > 0.01) {
+      $('payMsg').innerHTML = `<p class="err">ยอดรับชำระรวม ${fmtMoney(paid)} ต้องเท่ากับยอดสุทธิ ${fmtMoney(target)}</p>`;
+      return;
+    }
+    payload = {
+      acctno: payTarget.acctno,
+      noteno: payTarget.noteno,
+      settle_method: 'multi',
+      chkamt: paid,
+      chkdate: ($('payMultiDate') && $('payMultiDate').value) || $('payChkdate').value,
+      pay_bank: ($('payMultiBank') && $('payMultiBank').value.trim()) || $('payBankSelect').value.trim(),
+      channels,
+    };
+  } else {
+    const chkno = settleMethod === 'transfer' ? ($('payChkno').value.trim() || 'โอน')
+      : settleMethod === 'cash' ? $('payChkno').value.trim()
+      : $('payChkno').value.trim();
+    const chkamt = Number($('payChkamt').value || 0);
+    if (settleMethod === 'cheque' && !chkno) {
+      $('payMsg').innerHTML = '<p class="err">กรอกเลขที่เช็ค</p>'; return;
+    }
+    if (chkamt <= 0 && (payTarget.netamt > 0 || refund)) {
+      $('payMsg').innerHTML = `<p class="err">${refund ? 'กรอกจำนวนเงินที่คืน' : 'กรอกจำนวนเงินที่รับ'}</p>`; return;
+    }
+    if (refund && payTarget.remaining_refund != null && chkamt - Number(payTarget.remaining_refund) > 0.01) {
+      $('payMsg').innerHTML = '<p class="err">จำนวนเงินเกินยอดค้างคืน</p>'; return;
+    }
+    payload = {
+      acctno: payTarget.acctno,
+      noteno: payTarget.noteno,
+      settle_method: settleMethod,
+      chkno,
+      chkamt,
+      chkdate: $('payChkdate').value,
+      pay_bank: $('payBankSelect').value.trim(),
+    };
   }
   if (btn) { btn.dataset.busy = '1'; btn.disabled = true; }
   const pendingProof = payProofPending.slice();
-  const canAttachNow = (settleMethod === 'transfer' || settleMethod === 'cheque')
+  const canAttachNow = (
+      settleMethod === 'transfer'
+      || settleMethod === 'cheque'
+      || (settleMethod === 'multi' && multiNeedsProof())
+    )
     && !isRviAcct(payTarget.acctno)
     && pendingProof.length > 0;
   try {
     const res = await api('/vouchers', {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({
-        acctno: payTarget.acctno, noteno: payTarget.noteno,
-        settle_method: settleMethod, chkno, chkamt,
-        chkdate: $('payChkdate').value,
-        pay_bank: $('payBankSelect').value.trim()
-      })
+      body: JSON.stringify(payload)
     });
     if (res.awaiting_tiger && res.receipt_id) {
       renderTigerAwaiting(res, { refund });

@@ -101,6 +101,14 @@ Supabase: schema `receive_note` (migrations `*_receive_note_*.sql`, including `2
 
 On **รับชำระ** with settle method **เงินสด**, the service sends the note net to Tiger using the BN/BNN `NOTENO` as `ref_no_1`. Overlay receipt stays `awaiting_tiger` until Tiger confirms; only then does KSS get the RC/RCN/RVI voucher (proof skipped / `tiger_auto`). Each overlay receipt keeps its own `tiger_attempt_id` so retries and multi-pay do not collide. Transfer / cheque still voucher immediately and may need proof.
 
+### Multi-channel (หลายช่องทาง)
+
+- Settle dialog option after โอนเงิน / เช็ค / เงินสด; enter amount + details per channel; live total / remainder must equal note net.
+- One overlay receipt with multiple `receive_note.receipt_channel` rows → one KSS voucher with multiple `BRDET` lines (no duplicate net).
+- If a cash leg is present, only that cash amount is sent to Tiger. Tiger success confirms the cash portion; KSS voucher (+ AR close) is issued when the full channel set is confirmed (after Tiger for mixed cash+transfer/cheque).
+- In-flight / money-confirmed Tiger overlays are reused so staff can resume without double-charging. Soft-cancel of the billing note is blocked while Tiger cash is in flight or already received without a voucher (must refund cash via Tiger first).
+- Transfer/cheque legs still support proof attach; bank-statement matching uses each transfer line’s actual `CHKAMT`.
+
 ### Post-voucher meta edit (วันที่รับชำระ / หมายเหตุ / บัญชี)
 
 - Detail **ดู** → **แก้ไข** patches `BRDET.CHKDATE` + bank (`BANKNAME`/`ACCTNO`) and overlay `received_at` / remark / `receipt_channel` **in place** (no new voucher, no Tiger touch, `VOUCDATE` unchanged).
@@ -110,6 +118,5 @@ On **รับชำระ** with settle method **เงินสด**, the serv
 
 ## Deferred (after main process test)
 
-- Multi-channel receive-first (cash + transfer on one receive)
 - AI scan
 - Daily channel reports / review queue extras

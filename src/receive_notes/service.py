@@ -85,6 +85,80 @@ def _channel_amounts(channels: list[dict[str, Any]]) -> tuple[float, float, floa
     return round(cash, 2), round(transfer, 2), round(cheque, 2)
 
 
+def settle_method_label(channels: list[dict[str, Any]]) -> str:
+    """Single method name, or ``multi`` when more than one channel/method is used."""
+    methods: list[str] = []
+    for ch in channels or []:
+        method = str(ch.get("settle_method") or "").strip().lower()
+        if method == "check":
+            method = "cheque"
+        if method not in ("transfer", "cheque", "cash"):
+            continue
+        amt = float(ch.get("amount") or ch.get("chkamt") or 0)
+        if amt <= 1e-9:
+            continue
+        methods.append(method)
+    uniq = sorted(set(methods))
+    if not uniq:
+        return "transfer"
+    if len(methods) > 1 or len(uniq) > 1:
+        return "multi"
+    return uniq[0]
+
+
+def normalize_receive_channels(
+    channels: list[dict[str, Any]],
+    *,
+    default_chkdate: str | None = None,
+    default_receive_bank_key: str | None = None,
+) -> list[dict[str, Any]]:
+    """Normalize UI/API channel rows into receipt_channel-shaped dicts."""
+    day = (default_chkdate or date.today().isoformat())[:10]
+    bank_default = (default_receive_bank_key or "").strip() or None
+    out: list[dict[str, Any]] = []
+    for raw in channels or []:
+        method = str(raw.get("settle_method") or "transfer").strip().lower()
+        if method == "check":
+            method = "cheque"
+        if method not in ("transfer", "cheque", "cash"):
+            raise ReceiveServiceError(
+                f"invalid settle_method: {method}", code="validation"
+            )
+        try:
+            amt = round(float(raw.get("amount") if raw.get("amount") is not None else raw.get("chkamt") or 0), 2)
+        except (TypeError, ValueError) as exc:
+            raise ReceiveServiceError("channel amount invalid", code="validation") from exc
+        if amt <= 1e-9:
+            continue
+        chkno = str(raw.get("chkno") or "").strip()
+        if method == "transfer" and not chkno:
+            chkno = "โอน"
+        if method == "cheque" and not chkno:
+            raise ReceiveServiceError("cheque number (CHKNO) required", code="validation")
+        bank_key = (
+            str(raw.get("receive_bank_key") or raw.get("pay_bank") or raw.get("bankname") or "").strip()
+            or bank_default
+        )
+        if method == "cash":
+            bank_key = None
+        elif not bank_key:
+            raise ReceiveServiceError(
+                "receive bank required for transfer/cheque", code="validation"
+            )
+        out.append(
+            {
+                "settle_method": method,
+                "amount": amt,
+                "chkno": chkno or None,
+                "chkdate": str(raw.get("chkdate") or day)[:10],
+                "receive_bank_key": bank_key,
+            }
+        )
+    if not out:
+        raise ReceiveServiceError("at least one payment channel required", code="validation")
+    return out
+
+
 def _build_brdet_lines(channels: list[dict[str, Any]], *, tiger_payment_no: str | None = None):
     lines = []
     for ch in channels:
@@ -260,6 +334,9 @@ def prepare_receive(
         proof_status = "none"
         if needs_tiger:
             workflow = "awaiting_tiger"
+            # Keep awaiting proof for transfer/cheque legs; applied after Tiger confirms.
+            if proof_needed:
+                proof_status = "awaiting"
         elif money_confirmed and proof_needed:
             workflow = "awaiting_proof"
             proof_status = "awaiting"
@@ -446,12 +523,31 @@ def finalize_kss_for_receipt(
         )
         raise ReceiveServiceError(str(exc), code=exc.code) from exc
 
+    has_non_cash = (
+        float(receipt.get("transfer_amt") or 0) > 1e-9
+        or float(receipt.get("cheque_amt") or 0) > 1e-9
+    )
+    cash_only_tiger = (
+        receipt.get("cash_mode") == "tiger"
+        and float(receipt.get("cash_amt") or 0) > 1e-9
+        and not has_non_cash
+    )
     proof = receipt.get("proof_status") or "none"
     workflow = "done"
+    if cash_only_tiger:
+        proof = "tiger_auto"
+    elif has_non_cash and proof in ("none", "tiger_auto"):
+        # Multi-channel / transfer / cheque still need payment proof.
+        vo = str(result.get("voucno") or "").strip().upper()
+        if not vo.startswith("RVI"):
+            proof = "awaiting"
     if proof == "awaiting":
         workflow = "awaiting_proof"
-    if receipt.get("cash_mode") == "tiger" and float(receipt.get("cash_amt") or 0) > 0:
-        proof = "tiger_auto"
+
+    note_patch: dict[str, Any] = {"status": "received"}
+    label = settle_method_label(channels)
+    if label in ("transfer", "cheque", "cash"):
+        note_patch["settle_method"] = label
 
     patch_receipt(
         client,
@@ -471,7 +567,7 @@ def finalize_kss_for_receipt(
                 client,
                 receipt["acctno"],
                 receipt["noteno"],
-                {"status": "received"},
+                note_patch,
             )
         except Exception:
             pass
@@ -504,23 +600,227 @@ def complete_tiger_receipt(
             raise ReceiveServiceError(f"Tiger status={status}", code="tiger_failed")
         raise ReceiveServiceError(f"Tiger still {status}", code="tiger_pending")
 
+    tiger_no = attempt.get("tiger_payment_no")
     patch_receipt(
         client,
         receipt_id,
         {
             "tiger_attempt_id": attempt.get("id"),
             "tiger_payment_id": attempt.get("tiger_payment_id"),
-            "tiger_payment_no": attempt.get("tiger_payment_no"),
+            "tiger_payment_no": tiger_no,
             "money_confirmed": True,
         },
     )
+    # Persist Tiger ref on cash channel row(s) so resume / BRDET use the cash leg only.
+    for ch in receipt.get("receipt_channel") or []:
+        if str(ch.get("settle_method") or "").lower() != "cash":
+            continue
+        if not ch.get("id"):
+            continue
+        try:
+            patch_receipt_channel(
+                client,
+                str(ch["id"]),
+                {"tiger_payment_no": tiger_no},
+            )
+        except Exception:
+            pass
     kss = finalize_kss_for_receipt(
         receipt_id=receipt_id,
         settings=settings,
         operator=operator,
-        tiger_payment_no=attempt.get("tiger_payment_no"),
+        tiger_payment_no=tiger_no,
     )
     return {"attempt": attempt, "kss": kss, "receipt": get_receipt(client, receipt_id)}
+
+
+def note_tiger_cash_blockers(
+    client,
+    acctno: str,
+    noteno: str,
+) -> dict[str, Any] | None:
+    """Block note cancel when Tiger already took (or is taking) cash for this note."""
+    for row in list_receipts_for_note(client, acctno, noteno):
+        if row.get("voucno"):
+            continue
+        status = str(row.get("workflow_status") or "")
+        cash = float(row.get("cash_amt") or 0)
+        if status == "awaiting_tiger" and cash > 1e-9:
+            return {
+                "code": "tiger_in_flight",
+                "message": (
+                    "มีรายการรับเงินสดผ่าน Tiger ค้างอยู่ — "
+                    "รอตู้ยืนยันหรือทำรายการต่อก่อนยกเลิกใบวางบิล"
+                ),
+                "receipt_id": row.get("id"),
+            }
+        if row.get("money_confirmed") and cash > 1e-9 and status != "failed":
+            return {
+                "code": "tiger_cash_received",
+                "message": (
+                    "ตู้ Tiger รับเงินสดแล้ว — ห้ามยกเลิกใบวางบิล "
+                    "(ต้องคืนเงินสดผ่าน Tiger / บัญชีก่อน)"
+                ),
+                "receipt_id": row.get("id"),
+                "cash_amt": cash,
+                "tiger_payment_no": row.get("tiger_payment_no"),
+            }
+    return None
+
+
+def _resume_pending_tiger(
+    *,
+    client,
+    acct: str,
+    note: str,
+    operator: str | None,
+    settings: ReceiveNotesSettings,
+) -> dict[str, Any] | None:
+    """Resume in-flight Tiger overlay for a note, or finalize if already successful."""
+    existing = get_pending_tiger_receipt_for_note(client, acct, note)
+    if not existing:
+        # Tiger succeeded but KSS finalize may have failed — retry without new charge.
+        for row in list_receipts_for_note(client, acct, note):
+            if row.get("voucno"):
+                continue
+            if not row.get("money_confirmed"):
+                continue
+            if float(row.get("cash_amt") or 0) <= 1e-9:
+                continue
+            if str(row.get("workflow_status") or "") == "failed":
+                continue
+            rid = str(row.get("id") or "")
+            if not rid:
+                continue
+            attempt = get_ar_attempt(rid)
+            status = str((attempt or {}).get("status") or "").lower()
+            if attempt and status == "success":
+                return complete_tiger_receipt(
+                    receipt_id=rid, operator=operator, settings=settings
+                )
+            # money_confirmed already — finish KSS from stored channels
+            kss = finalize_kss_for_receipt(
+                receipt_id=rid,
+                settings=settings,
+                operator=operator,
+                tiger_payment_no=row.get("tiger_payment_no"),
+            )
+            return {
+                "awaiting_tiger": False,
+                "receipt": get_receipt(client, rid),
+                "kss": kss,
+                "tiger_attempt": attempt,
+            }
+        return None
+
+    receipt_id = str(existing.get("id") or "")
+    attempt = get_ar_attempt(receipt_id) if receipt_id else None
+    status = str((attempt or {}).get("status") or "").lower()
+    if attempt and status == "success":
+        return complete_tiger_receipt(
+            receipt_id=receipt_id,
+            operator=operator,
+            settings=settings,
+        )
+    if attempt and status not in ("failed", "cancelled", "canceled"):
+        return {
+            "awaiting_tiger": True,
+            "receipt": existing,
+            "tiger_attempt": attempt,
+        }
+    # Prior attempt died — close the stale awaiting_tiger row so a retry
+    # can allocate bills again, then fall through to a fresh overlay send.
+    if receipt_id:
+        patch_receipt(
+            client,
+            receipt_id,
+            {
+                "workflow_status": "failed",
+                "kss_sync_error": f"tiger_{status or 'missing'}",
+            },
+        )
+    return None
+
+
+def start_note_receive(
+    *,
+    acctno: str,
+    acctname: str,
+    noteno: str,
+    bill_allocations: list[dict[str, Any]],
+    channels: list[dict[str, Any]],
+    discount: float = 0.0,
+    operator: str | None = None,
+    settings: ReceiveNotesSettings | None = None,
+) -> dict[str, Any]:
+    """Note-first receive for one or more ``receipt_channel`` rows.
+
+    Cash portion (if any) goes to Tiger only; transfer/cheque details are stored
+    on the same overlay and written to one KSS voucher after money is confirmed.
+    Reuses in-flight Tiger overlays so staff can resume without double-charging.
+    """
+    settings = settings or get_receive_notes_settings()
+    client = get_receive_notes_supabase_client()
+    acct = (acctno or "").strip()
+    note = (noteno or "").strip()
+    if not acct or not note:
+        raise ReceiveServiceError("acctno and noteno required", code="validation")
+
+    resumed = _resume_pending_tiger(
+        client=client, acct=acct, note=note, operator=operator, settings=settings
+    )
+    if resumed is not None:
+        return resumed
+
+    billamt = round(sum(float(a.get("allocate_amt") or 0) for a in bill_allocations), 2)
+    disc = round(float(discount or 0), 2)
+    net = round(billamt - disc, 2)
+    ch_sum = round(sum(float(c.get("amount") or 0) for c in channels), 2)
+    if abs(ch_sum - net) > 0.05:
+        raise ReceiveServiceError(
+            f"channel sum ({ch_sum}) must match note net ({net})",
+            code="channel_mismatch",
+        )
+
+    cash_amt, _transfer_amt, _cheque_amt = _channel_amounts(channels)
+    cash_mode = "tiger" if cash_amt > 1e-9 else None
+    prepared = prepare_receive(
+        acctno=acct,
+        acctname=acctname,
+        allocations=bill_allocations,
+        channels=channels,
+        discount=disc,
+        noteno=note,
+        money_confirmed=True,
+        cash_mode=cash_mode,
+        operator=operator,
+        settings=settings,
+    )
+    rows = prepared.get("receipts") or []
+    if not rows:
+        raise ReceiveServiceError("failed to create receipt", code="service_error")
+    row = rows[0]
+    if row.get("tiger_error"):
+        err = row["tiger_error"]
+        raise ReceiveServiceError(
+            str(err.get("message") or "Tiger error"),
+            code=str(err.get("code") or "tiger_error"),
+        )
+    receipt = row.get("receipt") or {}
+    if cash_mode == "tiger":
+        return {
+            "awaiting_tiger": True,
+            "receipt": receipt,
+            "tiger_attempt": row.get("tiger_attempt"),
+            "settle_method": settle_method_label(channels),
+            "cash_amt": cash_amt,
+        }
+    return {
+        "awaiting_tiger": False,
+        "receipt": receipt,
+        "kss": row.get("kss"),
+        "settle_method": settle_method_label(channels),
+    }
 
 
 def start_note_cash_via_tiger(
@@ -535,47 +835,7 @@ def start_note_cash_via_tiger(
     operator: str | None = None,
     settings: ReceiveNotesSettings | None = None,
 ) -> dict[str, Any]:
-    """Note-first cash receive: start Tiger with BN/BNN ref; do not write KSS yet.
-
-    Reuses an in-flight ``awaiting_tiger`` overlay for the same note (dedupe).
-    Each overlay receipt keeps its own Tiger attempt id for multi-pay / retry.
-    """
-    settings = settings or get_receive_notes_settings()
-    client = get_receive_notes_supabase_client()
-    acct = (acctno or "").strip()
-    note = (noteno or "").strip()
-    if not acct or not note:
-        raise ReceiveServiceError("acctno and noteno required", code="validation")
-
-    existing = get_pending_tiger_receipt_for_note(client, acct, note)
-    if existing:
-        receipt_id = str(existing.get("id") or "")
-        attempt = get_ar_attempt(receipt_id) if receipt_id else None
-        status = str((attempt or {}).get("status") or "").lower()
-        if attempt and status == "success":
-            return complete_tiger_receipt(
-                receipt_id=receipt_id,
-                operator=operator,
-                settings=settings,
-            )
-        if attempt and status not in ("failed", "cancelled", "canceled"):
-            return {
-                "awaiting_tiger": True,
-                "receipt": existing,
-                "tiger_attempt": attempt,
-            }
-        # Prior attempt died — close the stale awaiting_tiger row so a retry
-        # can allocate bills again, then fall through to a fresh overlay send.
-        if receipt_id:
-            patch_receipt(
-                client,
-                receipt_id,
-                {
-                    "workflow_status": "failed",
-                    "kss_sync_error": f"tiger_{status or 'missing'}",
-                },
-            )
-
+    """Note-first cash-only receive via Tiger (unchanged single-channel entrypoint)."""
     billamt = round(sum(float(a.get("allocate_amt") or 0) for a in bill_allocations), 2)
     disc = round(float(discount or 0), 2)
     net = round(billamt - disc, 2)
@@ -585,42 +845,26 @@ def start_note_cash_via_tiger(
             f"cash amount ({cash}) must match note net ({net}) for Tiger",
             code="validation",
         )
-
-    channels = [
-        {
-            "settle_method": "cash",
-            "amount": net,
-            "chkdate": (chkdate or date.today().isoformat()),
-        }
-    ]
-    prepared = prepare_receive(
-        acctno=acct,
+    channels = normalize_receive_channels(
+        [
+            {
+                "settle_method": "cash",
+                "amount": net,
+                "chkdate": (chkdate or date.today().isoformat()),
+            }
+        ],
+        default_chkdate=chkdate,
+    )
+    return start_note_receive(
+        acctno=acctno,
         acctname=acctname,
-        allocations=bill_allocations,
+        noteno=noteno,
+        bill_allocations=bill_allocations,
         channels=channels,
         discount=disc,
-        noteno=note,
-        money_confirmed=True,
-        cash_mode="tiger",
         operator=operator,
         settings=settings,
     )
-    rows = prepared.get("receipts") or []
-    if not rows:
-        raise ReceiveServiceError("failed to create cash receipt", code="service_error")
-    row = rows[0]
-    if row.get("tiger_error"):
-        err = row["tiger_error"]
-        raise ReceiveServiceError(
-            str(err.get("message") or "Tiger error"),
-            code=str(err.get("code") or "tiger_error"),
-        )
-    receipt = row.get("receipt") or {}
-    return {
-        "awaiting_tiger": True,
-        "receipt": receipt,
-        "tiger_attempt": row.get("tiger_attempt"),
-    }
 
 
 def sync_tiger_receipt(
