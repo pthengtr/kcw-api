@@ -2549,8 +2549,12 @@ function renderDetReceiveMeta(det, row) {
   }
   if ($('detReceivedAtView')) $('detReceivedAtView').textContent = fmtDate(recv) || '—';
   const bankKey = (det && det.pay_bank_key) || '';
+  const bankPay = ((det.payments || []).find(p => {
+    const m = String(p.settle_method || '').toLowerCase();
+    return m === 'transfer' || m === 'cheque';
+  }) || (det.payments || [])[0] || null);
   const bankLbl = receiveBankLabel(bankKey)
-    || ((det.payments || [])[0] && formatBankDisplay((det.payments || [])[0].BANKNAME))
+    || (bankPay && formatBankDisplay(bankPay.BANKNAME))
     || '—';
   if ($('detPayBankView')) $('detPayBankView').textContent = bankLbl || '—';
   const canEdit = WRITE_ENABLED && det.can_edit_meta !== false;
@@ -2601,7 +2605,13 @@ async function openEditReceiptMeta() {
   }
   const bankWrap = $('editRcptBankWrap');
   const bankSel = $('editRcptBank');
-  if (settle === 'cash') {
+  // Show bank whenever a transfer/cheque leg exists (single or cash+transfer multi).
+  const hasBankLeg = settle === 'transfer' || settle === 'cheque' || settle === 'multi'
+    || ((det.payments || []).some(p => {
+      const m = String(p.settle_method || '').toLowerCase();
+      return m === 'transfer' || m === 'cheque';
+    }));
+  if (!hasBankLeg) {
     bankWrap?.classList.add('hidden');
   } else {
     bankWrap?.classList.remove('hidden');
@@ -2638,6 +2648,12 @@ async function saveEditReceiptMeta() {
     return;
   }
   const settle = String((detailPayload && detailPayload.settle_method) || noteSettleMethod(detailRow) || '').toLowerCase();
+  const pays = (detailPayload && detailPayload.payments) || [];
+  const hasBankLeg = settle === 'transfer' || settle === 'cheque' || settle === 'multi'
+    || pays.some(p => {
+      const m = String(p.settle_method || '').toLowerCase();
+      return m === 'transfer' || m === 'cheque';
+    });
   const body = {
     acctno: detailRow.acctno,
     noteno: detailRow.noteno,
@@ -2645,7 +2661,7 @@ async function saveEditReceiptMeta() {
     remark: ($('editRcptRemark') && $('editRcptRemark').value) || '',
     accounting_reviewed: !!(gate.needs_accounting_review && $('editRcptAcctAck') && $('editRcptAcctAck').checked),
   };
-  if (settle !== 'cash' && $('editRcptBank')) {
+  if (hasBankLeg && $('editRcptBank')) {
     body.receive_bank_key = $('editRcptBank').value.trim();
   }
   if ($('editRcptMsg')) $('editRcptMsg').innerHTML = '<span class="muted">กำลังบันทึก…</span>';
