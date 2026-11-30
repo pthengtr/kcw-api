@@ -155,6 +155,12 @@ def handle_expense_cash_session_text(
             }
         return None
 
+    # Return flow is owned by expense_cash_return (checked next in router).
+    # Must not clear the session here — otherwise short-code input falls through
+    # to product search ("ไม่พบสินค้า").
+    if session.get("kind") == "return":
+        return None
+
     if _norm(raw) in sessions.END_WORDS:
         sessions.clear_session(line_user_id)
         return {"type": "text", "text": copy.cancelled()}

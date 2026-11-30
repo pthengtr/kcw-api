@@ -100,6 +100,40 @@ def test_intent_starts_session():
     assert session["step"] == "await_short_code"
 
 
+def test_router_preserves_return_session_for_short_code():
+    """Regression: expense_cash session handler must not clear return sessions.
+
+    Before the fix, typing the request number after คืนเงินเบิก fell through
+    to product search and replied ไม่พบสินค้า.
+    """
+    from src.handlers.router import route_user_text
+
+    access = {"line_user_id": "U1", "is_allowed": True, "access_group": "staff"}
+    start_return_session("U1")
+    request = {
+        "id": "req-1",
+        "short_code": 72,
+        "status": "paid",
+        "amount": 500,
+        "reason": "ค่าน้ำมัน",
+        "requester_line_user_id": "U1",
+    }
+    with patch(
+        "src.handlers.expense_cash_return.prepare_return_preview",
+        return_value={"request": request, "remaining": 500},
+    ):
+        reply = route_user_text(
+            MagicMock(),
+            "72",
+            access,
+            line_user_id="U1",
+        )
+    assert reply["type"] == "text"
+    assert "ค่าน้ำมัน" in reply["text"]
+    assert "ไม่พบสินค้า" not in reply["text"]
+    assert get_session("U1")["step"] == "await_amount"
+
+
 def test_session_short_code_and_amount_flow():
     engine = MagicMock()
     start_return_session("U1")
