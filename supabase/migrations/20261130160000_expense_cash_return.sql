@@ -42,6 +42,9 @@ create unique index if not exists expense_cash_return_one_active_payment_attempt
 comment on table public.expense_cash_return is
   'LINE คืนเงินเบิก deposits via Tiger cash-in; amount booked only when status=returned';
 
+-- Match expense_cash_request: RLS on; LINE bot uses postgres (bypasses RLS).
+alter table public.expense_cash_return enable row level security;
+
 grant select, insert, update, delete on table public.expense_cash_return to service_role;
 
 do $$
