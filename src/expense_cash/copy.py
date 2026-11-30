@@ -241,3 +241,100 @@ def cancelled_requester(*, short_code: int) -> str:
         f"แอดมินยกเลิก QR ของคำขอ #{short_code} แล้วครับ\n"
         "สแกนตัวเดิมไม่ได้แล้ว — อยากเบิกใหม่พิมพ์ เบิกเงิน ได้เลย"
     )
+
+
+# --- คืนเงินเบิก ---
+
+
+def ask_return_short_code() -> str:
+    return (
+        "ต้องการคืนเงินคำขอเบิกไหน "
+        "พิมพ์เลขที่คำขอมาได้เลย เช่น 72"
+    )
+
+
+def ask_return_amount(*, short_code: int, reason: str, amount: int, remaining: int) -> str:
+    reason_line = (reason or "-").strip() or "-"
+    return (
+        f"คำขอเบิก #{short_code}\n"
+        f"เหตุผลการเบิก: {reason_line}\n"
+        f"ยอดเบิกเดิม: {amount:,} บาท\n"
+        f"ยอดที่คืนได้: {remaining:,} บาท\n"
+        "\n"
+        "ต้องคืนเงินเท่าไหร่ พิมพ์เฉพาะตัวเลขมาได้เลย เช่น 100\n"
+        "(ไม่ต้องใส่คำว่า “บาท” หรือจุดทศนิยม)"
+    )
+
+
+def return_amount_invalid(*, remaining: int | None = None) -> str:
+    base = (
+        "ใส่แค่ตัวเลขนะครับ เช่น 100\n"
+        "ไม่ต้องมีบาท จุลภาค หรือจุดทศนิยมครับ"
+    )
+    if remaining is not None and remaining > 0:
+        return f"{base}\nยอดที่คืนได้สูงสุด {remaining:,} บาท"
+    return base
+
+
+def return_over_amount(*, remaining: int) -> str:
+    return (
+        f"คืนได้ไม่เกิน {remaining:,} บาทครับ\n"
+        "พิมพ์จำนวนใหม่มาได้เลย"
+    )
+
+
+def return_not_paid(*, short_code: int, status: str) -> str:
+    label = STATUS_TH.get(status, status)
+    return (
+        f"คำขอ #{short_code} ยังคืนเงินไม่ได้ครับ "
+        f"(สถานะ: {label}) — ต้องเป็นคำขอที่ถอนแล้วเท่านั้น"
+    )
+
+
+def return_fully_done(*, short_code: int) -> str:
+    return f"คำขอ #{short_code} คืนเงินครบแล้วครับ ไม่มียอดเหลือให้คืน"
+
+
+def return_cancelled() -> str:
+    return "ยกเลิกการคืนเงินแล้วครับ อยากคืนใหม่พิมพ์ คืนเงินเบิก ได้เลย"
+
+
+def return_session_busy() -> str:
+    return "กำลังอยู่ในขั้นตอนคืนเงินเบิกอยู่ครับ พิมพ์ ยกเลิก ถ้าอยากเริ่มใหม่"
+
+
+def return_sent_to_tiger(*, source_short_code: int, amount: int) -> str:
+    return (
+        f"ส่งคำขอคืนเงินเบิก #{source_short_code} "
+        f"({amount:,} บาท) ไปที่ตู้ Tiger แล้วครับ\n"
+        "ฝากเงินสดเข้าตู้ได้เลย — เมื่อตู้รับครบ เฮียจะแจ้งผลให้อัตโนมัติ"
+    )
+
+
+def return_already_sent(*, source_short_code: int) -> str:
+    return (
+        f"คำขอคืนเงินเบิก #{source_short_code} ส่งไปตู้ Tiger แล้วครับ "
+        "รอฝากเงินหรือผลจากตู้ได้เลย"
+    )
+
+
+def return_tiger_busy() -> str:
+    return (
+        "ตู้ Tiger ไม่ว่างตอนนี้ครับ ลองกด “ส่งไปที่ตู้ Tiger” อีกครั้งภายหลังได้เลย "
+        "(ยังไม่ตัดยอดคืน)"
+    )
+
+
+def return_tiger_failed(*, err: str) -> str:
+    return (
+        "ส่งไปตู้ Tiger ไม่สำเร็จครับ — ยังไม่ตัดยอดคืน\n"
+        f"({err})"
+    )
+
+
+def return_success(*, source_short_code: int, amount: int) -> str:
+    return (
+        "✅ คืนเงินสำเร็จ\n"
+        f"คำขอเบิก #{source_short_code}\n"
+        f"ยอดเงินที่คืน {amount:,} บาท"
+    )

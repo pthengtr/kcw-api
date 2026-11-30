@@ -512,6 +512,16 @@ def force_complete_payment_attempt(
     if not attempt:
         raise PaymentServiceError("Payment attempt not found", code="not_found")
 
+    # คืนเงินเบิก must book only on real Tiger cash confirm — never Force Success.
+    from src.expense_cash.return_tiger import is_expense_cash_return_pos_bill_id
+
+    if is_expense_cash_return_pos_bill_id(attempt.get("pos_bill_id")):
+        raise PaymentServiceError(
+            "Expense cash returns cannot be force-completed",
+            code="force_forbidden_expense_return",
+            details={"pos_bill_id": attempt.get("pos_bill_id")},
+        )
+
     current = normalize_status(str(attempt.get("status") or ""))
     if current != "pendingapproval":
         raise PaymentServiceError(
@@ -1034,6 +1044,9 @@ def apply_status_update(
     )
     if status == "success":
         _maybe_finalize_ar_receive_note(updated)
+        _maybe_finalize_expense_cash_return(updated, source=source)
+    elif status in {"cancelled", "failed"}:
+        _maybe_release_expense_cash_return(updated, status=status)
     return updated
 
 
@@ -1056,6 +1069,61 @@ def _maybe_finalize_ar_receive_note(attempt: dict[str, Any] | None) -> None:
             "AR receive-note finalize after Tiger success failed attempt_id=%s pos=%s",
             attempt.get("id"),
             pos_bill_id,
+        )
+
+
+def _maybe_finalize_expense_cash_return(
+    attempt: dict[str, Any] | None,
+    *,
+    source: str,
+) -> None:
+    """Book คืนเงินเบิก only on real device confirm (not Companion Force Success)."""
+    if not attempt:
+        return
+    from src.expense_cash.return_tiger import is_expense_cash_return_pos_bill_id
+
+    if not is_expense_cash_return_pos_bill_id(attempt.get("pos_bill_id")):
+        return
+    # Defense in depth: force path is also rejected earlier, but never book
+    # returns from manual/force status writes.
+    if str(source or "").lower() in {"manual", "force", "force_success"}:
+        logger.warning(
+            "Skip expense-cash-return finalize for non-device source=%s attempt_id=%s",
+            source,
+            attempt.get("id"),
+        )
+        return
+    try:
+        from src.expense_cash.return_service import finalize_return_from_tiger_success
+
+        finalize_return_from_tiger_success(attempt)
+    except Exception:
+        logger.exception(
+            "Expense cash return finalize after Tiger success failed attempt_id=%s",
+            attempt.get("id"),
+        )
+
+
+def _maybe_release_expense_cash_return(
+    attempt: dict[str, Any] | None,
+    *,
+    status: str,
+) -> None:
+    if not attempt:
+        return
+    from src.expense_cash.return_tiger import is_expense_cash_return_pos_bill_id
+
+    if not is_expense_cash_return_pos_bill_id(attempt.get("pos_bill_id")):
+        return
+    try:
+        from src.expense_cash.return_service import release_return_from_tiger_terminal
+
+        release_return_from_tiger_terminal(attempt, status=status)
+    except Exception:
+        logger.exception(
+            "Expense cash return release after Tiger %s failed attempt_id=%s",
+            status,
+            attempt.get("id"),
         )
 
 
