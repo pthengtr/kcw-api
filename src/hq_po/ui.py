@@ -106,9 +106,10 @@ input[type=search]:focus{outline:2px solid #93c5fd;border-color:var(--blue)}
 .stock-row{display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px}
 .low-edit{display:inline-flex;align-items:center;gap:4px;color:var(--muted);font-size:12px;font-weight:650}
 .low-in{width:64px;min-height:32px;font-size:14px;padding:4px 6px}
-.low-qty{display:flex;flex-direction:column;align-items:flex-end;gap:2px;margin-top:4px}
-.low-qty .low-edit{justify-content:flex-end}
-.qty-edit .low-qty .meta{margin-top:0}
+.manage-menu .low-edit-wrap{display:flex;flex-direction:column;gap:4px;width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:#fff}
+.manage-menu .low-edit-wrap .meta{margin:0;color:var(--muted)}
+.manage-menu .low-edit{width:100%;justify-content:space-between;box-sizing:border-box;color:var(--blue-deep)}
+.manage-menu .low-in{width:72px;min-height:34px}
 .catalog-low{display:flex;flex-direction:column;align-items:flex-end;gap:4px;margin-top:6px}
 .catalog-retire{display:flex;align-items:flex-start;gap:6px;margin-top:8px;font-size:12px;font-weight:650;color:var(--text);text-align:left;line-height:1.35}
 .catalog-retire input{margin-top:2px;flex:none}
@@ -837,7 +838,8 @@ function productTools(row){
   const removeExtra = (STAMP && !row.iclow_id && row.bcode && (row.source === "catalog" || row.source === "peer" || row.source === "history"))
     ? `<button type="button" class="peer-btn warn" data-remove-extra="${esc(row.bcode||"")}">นำออก</button>`
     : "";
-  const manage = `<details class="manage"><summary>จัดการ</summary><div class="manage-menu"><button type="button" class="peer-btn" data-vendors="${key}">${esc(vendorLabel)}</button>${stock}${back}<button type="button" class="peer-btn" data-peers="${key}">สินค้าแทน</button>${cancel}${dismiss}${removeExtra}</div></details>`;
+  const lowEdit = lowStockEdit(row);
+  const manage = `<details class="manage"><summary>จัดการ</summary><div class="manage-menu"><button type="button" class="peer-btn" data-vendors="${key}">${esc(vendorLabel)}</button>${stock}${back}<button type="button" class="peer-btn" data-peers="${key}">สินค้าแทน</button>${lowEdit}${cancel}${dismiss}${removeExtra}</div></details>`;
   return {
     actions: `<div class="line-actions">${manage}${tradeButton(row.bcode)}</div>`,
     extra: `<div class="col-extra"><div class="peers" data-vendorbox="${key}" hidden></div><div class="peers" data-peerbox="${key}" hidden></div></div>`,
@@ -1022,7 +1024,7 @@ function qtyCell(row){
   }
   const units = unitHtml(row);
   const unitLabel = units ? "" : `<span class="meta">${esc(selectedUnit(row))}</span>`;
-  return `<div class="qty-edit"><div class="qty-row"><input class="qty-in" data-qty="${esc(rowKey(row))}" inputmode="decimal" enterkeyhint="done" value="${esc(qtyText(orderQty(row)))}" aria-label="จำนวน ${esc(row.bcode||"")}"/>${unitLabel}${units}</div>${lowStockQtyHtml(row)}${draftStatusHtml(row)}</div>`;
+  return `<div class="qty-edit"><div class="qty-row"><input class="qty-in" data-qty="${esc(rowKey(row))}" inputmode="decimal" enterkeyhint="done" value="${esc(qtyText(orderQty(row)))}" aria-label="จำนวน ${esc(row.bcode||"")}"/>${unitLabel}${units}</div>${draftStatusHtml(row)}</div>`;
 }
 function liveLowStock(row){
   if(!row || row.hq_qtymin == null || row.hq_qtymin === "") return null;
@@ -1055,15 +1057,13 @@ function lowStockInputValue(row){
 function lowStockLabel(row){
   const text = lowStockCurrentText(row);
   if(!text) return "";
-  const L = liveLowStock(row);
-  if(L != null && L < 0) return `<span>L ${esc(text)}</span>`;
   return `<span>L ${esc(text)}</span>`;
 }
-function lowStockQtyHtml(row){
+function lowStockEdit(row){
   if(!STAMP || !row || !row.bcode) return "";
   const current = lowStockCurrentText(row) || "—";
   const placeholder = liveLowStock(row) != null && liveLowStock(row) < 0 ? "ตั้ง L ใหม่" : "";
-  return `<div class="low-qty"><span class="meta">L ปัจจุบัน: ${esc(current)}</span><label class="low-edit">ค่า L <input class="qty-in low-in" data-l="${esc(rowKey(row))}" inputmode="decimal" enterkeyhint="done" value="${esc(lowStockInputValue(row))}" placeholder="${esc(placeholder)}" aria-label="สต็อกต่ำ ${esc(row.bcode||"")}"/></label></div>`;
+  return `<div class="manage-item low-edit-wrap"><span class="meta">L ปัจจุบัน: ${esc(current)}</span><label class="low-edit">แก้ไขค่า L <input class="qty-in low-in" data-l="${esc(rowKey(row))}" inputmode="decimal" enterkeyhint="done" value="${esc(lowStockInputValue(row))}" placeholder="${esc(placeholder)}" aria-label="สต็อกต่ำ ${esc(row.bcode||"")}"/></label></div>`;
 }
 function stockRecovered(row){
   const hq = Number(row.hq_qtyoh2);
