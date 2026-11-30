@@ -611,3 +611,183 @@ def test_list_receipt_edit_audits_soft_fails(monkeypatch):
             raise RuntimeError("PGRST205 schema cache")
 
     assert rn_db.list_receipt_edit_audits(Boom(), voucno="RV6911-001") == []
+
+
+def test_normalize_receive_channels_and_label():
+    from src.receive_notes.service import (
+        ReceiveServiceError,
+        normalize_receive_channels,
+        settle_method_label,
+    )
+
+    rows = normalize_receive_channels(
+        [
+            {"settle_method": "cash", "amount": 3000},
+            {
+                "settle_method": "transfer",
+                "amount": 7000,
+                "receive_bank_key": "kbank_91723",
+            },
+        ],
+        default_chkdate="2026-11-30",
+    )
+    assert len(rows) == 2
+    assert rows[0]["settle_method"] == "cash"
+    assert rows[0]["amount"] == 3000.0
+    assert rows[1]["chkno"] == "โอน"
+    assert settle_method_label(rows) == "multi"
+    assert settle_method_label([rows[0]]) == "cash"
+
+    try:
+        normalize_receive_channels(
+            [{"settle_method": "cheque", "amount": 100, "receive_bank_key": "ktb_44244"}]
+        )
+        assert False, "expected cheque chkno required"
+    except ReceiveServiceError as exc:
+        assert exc.code == "validation"
+
+
+def test_proof_required_multi_needs_proof():
+    from src.receive_notes.writer import proof_required
+
+    assert proof_required(voucno="RC6911-001", settle_method="multi") is True
+    assert proof_required(voucno="RVI6911-001", settle_method="multi") is False
+    assert proof_required(voucno="RC6911-001", settle_method="cash") is False
+
+
+def test_brdet_settle_map_marks_multi(monkeypatch):
+    from datetime import date
+
+    from src.receive_notes import parts9 as rn_parts9
+
+    class _Result:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def mappings(self):
+            return self
+
+        def all(self):
+            return self._rows
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, sql, params=None):
+            text_sql = str(sql)
+            if "FROM dbo.RVMAS" in text_sql:
+                return _Result(
+                    [
+                        {
+                            "acctno": "C001",
+                            "acctname": "ลูกค้า",
+                            "noteno": "BNN6911-001",
+                            "voucno": "RCN6911-010",
+                            "VOUCDATE": date(2026, 11, 30),
+                            "BILLAMT": 10000.0,
+                            "NETAMT": 10000.0,
+                            "PAYAMT": 10000.0,
+                            "CHKAMT": 10000.0,
+                            "DISCOUNT": 0.0,
+                            "JOURMODE": "2",
+                        }
+                    ]
+                )
+            if "FROM dbo.BRDET" in text_sql:
+                return _Result(
+                    [
+                        {
+                            "voucno": "RCN6911-010",
+                            "chkno": "PA2601",
+                            "bankname": "",
+                            "acctno": "",
+                        },
+                        {
+                            "voucno": "RCN6911-010",
+                            "chkno": "โอน",
+                            "bankname": "กสิกร",
+                            "acctno": "2101.1",
+                        },
+                    ]
+                )
+            raise AssertionError(f"unexpected sql: {text_sql}")
+
+    class _Eng:
+        def connect(self):
+            return _Conn()
+
+    monkeypatch.setattr(rn_parts9, "get_site_engine", lambda *_a, **_k: _Eng())
+    rows = rn_parts9.list_vouchered_notes(
+        "HQ",
+        [{"acctno": "C001", "noteno": "BNN6911-001", "settle_method": "cash", "status": "received"}],
+    )
+    assert rows[0]["settle_method"] == "multi"
+
+
+def test_ui_has_multi_channel_settle_controls():
+    from src.receive_notes import ui as rn_ui
+
+    html = rn_ui.page(user_name="Test", site="HQ", write_enabled=True)
+    assert 'id="settleMulti"' in html
+    assert "หลายช่องทาง" in html
+    assert 'id="payMultiWrap"' in html
+    assert "collectMultiChannelsPayload" in html
+    assert "updateMultiLiveTotals" in html
+    assert "settle_method: 'multi'" in html
+
+
+def test_voucher_create_accepts_channels():
+    from app.routers.receive_notes import VoucherChannel, VoucherCreate
+
+    body = VoucherCreate(
+        acctno="C001",
+        noteno="BN6911-001",
+        settle_method="multi",
+        chkamt=10000,
+        channels=[
+            VoucherChannel(settle_method="cash", amount=3000),
+            VoucherChannel(
+                settle_method="transfer",
+                amount=7000,
+                receive_bank_key="kbank_91723",
+            ),
+        ],
+    )
+    assert body.settle_method == "multi"
+    assert len(body.channels) == 2
+    assert body.channels[0].amount == 3000
+
+
+def test_note_tiger_cash_blockers():
+    from src.receive_notes.service import note_tiger_cash_blockers
+
+    class FakeClient:
+        pass
+
+    class Fake:
+        @staticmethod
+        def list_receipts_for_note(_client, _acct, _note):
+            return [
+                {
+                    "id": "r1",
+                    "voucno": None,
+                    "workflow_status": "awaiting_tiger",
+                    "cash_amt": 3000,
+                    "money_confirmed": False,
+                }
+            ]
+
+    import src.receive_notes.service as svc
+
+    original = svc.list_receipts_for_note
+    svc.list_receipts_for_note = Fake.list_receipts_for_note
+    try:
+        block = note_tiger_cash_blockers(FakeClient(), "C001", "BN6911-001")
+        assert block is not None
+        assert block["code"] == "tiger_in_flight"
+    finally:
+        svc.list_receipts_for_note = original

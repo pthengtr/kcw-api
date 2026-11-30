@@ -524,8 +524,9 @@ def _overlay_settle_method(rem: dict[str, Any] | None) -> str:
 
 
 def _brdet_settle_map(eng: Engine, voucnums: list[str]) -> dict[str, str] | None:
-    """Map VOUCNO → actual settle_method from first active BRDET line.
+    """Map VOUCNO → actual settle_method from active BRDET lines.
 
+    Returns ``multi`` when a voucher has more than one distinct channel.
     Returns None when the BRDET query itself fails (caller may fall back to overlay).
     """
     nums = sorted({(v or "").strip() for v in voucnums if (v or "").strip()})
@@ -550,16 +551,24 @@ def _brdet_settle_map(eng: Engine, voucnums: list[str]) -> dict[str, str] | None
             rows = conn.execute(sql, params).mappings().all()
     except Exception:
         return None
-    out: dict[str, str] = {}
+    methods_by_vo: dict[str, list[str]] = {}
     for row in rows:
         vo = str(row.get("voucno") or "").strip()
-        if not vo or vo in out:
+        if not vo:
             continue
-        out[vo] = infer_settle_method(
+        method = infer_settle_method(
             row.get("chkno"),
             bankname=row.get("bankname"),
             acctno=row.get("acctno"),
         )
+        methods_by_vo.setdefault(vo, []).append(method)
+    out: dict[str, str] = {}
+    for vo, methods in methods_by_vo.items():
+        uniq = sorted(set(methods))
+        if len(methods) > 1 or len(uniq) > 1:
+            out[vo] = "multi"
+        elif uniq:
+            out[vo] = uniq[0]
     return out
 
 

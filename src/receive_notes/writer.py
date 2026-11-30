@@ -107,14 +107,19 @@ def next_voucno(
 
 
 def proof_required(*, voucno: str = "", settle_method: str = "") -> bool:
-    """RVI marketplace receipts, PVN cash refunds, and cash settles skip the proof tab."""
+    """RVI marketplace receipts, PVN cash refunds, and cash settles skip the proof tab.
+
+    ``settle_method='multi'`` always needs proof unless the voucher is RVI (transfer /
+    cheque portion of a split receive must still be attached).
+    """
     method = (settle_method or "").strip().lower()
-    if method == "cash":
-        return False
     vo = (voucno or "").strip().upper()
     if vo.startswith("RVI"):
         return False
+    if method == "cash":
+        return False
     # Customer refund PVN: transfer/cheque still need proof; cash already skipped.
+    # Multi-channel receives include non-cash legs → proof required.
     return True
 
 

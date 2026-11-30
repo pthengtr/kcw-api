@@ -37,8 +37,12 @@ from src.receive_notes.net import is_tailscale_cg_nat
 from src.receive_notes.service import (
     ReceiveServiceError,
     edit_vouchered_receive_meta,
+    normalize_receive_channels,
     note_refund_snapshot,
+    note_tiger_cash_blockers,
+    settle_method_label,
     start_note_cash_via_tiger,
+    start_note_receive,
     start_note_refund,
     sync_tiger_receipt,
     sync_tiger_refund,
@@ -251,16 +255,29 @@ class ReminderPatch(BaseModel):
     receive_bank_key: str | None = None
 
 
+class VoucherChannel(BaseModel):
+    """One ``receive_note.receipt_channel`` row for multi-channel settle."""
+
+    settle_method: str  # transfer | cheque | cash
+    amount: float
+    chkno: str = ""
+    chkdate: str | None = None
+    pay_bank: str | None = None
+    receive_bank_key: str | None = None
+
+
 class VoucherCreate(BaseModel):
     acctno: str
     noteno: str
-    # transfer | cheque | cash — drives CHKNO defaults; discount stays on overlay
+    # transfer | cheque | cash | multi — drives CHKNO defaults; discount stays on overlay
     settle_method: str = "transfer"
     chkno: str = ""
-    chkamt: float
+    chkamt: float = 0.0
     chkdate: str | None = None
     pay_bank: str = DEFAULT_RECEIVE_BANK_KEY
     receive_bank_key: str | None = None  # alias for pay_bank
+    # When set (or settle_method=multi), one receipt with multiple receipt_channel rows.
+    channels: list[VoucherChannel] | None = None
 
 
 class VoucherMetaEdit(BaseModel):
@@ -525,13 +542,21 @@ def _note_detail_response(settings, acctno: str, noteno: str):
     canceled = bool(header.get("canceled")) or (
         str((rem or {}).get("status") or "").lower() == "canceled"
     )
-    settle = _settle_method_of(
-        {
-            "reminder": rem,
-            "settle_method": (rem or {}).get("settle_method")
-            or (payments[0].get("settle_method") if payments else ""),
-        }
-    )
+    pay_methods = [
+        str(p.get("settle_method") or "").strip().lower()
+        for p in payments
+        if str(p.get("settle_method") or "").strip()
+    ]
+    if len(pay_methods) > 1 or len(set(pay_methods)) > 1:
+        settle = "multi"
+    else:
+        settle = _settle_method_of(
+            {
+                "reminder": rem,
+                "settle_method": (rem or {}).get("settle_method")
+                or (pay_methods[0] if pay_methods else ""),
+            }
+        )
     done = _proof_done(voucno=voucno, has_proof=bool(proofs), settle_method=settle)
     # Meta-edit enrichment must never 500 the detail/"ดู" view.
     receipt = None
@@ -1130,6 +1155,19 @@ def api_cancel_note(request: Request, acctno: str = "", noteno: str = ""):
     elif not rem:
         return JSONResponse({"error": "note not found"}, status_code=404)
 
+    tiger_block = note_tiger_cash_blockers(client, acct, note)
+    if tiger_block:
+        return JSONResponse(
+            {
+                "error": tiger_block["message"],
+                "code": tiger_block["code"],
+                "receipt_id": tiger_block.get("receipt_id"),
+                "cash_amt": tiger_block.get("cash_amt"),
+                "tiger_payment_no": tiger_block.get("tiger_payment_no"),
+            },
+            status_code=409,
+        )
+
     kss_result: dict[str, Any] = {"canceled": False, "reason": "not_in_kss"}
     # Always attempt KSS cancel when note may exist (do not rely on non-canceled-only lookup).
     if header and not header.get("canceled"):
@@ -1250,6 +1288,11 @@ def _tiger_pending_response(
 ) -> dict[str, Any]:
     receipt = started.get("receipt") or {}
     attempt = started.get("tiger_attempt") or {}
+    cash_amt = started.get("cash_amt")
+    if cash_amt is None:
+        cash_amt = receipt.get("cash_amt")
+    # Cash-only Tiger skips proof; multi with transfer/cheque still needs proof after confirm.
+    needs_proof = proof_required(settle_method=method) if method not in ("", "cash") else False
     return {
         "awaiting_tiger": True,
         "receipt_id": receipt.get("id"),
@@ -1262,7 +1305,8 @@ def _tiger_pending_response(
         "tiger_status": attempt.get("status"),
         "reminder": rem,
         "settle_method": method,
-        "proof_required": False,
+        "cash_amt": cash_amt,
+        "proof_required": needs_proof,
         "stage": "awaiting_tiger",
         "workflow_status": "รอ Tiger",
         "is_editable": False,
@@ -1430,7 +1474,7 @@ def api_create_voucher(request: Request, body: VoucherCreate):
     net = round(billamt - disc, 2)
 
     method = (body.settle_method or "transfer").strip().lower()
-    if method not in ("transfer", "cheque", "cash"):
+    if method not in ("transfer", "cheque", "cash", "multi"):
         method = "transfer"
     chkno = (body.chkno or "").strip()
     if method == "transfer" and not chkno:
@@ -1439,7 +1483,7 @@ def api_create_voucher(request: Request, body: VoucherCreate):
         return JSONResponse({"error": "cheque number (CHKNO) required"}, status_code=400)
 
     try:
-        chkamt = float(body.chkamt)
+        chkamt = float(body.chkamt or 0)
     except (TypeError, ValueError):
         return JSONResponse({"error": "CHKAMT required"}, status_code=400)
 
@@ -1449,6 +1493,17 @@ def api_create_voucher(request: Request, body: VoucherCreate):
         or DEFAULT_RECEIVE_BANK_KEY
     )
     chkdate = (body.chkdate or "").strip() or datetime.now(_BKK).date().isoformat()
+
+    channel_payload = [
+        c.model_dump() if hasattr(c, "model_dump") else dict(c)
+        for c in (body.channels or [])
+    ]
+    use_multi = method == "multi" or len(channel_payload) > 1
+    if method == "multi" and not channel_payload:
+        return JSONResponse(
+            {"error": "channels required for multi-channel settle", "code": "validation"},
+            status_code=400,
+        )
 
     try:
         bills = list_note_bills(settings.site, acct, note)
@@ -1462,6 +1517,11 @@ def api_create_voucher(request: Request, body: VoucherCreate):
 
     # ---- Customer credit refund (negative BN/BNN) ----
     if net < -1e-9:
+        if use_multi:
+            return JSONResponse(
+                {"error": "multi-channel refund is not supported", "code": "validation"},
+                status_code=400,
+            )
         refund_amt = abs(float(chkamt))
         if refund_amt <= 0:
             return JSONResponse({"error": "refund amount must be > 0"}, status_code=400)
@@ -1496,14 +1556,6 @@ def api_create_voucher(request: Request, body: VoucherCreate):
         )
 
     # ---- Normal receive (positive / zero net) ----
-    if chkamt <= 0 and net > 1e-9:
-        return JSONResponse({"error": "CHKAMT must be > 0"}, status_code=400)
-    if chkamt - net > 0.01:
-        return JSONResponse(
-            {"error": f"CHKAMT ({chkamt}) exceeds net payable ({net})"},
-            status_code=400,
-        )
-
     bill_allocations = [
         {
             "billno": str(b.get("BILLNO") or "").strip(),
@@ -1512,6 +1564,77 @@ def api_create_voucher(request: Request, body: VoucherCreate):
         for b in bills
         if str(b.get("BILLNO") or "").strip()
     ]
+
+    # Multi-channel (or single channel via channels[]): one overlay + receipt_channel rows.
+    if use_multi or channel_payload:
+        try:
+            channels = normalize_receive_channels(
+                channel_payload
+                if channel_payload
+                else [
+                    {
+                        "settle_method": method if method != "multi" else "transfer",
+                        "amount": chkamt,
+                        "chkno": chkno,
+                        "chkdate": chkdate,
+                        "receive_bank_key": pay_bank_key,
+                    }
+                ],
+                default_chkdate=chkdate,
+                default_receive_bank_key=pay_bank_key,
+            )
+        except ReceiveServiceError as exc:
+            return JSONResponse({"error": str(exc), "code": exc.code}, status_code=400)
+
+        label = settle_method_label(channels)
+        try:
+            started = start_note_receive(
+                acctno=acct,
+                acctname=acctname,
+                noteno=note,
+                bill_allocations=bill_allocations,
+                channels=channels,
+                discount=disc,
+                operator=operator,
+                settings=settings,
+            )
+        except ReceiveServiceError as exc:
+            status = 409 if exc.code in (
+                "already_paid",
+                "tiger_busy",
+                "active_attempt",
+                "already_completed",
+                "channel_mismatch",
+            ) else 400
+            if exc.code == "write_disabled":
+                status = 403
+            return JSONResponse({"error": str(exc), "code": exc.code}, status_code=status)
+
+        if started.get("awaiting_tiger"):
+            return _tiger_pending_response(
+                started=started, rem=rem, method=label or "multi"
+            )
+        kss = started.get("kss") or {}
+        if not kss:
+            return JSONResponse(
+                {"error": "failed to create voucher", "code": "service_error"},
+                status_code=500,
+            )
+        rem = get_note(client, acct, note) or rem
+        return _voucher_response_from_kss(
+            result=kss,
+            rem=rem,
+            method=label,
+            pay_bank_key=pay_bank_key,
+        )
+
+    if chkamt <= 0 and net > 1e-9:
+        return JSONResponse({"error": "CHKAMT must be > 0"}, status_code=400)
+    if chkamt - net > 0.01:
+        return JSONResponse(
+            {"error": f"CHKAMT ({chkamt}) exceeds net payable ({net})"},
+            status_code=400,
+        )
 
     if method == "cash":
         try:
