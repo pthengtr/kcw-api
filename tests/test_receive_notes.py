@@ -209,6 +209,10 @@ def test_ui_exports_and_tabs():
     assert "btnCreateAndPay" in html
     assert "createNote({ openPayAfter: true })" in html
     assert "createInFlight" in html
+    assert 'id="billSelectAll"' in html
+    assert "เลือกทั้งหมด" in html
+    assert "setAllBillsSelected" in html
+    assert "syncBillSelectAll" in html
     assert "detEditMetaBtn" in html
     assert "dlgEditReceipt" in html
     # Receipt board owns proof tracking (no separate awaiting-proof tab)

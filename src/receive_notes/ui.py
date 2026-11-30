@@ -322,6 +322,15 @@ label.lbl { display:block; font-size:.78rem; color:var(--muted); margin:0 0 .25r
   display:flex; justify-content:space-between; align-items:center; gap:.5rem; flex-wrap:wrap;
   font-size:.82rem; color:var(--muted); margin-bottom:.4rem;
 }
+.bill-select-all {
+  display:flex; align-items:center; gap:.5rem; min-height:2.5rem;
+  padding:.55rem .75rem; margin:0; border:1px solid var(--line); border-bottom:0;
+  border-radius:.55rem .55rem 0 0; background:var(--inset);
+  font-size:.86rem; font-weight:600; color:var(--text); cursor:pointer;
+  -webkit-user-select:none; user-select:none;
+}
+.bill-select-all input { margin:0; flex:none; width:1.05rem; height:1.05rem; accent-color:var(--acc); }
+.bill-select-all:has(input:disabled) { opacity:.55; cursor:default; }
 .bill-foot { margin:0; padding:.55rem .75rem; background:var(--chip); border-radius:0 0 .55rem .55rem; }
 .seg { display:inline-flex; background:var(--chip); border-radius:.5rem; padding:.15rem; gap:.15rem; }
 .seg button {
@@ -598,6 +607,7 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
   .seg { display:flex; width:100%; }
   .seg button { flex:1; padding:.35rem .3rem; font-size:.74rem; min-height:2rem; }
   .bill-head, .bill-foot { flex-direction:column; align-items:flex-start; gap:.25rem; margin-bottom:.3rem; }
+  .bill-select-all { min-height:2.75rem; padding:.55rem .65rem; font-size:.84rem; }
   .bill-foot { padding:.4rem .55rem; }
   .date-hint { font-size:.68rem; margin:.05rem 0 .2rem; }
   .drop { padding:.75rem .55rem; border-radius:.6rem; }
@@ -768,7 +778,11 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
                 <button type="button" class="linkish" id="btnRefreshBills">รีเฟรช</button>
               </div>
             </div>
-            <div class="table-wrap mob-cards" style="border:1px solid var(--line); border-radius:.55rem .55rem 0 0">
+            <label class="bill-select-all" id="billSelectAllWrap" for="billSelectAll">
+              <input type="checkbox" id="billSelectAll" aria-label="เลือกทั้งหมด" disabled/>
+              เลือกทั้งหมด
+            </label>
+            <div class="table-wrap mob-cards" style="border:1px solid var(--line); border-radius:0; border-top:0">
               <table>
                 <thead>
                   <tr>
@@ -3429,6 +3443,25 @@ async function pickVendor(acctno, acctname) {
   await loadBills();
 }
 
+function billSelectBoxes() {
+  return [...$('billList').querySelectorAll('input[type=checkbox]')];
+}
+function syncBillSelectAll() {
+  const master = $('billSelectAll');
+  if (!master) return;
+  const boxes = billSelectBoxes();
+  const n = boxes.length;
+  const checked = boxes.filter(cb => cb.checked).length;
+  master.disabled = n === 0;
+  master.checked = n > 0 && checked === n;
+  master.indeterminate = checked > 0 && checked < n;
+}
+function setAllBillsSelected(on) {
+  billSelectBoxes().forEach(cb => { cb.checked = !!on; });
+  const master = $('billSelectAll');
+  if (master) master.indeterminate = false;
+  updateBillSelectStatus();
+}
 async function loadBills() {
   if (!picked) {
     $('billList').innerHTML = `<tr><td colspan="4" class="empty">เลือกลูกหนี้ก่อน</td></tr>`;
@@ -3436,8 +3469,10 @@ async function loadBills() {
     return;
   }
   $('billList').innerHTML = `<tr><td colspan="4" class="empty">กำลังโหลดบิล…</td></tr>`;
+  syncBillSelectAll();
   try {
     const rows = await api('/bills?acctno=' + encodeURIComponent(picked.acctno));
+    // Fresh list for current debtor — previous selections are cleared.
     $('billList').innerHTML = rows.map(b =>
       `<tr>
         <td data-label=""><input type="checkbox" value="${esc(b.BILLNO)}" data-amt="${Number(b.AFTERTAX)||0}" data-billdate="${esc(String(b.BILLDATE||'').slice(0,10))}" aria-label="เลือกบิล ${esc(b.BILLNO)}"/></td>
@@ -3446,7 +3481,7 @@ async function loadBills() {
         <td class="num" data-label="ยอด (บาท)">${fmtMoney(b.AFTERTAX)}</td>
       </tr>`
     ).join('') || `<tr><td colspan="4" class="empty">ไม่มีบิลว่าง (บิลที่ผูกโน้ตแล้วจะไม่แสดง)</td></tr>`;
-    $('billList').querySelectorAll('input[type=checkbox]').forEach(cb => {
+    billSelectBoxes().forEach(cb => {
       cb.addEventListener('change', updateBillSelectStatus);
     });
   } catch (e) {
@@ -3455,7 +3490,7 @@ async function loadBills() {
   updateBillSelectStatus();
 }
 function selectedBillTotal() {
-  const checked = [...$('billList').querySelectorAll('input[type=checkbox]:checked')];
+  const checked = billSelectBoxes().filter(cb => cb.checked);
   return { n: checked.length, total: checked.reduce((s, cb) => s + (Number(cb.dataset.amt) || 0), 0) };
 }
 /** Discount overflow only applies to non-negative bill totals; negative CN nets are valid. */
@@ -3498,9 +3533,10 @@ function updateBillSelectStatus() {
   const { n, total } = selectedBillTotal();
   $('billSelectStatus').textContent = `เลือก ${n} บิล`;
   $('billSelectTotal').textContent = `ยอดรวม ${fmtMoney(total)} บาท`;
+  syncBillSelectAll();
   syncDiscPreview();
   if (!$('noteBillMonth').value) {
-    const bills = [...$('billList').querySelectorAll('input:checked')].map(cb => ({ BILLDATE: cb.dataset.billdate }));
+    const bills = billSelectBoxes().filter(cb => cb.checked).map(cb => ({ BILLDATE: cb.dataset.billdate }));
     const ym = suggestBillMonthYm(bills);
     if (ym) {
       $('noteBillMonth').value = ym;
@@ -3508,6 +3544,9 @@ function updateBillSelectStatus() {
     }
   }
 }
+$('billSelectAll')?.addEventListener('change', (e) => {
+  setAllBillsSelected(e.target.checked);
+});
 
 function renderProofVerify(result) {
   const box = $('detProofVerify');
@@ -3815,6 +3854,7 @@ wireDatePickers(document);
 setDiscMode('amount');
 noteReceiveBankKey = '';
 $('billList').innerHTML = `<tr><td colspan="4" class="empty">เลือกลูกหนี้ก่อน</td></tr>`;
+syncBillSelectAll();
 initPayBankSelect();
 (function boot() {
   const h = (location.hash || '').replace('#','');
