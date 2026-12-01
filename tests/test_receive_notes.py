@@ -214,6 +214,15 @@ def test_ui_exports_and_tabs():
     assert "setAllBillsSelected" in html
     assert "syncBillSelectAll" in html
     assert "detEditMetaBtn" in html
+    assert 'id="detEditNoteBtn"' in html
+    assert 'id="detCancelNoteBtn"' in html
+    assert "foot-left" in html
+    assert "openEditNote(keyOf(detailRow)" in html
+    # Pending board: detail + settle only (edit/cancel live in detail dialog)
+    assert "Pending board: only detail + settle" in html
+    assert 'data-open="${esc(keyOf(r))}">ดูรายละเอียด</button>' in html
+    assert "data-pay-acct=" in html
+    assert 'data-edit="${esc(keyOf(r))}">แก้ไข</button>\n        <button type="button" class="btn sm outline" data-open="${esc(keyOf(r))}">ดูรายละเอียด</button>' not in html
     assert "dlgEditReceipt" in html
     # Receipt board owns proof tracking (no separate awaiting-proof tab)
     assert 'id="tabAwaitProof"' not in html

@@ -422,6 +422,7 @@ dialog.dlg:not([open]) { display:none !important; }
 .dlg-foot {
   display:flex; justify-content:flex-end; gap:.45rem; padding:0 1.1rem 1.1rem;
 }
+.dlg-foot .btn.foot-left { margin-right:auto; }
 .sum-box {
   display:grid; grid-template-columns:1fr 1fr; gap:.35rem 1.2rem;
   background:var(--acc-soft); border-radius:.7rem; padding:.85rem .95rem; margin:.4rem 0 1rem;
@@ -625,6 +626,7 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
   }
   .dlg-foot { flex-direction:column-reverse; }
   .dlg-foot .btn { width:100%; justify-content:center; }
+  .dlg-foot .btn.foot-left { margin-right:0; }
   .sec-title { flex-direction:column; align-items:flex-start; gap:.2rem; margin-bottom:.45rem; }
   .sec-title h2 { font-size:.95rem; }
   .sec-title .toolbar { width:100%; }
@@ -1306,8 +1308,9 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
     </div>
   </div>
   <div class="dlg-foot">
+    <button type="button" class="btn danger foot-left hidden" id="detCancelNoteBtn">ยกเลิกใบวางบิล</button>
     <button type="button" class="btn ghost" id="btnCloseDetail2">ปิด</button>
-    <button type="button" class="btn danger hidden" id="detCancelNoteBtn">ยกเลิกใบวางบิล</button>
+    <button type="button" class="btn outline hidden" id="detEditNoteBtn">แก้ไข</button>
     <button type="button" class="btn outline hidden" id="detEditMetaBtn">แก้ไข</button>
     <button type="button" class="btn outline" id="btnPrintDetail">พิมพ์</button>
     <button type="button" class="btn primary hidden" id="detPayBtn">รับชำระ</button>
@@ -1854,12 +1857,10 @@ function renderPending() {
           ? `ค้างคืน ${fmtMoney(remain)} บาท`
           : `${fmtMoney(pendingNet(r))} บาท`)
       : `${fmtMoney(pendingNet(r))} บาท`;
+    // Pending board: only detail + settle (edit/cancel live in the detail dialog).
     const actions = canceled
-      ? `<button type="button" class="btn sm outline" data-open="${esc(keyOf(r))}">ดูรายละเอียด</button>
-         <button type="button" class="btn sm outline" data-print-pending="${esc(keyOf(r))}">พิมพ์</button>`
-      : `<button type="button" class="btn sm outline" data-edit="${esc(keyOf(r))}">แก้ไข</button>
-        <button type="button" class="btn sm outline" data-open="${esc(keyOf(r))}">ดูรายละเอียด</button>
-        ${WRITE_ENABLED ? `<button type="button" class="btn sm danger" data-cancel="${esc(keyOf(r))}">ยกเลิก</button>` : ''}
+      ? `<button type="button" class="btn sm outline" data-open="${esc(keyOf(r))}">ดูรายละเอียด</button>`
+      : `<button type="button" class="btn sm outline" data-open="${esc(keyOf(r))}">ดูรายละเอียด</button>
         <button type="button" class="btn sm primary"
           data-pay-acct="${esc(r.acctno)}" data-pay-note="${esc(r.noteno)}"
           data-pay-amt="${Number(r.BILLAMT||0)}" data-pay-disc="${Number((r.reminder||{}).discount_amount||0)}"
@@ -2508,6 +2509,7 @@ async function openDetailByKey(key, opts) {
   if ($('detPayMethodWrap')) $('detPayMethodWrap').classList.remove('hidden');
   if ($('detPayBtn')) $('detPayBtn').textContent = refundRow ? 'คืนเงิน' : 'รับชำระ';
   $('detPayBtn').classList.toggle('hidden', !(opts.canPay && canEditDue && WRITE_ENABLED));
+  $('detEditNoteBtn')?.classList.toggle('hidden', !canEditDue);
   $('detCancelNoteBtn')?.classList.toggle('hidden', !(canEditDue && WRITE_ENABLED));
   $('detEditMetaBtn')?.classList.add('hidden');
   $('detReceiveMetaWrap')?.classList.add('hidden');
@@ -2560,6 +2562,7 @@ async function openDetailByKey(key, opts) {
       row.is_editable = false;
       $('detTitle').textContent = `ใบวางบิล ${notenoReuseMeta(row).display} · ยกเลิก`;
       $('detPayBtn').classList.add('hidden');
+      $('detEditNoteBtn')?.classList.add('hidden');
       $('detCancelNoteBtn')?.classList.add('hidden');
     }
     // Re-apply proof UI after detail (cash/RVI may skip proof).
@@ -2789,6 +2792,11 @@ $('detPayBtn').onclick = () => {
     (detailRow.reminder || {}).discount_amount || 0
   );
 };
+$('detEditNoteBtn')?.addEventListener('click', () => {
+  if (!detailRow) return;
+  $('dlgDetail').close();
+  openEditNote(keyOf(detailRow), detailRow.stage === 'pending' ? 'pending' : 'byap');
+});
 $('detCancelNoteBtn')?.addEventListener('click', () => {
   if (!detailRow) return;
   cancelNoteByKey(keyOf(detailRow), detailRow.stage === 'pending' ? 'pending' : 'byap', {
