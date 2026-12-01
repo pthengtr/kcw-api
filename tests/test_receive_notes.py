@@ -1140,3 +1140,65 @@ def test_ui_edit_receipt_bank_allows_multi():
     assert "m === 'transfer' || m === 'cheque'" in html
     # Prefer transfer/cheque BRDET line for bank display, not cash-first [0].
     assert "bankPay" in html
+
+
+def test_billing_note_print_footer_has_three_sign_boxes():
+    """BN print footer matches the full tax invoice: issuer, approver, receiver.
+
+    Signature images stay off. Only the issuer name and note date are filled.
+    Receipts keep the previous two-column footer.
+    """
+    import json
+    import shutil
+    import subprocess
+
+    from src.receive_notes.ui import page
+
+    node = shutil.which("node")
+    assert node, "node is required to check the billing-note footer"
+    html = page(user_name="ผู้ใช้ปัจจุบัน", site="HQ")
+    assert ".pv-sign3" in html
+    assert "grid-template-columns:1fr 1fr 1fr" in html
+    signs = html[html.index("function billingNoteSigns") : html.index("function fillPrintSheet")]
+    assert "USER_NAME" not in signs
+    assert "<img" not in signs
+    call = html[html.index("const issuerStored") : html.index("$('printSheet').innerHTML")]
+    assert "header.NOTEDATE" in call
+    assert "todayISO" not in call
+    assert "billingNoteSigns(issuerStored, issuerDate)" in call
+    assert "ผู้รับเงิน" in call
+    assert "ผู้จัดทำ" in call
+    assert "issuerStored || USER_NAME" in call
+
+    script = "\n".join(
+        [
+            html[html.index("function esc") : html.index("function fmtMoney")],
+            signs,
+            "const filled = billingNoteSigns('มัญชุนันท์ คำลา (อ้อน)', '01/12/2026');",
+            "const blank = billingNoteSigns('', '');",
+            "const escaped = billingNoteSigns('A & B <C>', '01/12/2026');",
+            "console.log(JSON.stringify({filled, blank, escaped}));",
+        ]
+    )
+    proc = subprocess.run([node, "-e", script], check=True, capture_output=True, text=True)
+    out = json.loads(proc.stdout)
+    filled = out["filled"]
+    assert filled.index("ผู้ออกเอกสาร (ผู้ขาย)") < filled.index("ผู้อนุมัติเอกสาร (ผู้ขาย)")
+    assert filled.index("ผู้อนุมัติเอกสาร (ผู้ขาย)") < filled.index("ผู้รับเอกสาร (ลูกค้า)")
+    assert filled.count("ลายมือชื่อ") == 3
+    assert filled.count(">ชื่อ<") == 3
+    assert filled.count(">วันที่<") == 3
+    assert "<img" not in filled
+    issuer, approver, receiver = filled.split("<h3>")[1:]
+    assert "มัญชุนันท์ คำลา (อ้อน)" in issuer
+    assert "01/12/2026" in issuer
+    assert issuer.count('<span class="line"></span>') == 1
+    assert approver.count('<span class="line"></span>') == 3
+    assert "มัญชุนันท์" not in approver
+    assert receiver.count('<span class="line"></span>') == 3
+    assert "มัญชุนันท์" not in receiver
+    assert "01/12/2026" not in receiver
+    blank = out["blank"]
+    assert blank.count('<span class="line"></span>') == 9
+    assert "ผู้ใช้ปัจจุบัน" not in blank
+    assert "A &amp; B &lt;C&gt;" in out["escaped"]

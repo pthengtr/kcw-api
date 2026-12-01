@@ -719,6 +719,21 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
 .pv-sign { display:flex; justify-content:space-between; margin-top:1.6rem; font-size:10.5pt; }
 .pv-sign .col { width:48%; }
 .pv-sign .line { border-bottom:1px dotted #333; min-height:1.6rem; margin:.15rem 0 .35rem; }
+/* Billing note (BN) only — same three-box footer as the full tax invoice, without signature images. */
+.pv-sign3 {
+  display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px;
+  margin-top:28px; font-size:12px;
+  break-inside:avoid; page-break-inside:avoid;
+}
+.pv-sign3 section { min-width:0; }
+.pv-sign3 h3 { margin:0 0 4px; font-size:12px; font-weight:700; text-align:center; line-height:1.35; }
+.pv-sign3 .hand { min-height:36px; height:52px; }
+.pv-sign3 .sig-fields {
+  display:grid; grid-template-columns:max-content minmax(0, 1fr);
+  column-gap:12px; row-gap:7px; align-items:end;
+}
+.pv-sign3 .sig-fields > span:nth-child(odd) { color:#344054; font-weight:650; white-space:nowrap; }
+.pv-sign3 .sig-fields .line { border-bottom:1px solid #111; min-height:1.15rem; }
 .pv-void {
   position:absolute; inset:30% 8% auto; text-align:center; font-size:64px;
   color:rgba(180,35,24,.28); font-weight:800; transform:rotate(-12deg); pointer-events:none;
@@ -2282,6 +2297,18 @@ function renderDetBills(det) {
     ${totals.net_text ? `<div class="muted" style="margin-top:.35rem">${esc(totals.net_text)}</div>` : ''}
   </div>`;
 }
+function billingNoteSigns(issuerName, issuerDate) {
+  const box = (title, name, dateText) => `<section>
+      <h3>${esc(title)}</h3>
+      <div class="hand"></div>
+      <div class="sig-fields">
+        <span>ลายมือชื่อ</span><span class="line"></span>
+        <span>ชื่อ</span><span class="line">${name ? esc(name) : ''}</span>
+        <span>วันที่</span><span class="line">${dateText ? esc(dateText) : ''}</span>
+      </div>
+    </section>`;
+  return `<div class="pv-sign3">${box('ผู้ออกเอกสาร (ผู้ขาย)', issuerName, issuerDate)}${box('ผู้อนุมัติเอกสาร (ผู้ขาย)', '', '')}${box('ผู้รับเอกสาร (ลูกค้า)', '', '')}</div>`;
+}
 function fillPrintSheet(det, row) {
   const header = (det && det.header) || {};
   const bills = (det && det.bills) || [];
@@ -2372,6 +2399,17 @@ function fillPrintSheet(det, row) {
           <tbody>${payRows}</tbody>
         </table>` : ''}
       </div>` : bankHint;
+  // Billing note: three wet-sign boxes. Receipts keep the previous two-column footer.
+  const issuerStored = String(rem.issuer_label || '').trim();
+  const issuerDateIso = String(header.NOTEDATE || (row && row.NOTEDATE) || '').slice(0, 10);
+  const issuerDate = (issuerDateIso.length === 10 && issuerDateIso.charAt(4) === '-' && issuerDateIso.charAt(7) === '-')
+    ? fmtDate(issuerDateIso) : '';
+  const signBlock = voucno
+    ? `<div class="pv-sign">
+        <div class="col">ผู้รับเงิน<div class="line"></div>วันที่<div class="line"></div></div>
+        <div class="col" style="text-align:right">ผู้จัดทำ<div class="line">${esc(issuerStored || USER_NAME || '')}</div></div>
+      </div>`
+    : billingNoteSigns(issuerStored, issuerDate);
   $('printSheet').innerHTML = `
     <div class="pv">
       ${canceled ? '<div class="pv-void">ยกเลิก</div>' : ''}
@@ -2421,10 +2459,7 @@ function fillPrintSheet(det, row) {
         </div>
       </div>
       ${payBlock}
-      <div class="pv-sign">
-        <div class="col">${voucno ? 'ผู้รับเงิน' : 'ผู้รับเอกสาร'}<div class="line"></div>วันที่<div class="line"></div></div>
-        <div class="col" style="text-align:right">ผู้จัดทำ<div class="line">${esc((rem.issuer_label || '').trim() || USER_NAME || '')}</div></div>
-      </div>
+      ${signBlock}
     </div>`;
 }
 function printDetail() {
