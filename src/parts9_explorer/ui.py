@@ -239,8 +239,8 @@ main {
   table-layout:fixed;
 }
 .results-table th, .results-table td {
-  border-bottom:1px solid var(--line); padding:.36rem .34rem; text-align:left; vertical-align:top;
-  line-height:1.35;
+  border-bottom:1px solid var(--line); padding:.24rem .34rem; text-align:left; vertical-align:top;
+  line-height:1.3;
 }
 .results-table th {
   position:sticky; top:1.6rem; z-index:2;
@@ -267,7 +267,7 @@ main {
   background:color-mix(in srgb, var(--acc) 14%, var(--card));
 }
 /* Fixed widths only (min-width is ignored under table-layout:fixed). Name takes leftover. */
-.results-table .col-code { width:5.75rem; }
+.results-table .col-code { width:7.5rem; }
 .results-table .col-name { width:auto; }
 .results-table .col-model { width:5.5rem; }
 .results-table .col-brand { width:4.5rem; }
@@ -297,7 +297,7 @@ main {
 }
 .results-table .cell-stock .qty { display:block; font-size:.82rem; font-weight:500; }
 .results-table .cell-stock .loc {
-  display:block; color:var(--muted); font-size:.7rem; font-weight:400; margin-top:.06rem;
+  display:block; color:var(--muted); font-size:.7rem; font-weight:400; margin-top:0;
   white-space:normal; word-break:break-word; overflow-wrap:anywhere;
 }
 .copy-btn {
@@ -308,6 +308,17 @@ main {
 }
 .copy-btn:hover, .copy-btn:active { background:color-mix(in srgb, var(--acc) 18%, transparent); }
 .copy-btn svg { width:13px; height:13px; pointer-events:none; }
+/* Do-not-restock (L = -1) marker: muted orange Ban icon, same line as code + copy. */
+.ban-ico {
+  display:inline-flex; align-items:center; justify-content:center; width:18px; height:18px;
+  color:#c58a4a; flex:0 0 auto; cursor:help; touch-action:manipulation;
+  -webkit-tap-highlight-color:transparent; border-radius:5px;
+}
+.ban-ico svg { width:14px; height:14px; pointer-events:none; }
+.ban-ico:focus-visible { outline:2px solid #c58a4a; outline-offset:1px; }
+.code-line { display:flex; align-items:center; gap:2px; flex-wrap:nowrap; min-width:0; }
+.code-line .code-txt { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.code-line .copy-btn { margin:0 0 0 2px; vertical-align:baseline; }
 #copyToast {
   position:fixed; left:50%; bottom:calc(84px + env(safe-area-inset-bottom)); transform:translateX(-50%);
   z-index:200; background:rgba(15,23,42,.9); color:#fff; border-radius:999px; padding:8px 16px;
@@ -884,6 +895,11 @@ function esc(s) {
 }
 const COPY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
 // tag: "button" in table rows; "span" inside the mobile card (a <button>, no nested buttons).
+const BAN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></svg>';
+// L = -1 marker: muted-orange Ban icon; hover shows title, tap shows a toast (see handleBanEvent).
+function noRestockIconHtml() {
+  return "<span class='ban-ico' role='img' tabindex='0' data-tip='ไม่สั่งเพิ่ม' title='ไม่สั่งเพิ่ม' aria-label='ไม่สั่งเพิ่ม'>"+BAN_ICON+"</span>";
+}
 function copyBtnHtml(code, tag) {
   const c = String(code == null ? "" : code).trim();
   if (!c) return "";
@@ -929,6 +945,15 @@ function handleCopyEvent(e) {
   e.preventDefault();
   e.stopPropagation();
   copyCode(btn.getAttribute("data-copy") || "");
+  return true;
+}
+// Capture phase: tapping the Ban icon shows its label (touch has no hover) and does not open the row.
+function handleBanEvent(e) {
+  const el = e.target.closest && e.target.closest(".ban-ico");
+  if (!el) return false;
+  e.preventDefault();
+  e.stopPropagation();
+  showCopyToast(el.getAttribute("data-tip") || "ไม่สั่งเพิ่ม");
   return true;
 }
 function normPartToken(s) {
@@ -1125,8 +1150,8 @@ function productRowHtml(p, i) {
   const remHtml = remarksHitHtml(p);
   const nameCell = esc(p.descr||"—") + (remHtml || "");
   return "<tr class='result-sel' data-pi='"+i+"' onclick='showP("+i+")'>"
-    +"<td class='cell-code' title='"+esc(p.bcode||"")+"'>"+esc(p.bcode)+copyBtnHtml(p.bcode)
-    +(p.do_not_restock?" <span class='badge'>ไม่สั่งเพิ่ม</span>":"")+"</td>"
+    +"<td class='cell-code'><div class='code-line'><span class='code-txt' title='"+esc(p.bcode||"")+"'>"+esc(p.bcode)+"</span>"
+    +copyBtnHtml(p.bcode)+(p.do_not_restock ? noRestockIconHtml() : "")+"</div></td>"
     +"<td class='cell-name' title='"+esc(p.descr||"")+"'>"+nameCell+"</td>"
     +"<td class='cell-clip cell-model' title='"+esc(p.model||"")+"'>"+esc(p.model||"")+"</td>"
     +"<td class='cell-clip cell-brand' title='"+esc(p.brand||"")+"'>"+esc(p.brand||"")+"</td>"
@@ -1158,7 +1183,7 @@ function productCardHtml(p, i) {
     : "<div class='c-price'>—</div>";
   return "<button type='button' class='card compact result-sel' data-pi='"+i+"' id='c"+i+"' onclick='showP("+i+")'>"
     +"<div class='c-head'><strong>"+esc(p.bcode)+"</strong>"+copyBtnHtml(p.bcode, "span")
-    +(p.do_not_restock?" <span class='badge'>ไม่สั่งเพิ่ม</span>":"")+"</div>"
+    +(p.do_not_restock ? noRestockIconHtml() : "")+"</div>"
     +"<div class='card-name'>"+esc(p.descr||"—")+"</div>"
     +"<div class='c-meta'>"
     +(metaBits.length ? esc(metaBits.join(" · ")) : "")
@@ -2926,11 +2951,13 @@ function applyTheme(t) {
   if (meta) meta.setAttribute("content", theme === "light" ? "#f4f6f8" : "#0c1014");
 }
 document.addEventListener("click", handleCopyEvent, true);
+document.addEventListener("click", handleBanEvent, true);
 document.addEventListener("keydown", function(e) {
   if (e.key !== "Enter" && e.key !== " ") return;
   // Real <button>s already fire click; only the span variant needs key handling.
   const t = e.target;
   if (t && t.tagName === "SPAN" && t.hasAttribute && t.hasAttribute("data-copy")) handleCopyEvent(e);
+  else if (t && t.classList && t.classList.contains("ban-ico")) handleBanEvent(e);
 }, true);
 $("themeBtn").addEventListener("click", () => applyTheme(currentTheme() === "light" ? "dark" : "light"));
 applyTheme(currentTheme());
