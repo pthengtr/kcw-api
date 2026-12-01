@@ -105,6 +105,7 @@ input[type=search] { -webkit-appearance:none; appearance:none; }
 }
 button.primary { background:var(--acc); border-color:var(--acc); color:var(--on-acc); font-weight:650; }
 button.theme { min-width:2.35rem; padding:.35rem .5rem; }
+button#saveLQ { background:#21865D; border-color:#21865D; color:#fff; }
 .code-size-panel { flex-direction:column; gap:.25rem; width:100%; }
 .code-size-fields { display:grid; gap:.3rem; align-items:end; width:100%; grid-template-columns:1fr; }
 .code-field { min-width:0; }
