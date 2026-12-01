@@ -98,6 +98,10 @@ input[type=search]:focus{outline:2px solid #93c5fd;border-color:var(--blue)}
 .product-text{min-width:0;flex:1}
 .line .code{font-weight:600;font-size:13px;line-height:1.3;overflow-wrap:anywhere}
 .sku{display:inline-block;background:var(--blue-soft);color:var(--blue-deep);border-radius:6px;padding:0 6px;font-size:12px;font-weight:700;margin-right:4px;vertical-align:1px}
+.copy-btn{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;margin:0 4px 0 -2px;border:0;border-radius:5px;background:transparent;color:var(--blue-deep);cursor:pointer;vertical-align:-3px;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.copy-btn:hover,.copy-btn:active{background:var(--blue-soft)}
+.copy-btn svg{width:13px;height:13px;pointer-events:none}
+#copyToast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:70;background:rgba(15,23,42,.9);color:#fff;border-radius:999px;padding:8px 16px;font-size:13px;font-weight:600;pointer-events:none;max-width:90vw}
 .line .meta{color:var(--muted);font-size:12px;margin-top:1px;line-height:1.3;overflow-wrap:anywhere}
 .col-stock .meta{margin-top:0}
 .col-stock .meta + .meta,.stock-pair + .meta{margin-top:2px}
@@ -440,6 +444,7 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
   <button type="button" id="photoClose">ปิด</button>
   <img id="photoImg" alt="">
 </div>
+<div id="copyToast" role="status" aria-live="polite" hidden></div>
 <div id="busy" hidden>
   <div class="busy-card"><span class="spin" aria-hidden="true"></span><div id="busyText">กำลังดำเนินการ…</div></div>
 </div>
@@ -460,6 +465,49 @@ if(!STAMP){
 }
 
 function esc(s){return String(s??"").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+const COPY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
+function copyBtnHtml(code){
+  const c = String(code ?? "").trim();
+  if(!c) return "";
+  return `<button type="button" class="copy-btn" data-copy="${esc(c)}" title="คัดลอกรหัส" aria-label="คัดลอกรหัส ${esc(c)}">${COPY_ICON}</button>`;
+}
+let copyToastTimer = 0;
+function showCopyToast(text){
+  const el = document.getElementById("copyToast");
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(copyToastTimer);
+  copyToastTimer = setTimeout(() => { el.hidden = true; }, 1500);
+}
+function copyTextFallback(text){
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.cssText = "position:fixed;top:0;left:0;opacity:0;font-size:16px";
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  ta.setSelectionRange(0, text.length);
+  let ok = false;
+  try{ ok = document.execCommand("copy"); }catch(_){ ok = false; }
+  document.body.removeChild(ta);
+  return ok;
+}
+async function copyCode(text){
+  let ok = false;
+  if(navigator.clipboard && window.isSecureContext){
+    try{ await navigator.clipboard.writeText(text); ok = true; }catch(_){ ok = false; }
+  }
+  if(!ok) ok = copyTextFallback(text);
+  showCopyToast(ok ? "คัดลอกรหัสแล้ว" : "คัดลอกไม่สำเร็จ");
+}
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest && e.target.closest("[data-copy]");
+  if(!btn) return;
+  e.preventDefault();
+  e.stopPropagation();
+  copyCode(btn.getAttribute("data-copy") || "");
+}, true);
 function spinner(text){
   return `<div class="spin-wrap" role="status"><span class="spin" aria-hidden="true"></span><span>${esc(text)}</span></div>`;
 }
@@ -724,7 +772,7 @@ function productCellHtml(row, extras){
     ? `<div class="meta">เคยสั่ง ${esc(row.last_date)}${Number(row.bills) > 0 ? " · " + esc(String(row.bills)) + " บิล" : ""}</div>`
     : "";
   const thumb = thumbHtml(row);
-  return `<div class="col-product"><div class="product-main">${thumb}<div class="product-text"><div class="code"><span class="sku">${esc(row.bcode||"—")}</span>${esc(row.descr||"")}</div>${productMeta(row)}${last}${extras || ""}</div></div></div>`;
+  return `<div class="col-product"><div class="product-main">${thumb}<div class="product-text"><div class="code"><span class="sku">${esc(row.bcode||"—")}</span>${copyBtnHtml(row.bcode)}${esc(row.descr||"")}</div>${productMeta(row)}${last}${extras || ""}</div></div></div>`;
 }
 function nameCellHtml(row, extras){
   return productCellHtml(row, extras);
@@ -2801,7 +2849,7 @@ function catalogHitHtml(row){
     ? `<div class="meta"><span class="badge wait">อยู่ในรายการรอสั่ง</span></div>`
     : (held ? `<div class="meta"><span class="badge wait">อยู่ในใบสั่งแล้ว</span></div>` : "");
   const action = row.waiting ? "ไปที่รายการ" : (held ? "ดูใบที่มีอยู่" : "เลือก");
-  return `<div class="pick-row"><div class="grow"><div class="code"><span class="sku">${esc(row.bcode || "—")}</span>${esc(row.descr || "")}</div>${productMeta(row)}${stock}${lastLine}${wait}</div><button type="button" class="choose" data-catalog-choose="${esc(row.bcode || "")}">${action}</button></div>`;
+  return `<div class="pick-row"><div class="grow"><div class="code"><span class="sku">${esc(row.bcode || "—")}</span>${copyBtnHtml(row.bcode)}${esc(row.descr || "")}</div>${productMeta(row)}${stock}${lastLine}${wait}</div><button type="button" class="choose" data-catalog-choose="${esc(row.bcode || "")}">${action}</button></div>`;
 }
 function catalogUnitHtml(row){
   const ui1 = String(row.ui1 || row.ui || "").trim();
@@ -2840,7 +2888,7 @@ function catalogRetireOriginalHtml(row){
 function catalogEditorHtml(row){
   const label = state.catalogVendor ? "ใส่ในใบของเจ้าหนี้นี้" : "ใส่รายการนี้";
   const stock = row.company_qtyoh2 == null ? "" : `<div class="meta">คงเหลือรวม ${esc(qtyText(row.company_qtyoh2))} · HQ ${esc(qtyText(row.hq_qtyoh2))} / SYP ${esc(qtyText(row.syp_qtyoh2))}</div>`;
-  return `<div class="card"><div class="line plain"><div><div class="code"><span class="sku">${esc(row.bcode || "—")}</span>${esc(row.descr || "")}</div>${productMeta(row)}${catalogUnitHtml(row)}${stock}${catalogSupplierHtml(row)}${catalogRetireOriginalHtml(row)}<button type="button" class="order-btn" data-catalog-accept>${label}</button></div><div class="qty-edit"><div class="qty-row"><input class="qty-in" data-catalog-qty inputmode="decimal" enterkeyhint="done" value="${esc(qtyText(row.order_qty || 1))}" aria-label="จำนวน ${esc(row.bcode || "")}"/><span class="meta">${esc(row.order_ui || row.ui || "")}</span></div>${catalogLowStockHtml(row)}</div></div></div>`;
+  return `<div class="card"><div class="line plain"><div><div class="code"><span class="sku">${esc(row.bcode || "—")}</span>${copyBtnHtml(row.bcode)}${esc(row.descr || "")}</div>${productMeta(row)}${catalogUnitHtml(row)}${stock}${catalogSupplierHtml(row)}${catalogRetireOriginalHtml(row)}<button type="button" class="order-btn" data-catalog-accept>${label}</button></div><div class="qty-edit"><div class="qty-row"><input class="qty-in" data-catalog-qty inputmode="decimal" enterkeyhint="done" value="${esc(qtyText(row.order_qty || 1))}" aria-label="จำนวน ${esc(row.bcode || "")}"/><span class="meta">${esc(row.order_ui || row.ui || "")}</span></div>${catalogLowStockHtml(row)}</div></div></div>`;
 }
 function scheduleCatalogSearch(){
   clearTimeout(catalogTimer);
@@ -2929,7 +2977,7 @@ async function loadPo(orderId, docno){
     const res = await fetch("/hq-po/api/orders/" + encodeURIComponent(orderId));
     const data = await res.json().catch(() => ({}));
     if(!res.ok) throw new Error(data.message || "เปิดใบสั่งไม่ได้");
-    const lines = (data.lines || []).filter(line => !line.canceled_at).map(line => `<div class="line plain"><div><div class="code"><span class="sku">${esc(line.bcode||"—")}</span>${esc(line.descr||"")}</div></div><div class="qty">${esc(qtyText(line.qty))}</div></div>`).join("");
+    const lines = (data.lines || []).filter(line => !line.canceled_at).map(line => `<div class="line plain"><div><div class="code"><span class="sku">${esc(line.bcode||"—")}</span>${copyBtnHtml(line.bcode)}${esc(line.descr||"")}</div></div><div class="qty">${esc(qtyText(line.qty))}</div></div>`).join("");
     const who = data.vendor_name || data.vendor_acctno || "";
     host.innerHTML = `<h3>${esc(data.docno || docno || "")}${who ? " · " + esc(who) : ""}</h3>${lines || '<div class="empty">ไม่มีรายการ</div>'}`;
     document.getElementById("poBoxTitle").textContent = data.docno || docno || "ใบสั่ง";

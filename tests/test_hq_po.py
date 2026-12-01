@@ -2567,3 +2567,11 @@ def test_rewrite_waiting_vendor_refuses_an_ordered_row(monkeypatch):
     assert updates
     assert "VENDOR" in updates[0]
     assert "ORDERED" in updates[0]
+
+
+def test_page_has_copy_bcode_button():
+    html = page(user_name="Pannawit", stamp_enabled=False)
+    assert "function copyBtnHtml" in html
+    assert "คัดลอกรหัสแล้ว" in html
+    assert 'id="copyToast"' in html
+    assert "${copyBtnHtml(row.bcode)}" in html
