@@ -393,7 +393,12 @@ def list_pending_notes(site: str, overlays: list[dict[str, Any]] | None = None, 
             merged["NOTEDATE"] = nd.isoformat()
         merged["BILLAMT"] = _to_float(merged.get("BILLAMT"))
         out.append(merged)
-    out.sort(key=lambda x: (x.get("reminder") or {}).get("due_date") or "")
+    out.sort(
+        key=lambda x: (
+            (x.get("reminder") or {}).get("due_date") or "",
+            x.get("noteno") or "",
+        )
+    )
     return out[:limit]
 
 

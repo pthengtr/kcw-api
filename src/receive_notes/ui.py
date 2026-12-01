@@ -963,9 +963,10 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
       <div class="field" style="min-width:9.5rem">
         <input id="pfBillMonth" type="month" class="inp" aria-label="บิลเดือน" title="กรองตามบิลเดือน"/>
       </div>
-      <div class="field" style="min-width:13rem">
+      <div class="field" style="min-width:18rem">
         <select id="pfSort" aria-label="เรียงลำดับ">
-          <option value="due">เรียงตามกำหนดชำระ</option>
+          <option value="due">กำหนดชำระ จากเก่าไปใหม่</option>
+          <option value="noteno">เลขใบวางบิล จากเก่าไปใหม่</option>
         </select>
       </div>
       <button type="button" class="btn soft" id="btnRefreshPending">↻ รีเฟรช</button>
@@ -1440,10 +1441,39 @@ function toDatetimeLocal(iso) {
   const pad = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
+function pendingSortMode() {
+  const el = $('pfSort');
+  return el && el.value === 'noteno' ? 'noteno' : 'due';
+}
+function noteSortKey(r) {
+  const stored = String((r && r.noteno) || '');
+  const shown = String((r && r.noteno_display) || '');
+  return shown || displayNoteno(stored);
+}
+function compareNoteNo(a, b) {
+  const da = noteSortKey(a);
+  const db = noteSortKey(b);
+  const seqOf = (s) => {
+    const i = s.lastIndexOf('-');
+    if (i < 0) return null;
+    const tail = s.slice(i + 1);
+    return /^\d+$/.test(tail) ? { head: s.slice(0, i), seq: Number(tail) } : null;
+  };
+  const pa = seqOf(da);
+  const pb = seqOf(db);
+  if (pa && pb && pa.head === pb.head && pa.seq !== pb.seq) return pa.seq - pb.seq;
+  const byDisp = da.localeCompare(db);
+  if (byDisp) return byDisp;
+  const byStored = String((a && a.noteno) || '').localeCompare(String((b && b.noteno) || ''));
+  if (byStored) return byStored;
+  return String((a && a.acctno) || '').localeCompare(String((b && b.acctno) || ''));
+}
 function comparePending(a, b) {
-  const due = String(remDue(a)).localeCompare(String(remDue(b)));
-  if (due) return due;
-  return String(a.acctno || '').localeCompare(String(b.acctno || ''));
+  if (pendingSortMode() !== 'noteno') {
+    const due = String(remDue(a)).localeCompare(String(remDue(b)));
+    if (due) return due;
+  }
+  return compareNoteNo(a, b);
 }
 function todayISO() {
   const d = new Date();
