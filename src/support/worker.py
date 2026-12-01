@@ -30,6 +30,10 @@ from src.support.git_pr import (
     run_local_agent,
 )
 from src.support.prompt import build_agent_prompt
+from src.support.rich_menu_deploy import (
+    deploy_rich_menu_for_ticket,
+    should_deploy_rich_menu,
+)
 
 load_dotenv()
 
@@ -499,6 +503,7 @@ def process_code_ticket(engine, ticket: dict, *, local_files: list[str]) -> None
         "merged",
         meta={"pr_url": pr_url, "merge_sha": merge_sha},
     )
+    # Persist PR before rich-menu deploy so a deploy failure still keeps the link.
     mark_waiting(
         engine,
         ticket_id,
@@ -507,6 +512,20 @@ def process_code_ticket(engine, ticket: dict, *, local_files: list[str]) -> None
         agent_session_id=None,
     )
     print(f"[support] waiting verify {ticket_id} pr={pr_url}")
+
+    if should_deploy_rich_menu(ticket, worktree):
+        print(f"[support] deploying LINE rich menu (bot v2) for {ticket_id}")
+        rich_menu_meta = deploy_rich_menu_for_ticket(worktree, ticket)
+        add_event(
+            engine,
+            ticket_id,
+            "rich_menu_deployed",
+            meta=rich_menu_meta,
+        )
+        print(
+            f"[support] rich menu deployed bot_v2 "
+            f"id={rich_menu_meta.get('rich_menu_id')}"
+        )
 
 
 def process_ticket(engine, ticket: dict) -> None:
