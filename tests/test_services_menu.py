@@ -1,9 +1,41 @@
+from pathlib import Path
+
+from PIL import Image
+
 from src.handlers.services_menu import (
     handle_services_menu,
     is_services_menu_request,
     iter_services_menu_buttons,
 )
 from src.staff_shell.catalog import line_menu_sections
+
+_ICON_DIR = Path(__file__).resolve().parents[1] / "static" / "line_menu_icons"
+
+
+def _dominant_stroke_rgb(path: Path) -> tuple[int, int, int]:
+    im = Image.open(path).convert("RGBA")
+    counts: dict[tuple[int, int, int], int] = {}
+    px = im.load()
+    w, h = im.size
+    for y in range(h):
+        for x in range(w):
+            r, g, b, a = px[x, y]
+            if a < 128 or r + g + b < 40:
+                continue
+            key = (r, g, b)
+            counts[key] = counts.get(key, 0) + 1
+    assert counts, f"no stroke pixels in {path.name}"
+    return max(counts.items(), key=lambda item: item[1])[0]
+
+
+def test_line_menu_icons_classic_navy_burgundy():
+    """Flex icons follow rich-menu accents: wine for Tiger Pay / AR, navy else."""
+    wine = (146, 46, 64)  # #922E40
+    navy = (32, 53, 77)  # #20354D
+    assert _dominant_stroke_rgb(_ICON_DIR / "pay.png") == wine
+    assert _dominant_stroke_rgb(_ICON_DIR / "ar.png") == wine
+    for name in ("stock", "search", "transfer", "app"):
+        assert _dominant_stroke_rgb(_ICON_DIR / f"{name}.png") == navy
 
 
 def test_menu_not_help():

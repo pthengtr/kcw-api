@@ -200,6 +200,10 @@ def test_inject_shell_once():
     assert "syncShellPad" in shell
     assert "--kcw-shell-h" in shell
     assert "padding-top:var(--kcw-shell-h)" in shell
+    # Classic Navy & Burgundy accents on waffle glyphs (Tiger Pay / AR → wine).
+    assert 'icon === "pay" || icon === "ar"' in shell
+    assert "#922E40" in shell
+    assert "#20354D" in shell
 
 
 def test_online_sale_page_hosts_shell_slot():

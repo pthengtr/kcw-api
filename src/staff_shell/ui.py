@@ -235,6 +235,11 @@ html.kcw-shell-pad .kcw-doc-overlay{{top:var(--kcw-shell-h) !important}}
     return map[icon] || map.app;
   }}
 
+  // Classic Navy & Burgundy — wine for Tiger Pay / AR, navy elsewhere.
+  function iconBg(icon){{
+    return (icon === "pay" || icon === "ar") ? "#922E40" : "#20354D";
+  }}
+
   function renderGrid(services){{
     grid.innerHTML = "";
     (services || []).forEach(function(svc){{
@@ -242,7 +247,7 @@ html.kcw-shell-pad .kcw-doc-overlay{{top:var(--kcw-shell-h) !important}}
       b.type = "button";
       b.className = "kcw-shell-tile" + (svc.current ? " current" : "");
       b.dataset.id = svc.id;
-      b.innerHTML = '<span class="ico">' + iconGlyph(svc.icon) + '</span><span class="lbl"></span>';
+      b.innerHTML = '<span class="ico" style="background:' + iconBg(svc.icon) + '">' + iconGlyph(svc.icon) + '</span><span class="lbl"></span>';
       b.querySelector(".lbl").textContent = svc.label;
       if (svc.current) b.setAttribute("aria-current", "page");
       b.addEventListener("click", function(){{ switchTo(svc.id, !!svc.current); }});
