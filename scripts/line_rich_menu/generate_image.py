@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Generate the KCW LINE rich-menu PNG (2500x1686, full-height, 3x2 taps).
 
-Visual: light ice-blue canvas, equal white-blue cards, royal-blue icons,
-navy titles. Equal-height cards; bottom canvas is background only (no footer bar).
+Classic Navy & Burgundy: navy header "KCW SERVICES", flat #FAFAFA cells,
+thin #E0E4E9 dividers, outline icons (wine for Tiger Pay / AR, navy elsewhere).
 Actions live in menu_spec.json — this file only paints the image.
 """
 
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "rich_menu.png"
@@ -20,38 +20,37 @@ W, H = 2500, 1686
 SCALE = 2
 SW, SH = W * SCALE, H * SCALE
 
-BG = (243, 248, 255)  # #F3F8FF
-CARD = (252, 254, 255)  # ขาวอมฟ้า
-CARD_LINE = (214, 226, 246)
-NAVY = (10, 31, 58)
-ROYAL = (65, 105, 225)  # #4169E1
-DEEP = (12, 28, 84)
-SUB = (122, 143, 179)
+# Classic Navy & Burgundy palette
+NAVY = (32, 53, 77)  # #20354D
+WINE = (146, 46, 64)  # #922E40
+TEXT = (40, 57, 75)  # #28394B
+CELL = (250, 250, 250)  # #FAFAFA
+LINE = (224, 228, 233)  # #E0E4E9
+WHITE = (255, 255, 255)
 
 COL_WIDTHS = [833, 834, 833]
-# Column gap is 2 * OUTER (40px pad on each cell). Former footer slot stays as
-# canvas background — LINE draws its own chat-bar tab (chatBarText) below the image.
-GAP = 80
-OUTER = 40
-ROW0_CARD_H = (H - 148 - OUTER - GAP * 2) // 2  # 669
-ROW1_CARD_H = ROW0_CARD_H
-ROW0_Y = OUTER
-ROW1_Y = OUTER + ROW0_CARD_H + GAP
-BOTTOM_BG = H - ROW1_Y - ROW1_CARD_H  # 228 — bg only, not taller cards
-TAP_SPLIT_Y = ROW0_Y + ROW0_CARD_H + GAP // 2  # 749 — matches menu_spec.json
+HEADER_H = 240
+ROW_H = (H - HEADER_H) // 2  # 723
+ROW0_Y = HEADER_H
+ROW1_Y = HEADER_H + ROW_H  # 963
+assert HEADER_H + ROW_H * 2 == H
 
 CELLS = [
-    {"title": "เช็คสต็อก", "sub": "", "icon": "boxes"},
-    {"title": "ไทเกอร์เพย์", "sub": "เก็บเงิน", "icon": "pay"},
-    {"title": "ค้นหา", "sub": "", "icon": "search"},
-    {"title": "โอนสินค้า", "sub": "", "icon": "po"},
-    {"title": "รับสินค้าเข้า", "sub": "HQ", "icon": "receive"},
-    {"title": "ชำระเจ้าหนี้", "sub": "", "icon": "help"},
+    {"title": "ไทเกอร์เพย์", "icon": "pay", "color": "wine"},
+    {"title": "เช็คสต็อก", "icon": "boxes", "color": "navy"},
+    {"title": "ค้นหา PARTS9", "icon": "search", "color": "navy"},
+    {"title": "โอนสินค้า", "icon": "transfer", "color": "navy"},
+    {"title": "รับชำระลูกหนี้", "icon": "ar", "color": "wine"},
+    {"title": "บริการทั้งหมด", "icon": "apps", "color": "navy"},
 ]
 
 
 def _px(n: float) -> int:
     return int(round(n * SCALE))
+
+
+def _accent(name: str) -> tuple[int, int, int]:
+    return WINE if name == "wine" else NAVY
 
 
 def _font(name: str, size: int) -> ImageFont.FreeTypeFont:
@@ -86,30 +85,8 @@ def _center_text(
     draw.text((x - tw // 2 - bbox[0], y - th // 2 - bbox[1]), text, font=font, fill=fill)
 
 
-def _card_layer(size: tuple[int, int], radius: int) -> tuple[Image.Image, int]:
-    w, h = size
-    pad = _px(28)
-    layer = Image.new("RGBA", (w + pad * 2, h + pad * 2), (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
-    d.rounded_rectangle(
-        [pad, pad + _px(8), pad + w, pad + h + _px(12)],
-        radius=radius,
-        fill=(27, 54, 93, 36),
-    )
-    layer = layer.filter(ImageFilter.GaussianBlur(_px(10)))
-    d = ImageDraw.Draw(layer)
-    d.rounded_rectangle(
-        [pad, pad, pad + w, pad + h],
-        radius=radius,
-        fill=(*CARD, 255),
-        outline=(*CARD_LINE, 255),
-        width=max(_px(1.5), 2),
-    )
-    return layer, pad
-
-
 def _stroke() -> int:
-    return max(_px(6.5), 8)
+    return max(_px(5.5), 7)
 
 
 def _draw_boxes_icon(draw: ImageDraw.ImageDraw, cx: int, cy: int, color) -> None:
@@ -141,12 +118,14 @@ def _draw_pay_icon(draw: ImageDraw.ImageDraw, cx: int, cy: int, color) -> None:
     draw.rounded_rectangle(
         [cx - _px(48), cy + _px(10), cx - _px(8), cy + _px(28)],
         radius=_px(4),
-        fill=color,
+        outline=color,
+        width=_px(4),
     )
     draw.rounded_rectangle(
         [cx + _px(18), cy + _px(14), cx + _px(48), cy + _px(24)],
         radius=_px(3),
-        fill=color,
+        outline=color,
+        width=_px(4),
     )
 
 
@@ -162,148 +141,123 @@ def _draw_search_icon(draw: ImageDraw.ImageDraw, cx: int, cy: int, color) -> Non
     )
 
 
-def _draw_po_icon(draw: ImageDraw.ImageDraw, cx: int, cy: int, color) -> None:
+def _draw_transfer_icon(draw: ImageDraw.ImageDraw, cx: int, cy: int, color) -> None:
+    """Two opposing horizontal arrows — stock transfer."""
+    sw = _stroke()
+    # Top arrow →
+    y1 = cy - _px(22)
+    draw.line([(cx - _px(56), y1), (cx + _px(40), y1)], fill=color, width=sw)
+    draw.polygon(
+        [
+            (cx + _px(28), y1 - _px(18)),
+            (cx + _px(60), y1),
+            (cx + _px(28), y1 + _px(18)),
+        ],
+        outline=color,
+    )
+    draw.line([(cx + _px(28), y1 - _px(18)), (cx + _px(60), y1)], fill=color, width=_px(5))
+    draw.line([(cx + _px(28), y1 + _px(18)), (cx + _px(60), y1)], fill=color, width=_px(5))
+    # Bottom arrow ←
+    y2 = cy + _px(26)
+    draw.line([(cx + _px(56), y2), (cx - _px(40), y2)], fill=color, width=sw)
+    draw.polygon(
+        [
+            (cx - _px(28), y2 - _px(18)),
+            (cx - _px(60), y2),
+            (cx - _px(28), y2 + _px(18)),
+        ],
+        outline=color,
+    )
+    draw.line([(cx - _px(28), y2 - _px(18)), (cx - _px(60), y2)], fill=color, width=_px(5))
+    draw.line([(cx - _px(28), y2 + _px(18)), (cx - _px(60), y2)], fill=color, width=_px(5))
+
+
+def _draw_ar_icon(draw: ImageDraw.ImageDraw, cx: int, cy: int, color) -> None:
+    """Receipt / note outline for receive debtor payment."""
     sw = _stroke()
     draw.rounded_rectangle(
-        [cx - _px(44), cy - _px(50), cx + _px(44), cy + _px(54)],
+        [cx - _px(44), cy - _px(54), cx + _px(44), cy + _px(54)],
         radius=_px(10),
         outline=color,
         width=sw,
     )
-    draw.rounded_rectangle(
-        [cx - _px(22), cy - _px(64), cx + _px(22), cy - _px(36)],
-        radius=_px(8),
-        outline=color,
-        width=sw,
-    )
-    for i, y in enumerate((-8, 12, 32)):
-        w = _px(48 if i < 2 else 28)
-        draw.line([(cx - _px(24), cy + _px(y)), (cx - _px(24) + w, cy + _px(y))], fill=color, width=_px(6))
-    ay = cy + _px(72)
-    draw.line([(cx - _px(38), ay), (cx + _px(38), ay)], fill=color, width=_px(6))
-    draw.polygon(
-        [(cx + _px(24), ay - _px(12)), (cx + _px(46), ay), (cx + _px(24), ay + _px(12))],
-        fill=color,
-    )
-    draw.polygon(
-        [(cx - _px(24), ay - _px(12)), (cx - _px(46), ay), (cx - _px(24), ay + _px(12))],
-        fill=color,
-    )
-
-
-def _draw_image_icon(draw: ImageDraw.ImageDraw, cx: int, cy: int, color) -> None:
-    sw = _stroke()
-    draw.rounded_rectangle(
-        [cx - _px(64), cy - _px(50), cx + _px(64), cy + _px(50)],
-        radius=_px(14),
-        outline=color,
-        width=sw,
-    )
-    draw.ellipse(
-        [cx + _px(18), cy - _px(34), cx + _px(46), cy - _px(6)],
-        outline=color,
-        width=_px(6),
-    )
-    draw.polygon(
-        [
-            (cx - _px(50), cy + _px(36)),
-            (cx - _px(14), cy - _px(8)),
-            (cx + _px(10), cy + _px(16)),
-            (cx + _px(28), cy + _px(2)),
-            (cx + _px(50), cy + _px(36)),
-        ],
-        outline=color,
-        width=_px(6),
-    )
-
-
-def _draw_sales_icon(draw: ImageDraw.ImageDraw, cx: int, cy: int, color) -> None:
-    sw = _stroke()
-    base = cy + _px(48)
-    draw.line([(cx - _px(56), base), (cx + _px(56), base)], fill=color, width=sw)
-    bars = [(_px(22), _px(36)), (_px(22), _px(4)), (_px(22), _px(20))]
-    x = cx - _px(44)
-    for _w, top in bars:
-        draw.rounded_rectangle(
-            [x, cy - _px(40) + top, x + _px(22), base - _px(6)],
-            radius=_px(6),
-            outline=color,
-            width=sw,
+    for y in (-22, -2, 18):
+        w = _px(48 if y < 18 else 28)
+        draw.line(
+            [(cx - _px(24), cy + _px(y)), (cx - _px(24) + w, cy + _px(y))],
+            fill=color,
+            width=_px(5),
         )
-        x += _px(36)
+    # Coin hint at bottom-right of note
+    rx, ry = cx + _px(36), cy + _px(36)
+    draw.ellipse([rx - _px(22), ry - _px(22), rx + _px(22), ry + _px(22)], outline=color, width=_px(5))
 
 
-def _draw_help_icon(draw: ImageDraw.ImageDraw, cx: int, cy: int, color) -> None:
-    """Closed guidebook + question mark."""
-    sw = _stroke()
-    bx0, by0, bx1, by1 = cx - _px(52), cy - _px(40), cx + _px(28), cy + _px(52)
-    draw.rounded_rectangle([bx0, by0, bx1, by1], radius=_px(8), outline=color, width=sw)
-    draw.line([(bx0 + _px(16), by0 + _px(4)), (bx0 + _px(16), by1 - _px(4))], fill=color, width=_px(6))
-    for y in (cy - _px(16), cy, cy + _px(16)):
-        draw.line([(bx0 + _px(28), y), (bx1 - _px(14), y)], fill=color, width=_px(5))
-    qx, qy = cx + _px(46), cy - _px(28)
-    draw.ellipse([qx - _px(28), qy - _px(28), qx + _px(28), qy + _px(28)], outline=color, width=sw)
-    qfont = _font("Prompt-SemiBold.ttf", _px(36))
-    _center_text(draw, (qx, qy - _px(2)), "?", qfont, color)
+def _draw_apps_icon(draw: ImageDraw.ImageDraw, cx: int, cy: int, color) -> None:
+    """3x3 outline waffle — all services."""
+    sw = max(_px(4.5), 6)
+    size = _px(22)
+    gap = _px(14)
+    start = -(size * 3 + gap * 2) // 2
+    for row in range(3):
+        for col in range(3):
+            x0 = cx + start + col * (size + gap)
+            y0 = cy + start + row * (size + gap)
+            draw.rounded_rectangle(
+                [x0, y0, x0 + size, y0 + size],
+                radius=_px(5),
+                outline=color,
+                width=sw,
+            )
 
 
-def _draw_receive_icon(draw: ImageDraw.ImageDraw, cx: int, cy: int, color) -> None:
-    """Open crate with downward arrow — vendor goods in."""
-    sw = _stroke()
-    draw.rounded_rectangle(
-        [cx - _px(56), cy - _px(8), cx + _px(56), cy + _px(54)],
-        radius=_px(10),
-        outline=color,
-        width=sw,
-    )
-    draw.line([(cx - _px(56), cy + _px(14)), (cx + _px(56), cy + _px(14))], fill=color, width=_px(5))
-    draw.line([(cx, cy - _px(58)), (cx, cy + _px(4))], fill=color, width=_px(8))
-    draw.polygon(
-        [
-            (cx - _px(28), cy - _px(18)),
-            (cx + _px(28), cy - _px(18)),
-            (cx, cy + _px(10)),
-        ],
-        fill=color,
-    )
-
-
-def _draw_icon(draw: ImageDraw.ImageDraw, name: str, cx: int, cy: int) -> None:
+def _draw_icon(draw: ImageDraw.ImageDraw, name: str, cx: int, cy: int, color) -> None:
     if name == "boxes":
-        _draw_boxes_icon(draw, cx, cy, ROYAL)
+        _draw_boxes_icon(draw, cx, cy, color)
     elif name == "pay":
-        _draw_pay_icon(draw, cx, cy, ROYAL)
+        _draw_pay_icon(draw, cx, cy, color)
     elif name == "search":
-        _draw_search_icon(draw, cx, cy, ROYAL)
-    elif name == "po":
-        _draw_po_icon(draw, cx, cy, ROYAL)
-    elif name == "image":
-        _draw_image_icon(draw, cx, cy, ROYAL)
-    elif name == "receive":
-        _draw_receive_icon(draw, cx, cy, ROYAL)
-    elif name == "sales":
-        _draw_sales_icon(draw, cx, cy, ROYAL)
+        _draw_search_icon(draw, cx, cy, color)
+    elif name == "transfer":
+        _draw_transfer_icon(draw, cx, cy, color)
+    elif name == "ar":
+        _draw_ar_icon(draw, cx, cy, color)
     else:
-        _draw_help_icon(draw, cx, cy, ROYAL)
+        _draw_apps_icon(draw, cx, cy, color)
 
 
 def generate(*, cells: list[dict] | None = None, out: Path | None = None) -> Path:
     cell_list = cells or CELLS
     dest = out or OUT
-    if ROW1_Y + ROW1_CARD_H + BOTTOM_BG != H:
-        raise SystemExit("Bottom padding must fill the canvas below row 2 cards")
-    if GAP != OUTER * 2:
-        raise SystemExit("Row gap must match the visible column gap (2 * OUTER)")
+    if len(cell_list) != 6:
+        raise SystemExit("Classic rich menu expects exactly 6 cells (3x2)")
 
-    img = Image.new("RGBA", (SW, SH), (*BG, 255))
+    img = Image.new("RGBA", (SW, SH), (*CELL, 255))
+    draw = ImageDraw.Draw(img)
 
-    pad_x = _px(OUTER)
-    radius = _px(36)  # ~16px on a phone-width LINE surface
-    title_max_w = min(_px(w) for w in COL_WIDTHS) - pad_x * 2 - _px(56)
-    row_specs = [
-        (_px(ROW0_Y), _px(ROW0_CARD_H)),
-        (_px(ROW1_Y), _px(ROW1_CARD_H)),
-    ]
+    # Navy header bar
+    draw.rectangle([0, 0, SW, _px(HEADER_H)], fill=(*NAVY, 255))
+    header_font = _font("Prompt-SemiBold.ttf", _px(96))
+    # Prefer a clean Latin bold if Prompt is Thai-biased at this size
+    latin = Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf")
+    if latin.is_file():
+        header_font = ImageFont.truetype(str(latin), size=_px(96))
+    _center_text(draw, (SW // 2, _px(HEADER_H) // 2), "KCW SERVICES", header_font, WHITE)
+
+    # Cell backgrounds already CELL; draw thin dividers
+    line_w = max(_px(2), 2)
+    # Vertical column lines
+    x = 0
+    for i, cw in enumerate(COL_WIDTHS[:-1]):
+        x += _px(cw)
+        draw.line([(x, _px(HEADER_H)), (x, SH)], fill=(*LINE, 255), width=line_w)
+    # Horizontal row line between the two rows
+    mid_y = _px(ROW1_Y)
+    draw.line([(0, mid_y), (SW, mid_y)], fill=(*LINE, 255), width=line_w)
+    # Top edge under header
+    draw.line([(0, _px(HEADER_H)), (SW, _px(HEADER_H))], fill=(*LINE, 255), width=line_w)
+
+    title_max_w = min(_px(w) for w in COL_WIDTHS) - _px(64)
 
     def _fit_font(name: str, texts: list[str], max_w: int, max_size: int, min_size: int):
         dummy = ImageDraw.Draw(Image.new("RGB", (8, 8)))
@@ -322,41 +276,27 @@ def generate(*, cells: list[dict] | None = None, out: Path | None = None) -> Pat
         "Prompt-SemiBold.ttf",
         [c["title"] for c in cell_list],
         title_max_w,
-        _px(112),
-        _px(80),
+        _px(88),
+        _px(56),
     )
     print(
-        f"Title font {title_size // SCALE}px · card {ROW0_CARD_H}px · "
-        f"gap {GAP}px · bottom bg {BOTTOM_BG}px"
-    )
-    noto_regular = Path("/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf")
-    sub_font = (
-        ImageFont.truetype(str(noto_regular), size=_px(44))
-        if noto_regular.is_file()
-        else _font("Prompt-SemiBold.ttf", _px(44))
+        f"Title font {title_size // SCALE}px · header {HEADER_H}px · "
+        f"row {ROW_H}px · palette Classic Navy & Burgundy"
     )
 
+    row_specs = [(_px(ROW0_Y), _px(ROW_H)), (_px(ROW1_Y), _px(ROW_H))]
     idx = 0
-    for row_y, card_h in row_specs:
+    for row_y, row_h in row_specs:
         x = 0
         for cw in COL_WIDTHS:
             cell = cell_list[idx]
             scw = _px(cw)
-            card_w = scw - pad_x * 2
-            layer, pad = _card_layer((card_w, card_h), radius)
-            img.alpha_composite(layer, (x + pad_x - pad, row_y - pad))
-
-            overlay = ImageDraw.Draw(img)
             cx = x + scw // 2
-            icon_y = row_y + card_h * 33 // 100
-            title_y = row_y + card_h * 66 // 100
-            sub_y = row_y + card_h * 78 // 100
-
-            _draw_icon(overlay, cell["icon"], cx, icon_y)
-            _center_text(overlay, (cx, title_y), cell["title"], title_font, NAVY)
-            if cell["sub"]:
-                _center_text(overlay, (cx, sub_y), cell["sub"], sub_font, SUB)
-
+            icon_y = row_y + row_h * 38 // 100
+            title_y = row_y + row_h * 72 // 100
+            color = _accent(cell.get("color", "navy"))
+            _draw_icon(draw, cell["icon"], cx, icon_y, color)
+            _center_text(draw, (cx, title_y), cell["title"], title_font, TEXT)
             x += scw
             idx += 1
 
