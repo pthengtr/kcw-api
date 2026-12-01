@@ -547,9 +547,32 @@ def _iter_descendant_pids(root_pid: int) -> set[int]:
     return found
 
 
+def _is_agent_binary(token: str) -> bool:
+    name = Path(token).name
+    return name in {"agent", "grok"} or name.startswith("agent-host")
+
+
+def _is_agent_invocation(cmdline: str) -> bool:
+    """True for the support agent process, including its bubblewrap wrapper.
+
+    The prompt is a single argv and names ``find`` and ``/home/hqadmin/mnt``
+    as paths the model must not scan. That text is not itself a crawl.
+    """
+    tokens = cmdline.split()
+    if not tokens:
+        return False
+    if _is_agent_binary(tokens[0]):
+        return True
+    if Path(tokens[0]).name in {"bwrap", "bubblewrap"}:
+        return any(_is_agent_binary(tok) for tok in tokens[1:])
+    return False
+
+
 def _is_dangerous_scan(cmdline: str, *, worktree: Path) -> bool:
     """True for home-wide / mount-wide filesystem crawls that wedge on FUSE."""
     if not cmdline:
+        return False
+    if _is_agent_invocation(cmdline):
         return False
     wt = str(worktree)
     # Explicit worktree-scoped find is OK.

@@ -164,3 +164,44 @@ def test_verify_before_merge_requires_supabase_env(tmp_path, monkeypatch):
         raise AssertionError("expected RuntimeError")
     except RuntimeError as exc:
         assert "SUPABASE" in str(exc)
+
+
+def test_agent_prompt_is_not_a_dangerous_scan():
+    """The safety prompt names find and ~/mnt; that must not SIGKILL the agent."""
+    from pathlib import Path
+
+    from src.support.git_pr import _is_dangerous_scan
+    from src.support.prompt import build_agent_prompt
+
+    wt = Path("/home/hqadmin/projects/.support-worktrees/kcw-v2-8992966940")
+    prompt = build_agent_prompt(
+        {
+            "kind": "improvement",
+            "target_label": "ใบสำคัญจ่าย",
+            "target_source": "kcw-v2",
+            "target_id": "expense",
+            "title": "วันที่ใบสำคัญ -> วันที่ชำระ",
+            "body": "เปลี่ยน label",
+            "target_meta": {"repo": "kcw-v2", "codeRoots": ["src/components/expense/"]},
+        },
+        attachment_paths=[],
+    )
+    agent = (
+        "/home/hqadmin/.grok/downloads/agent-host-2.0.5-linux-x86_64 -p --force "
+        f"--trust --workspace {wt} --output-format text --sandbox enabled {prompt}"
+    )
+    wrapped = f"bwrap --ro-bind / / -- {agent}"
+    assert _is_dangerous_scan(agent, worktree=wt) is False
+    assert _is_dangerous_scan(wrapped, worktree=wt) is False
+    assert _is_dangerous_scan("find /home/hqadmin -name x", worktree=wt) is True
+    assert _is_dangerous_scan(f"find {wt} -name x", worktree=wt) is False
+    assert (
+        _is_dangerous_scan("find /home/hqadmin/mnt/gdrive -name x", worktree=wt)
+        is True
+    )
+    assert (
+        _is_dangerous_scan(
+            "bwrap --ro-bind / / -- find /home/hqadmin -name x", worktree=wt
+        )
+        is True
+    )
