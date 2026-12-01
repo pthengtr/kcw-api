@@ -268,6 +268,95 @@ def test_ui_exports_and_tabs():
     assert "if (isCanceledRow(r)) return false;" in html
 
 
+def test_pending_board_sorts_filtered_rows_before_paging():
+    """รอรับชำระ: due date (default) then billing-note number, or note number alone.
+
+    The full filtered list is ordered before the pager slices it, so page 2
+    continues page 1.
+    """
+    import json
+    import shutil
+    import subprocess
+
+    from src.receive_notes.ui import page
+
+    node = shutil.which("node")
+    assert node, "node is required to check the pending-list sort"
+    html = page(user_name="ทดสอบ", site="HQ")
+    menu = html[html.index('id="pfSort"') : html.index('id="pfSort"') + 500]
+    assert '<option value="due">กำหนดชำระ จากเก่าไปใหม่</option>' in menu
+    assert '<option value="noteno">เลขใบวางบิล จากเก่าไปใหม่</option>' in menu
+    assert menu.index('value="due"') < menu.index('value="noteno"')
+    filtered = html[html.index("function filteredPending") : html.index("function renderKpis")]
+    assert "rows.sort(comparePending)" in filtered
+    rendered = html[html.index("function renderPending") : html.index("function renderPending") + 700]
+    assert "const all = filteredPending();" in rendered
+    assert "slicePage(all, pendingPage, PAGE_SIZE)" in rendered
+
+    script = "\n".join(
+        [
+            html[html.index("function pendingSortMode") : html.index("function todayISO")],
+            html[html.index("function remDue") : html.index("function netAmt")],
+            html[html.index("function displayNoteno") : html.index("function notenoReuseMeta")],
+        ]
+    )
+    rows = [
+        {"acctno": "Z", "noteno": "BN6912-005", "reminder": {"due_date": "2026-12-01"}},
+        {"acctno": "A", "noteno": "BN6912-002", "reminder": {"due_date": "2026-12-01"}},
+        {"acctno": "M", "noteno": "BN6912-004", "reminder": {"due_date": "2026-12-15"}},
+        {
+            "acctno": "B",
+            "noteno": "BN6912-004_1",
+            "noteno_display": "BN6912-004",
+            "reminder": {"due_date": "2026-12-15"},
+        },
+        {"acctno": "C", "noteno": "BN6911-020", "reminder": {"due_date": "2026-12-20"}},
+        {"acctno": "D", "noteno": "BN6912-001", "reminder": {"due_date": "2026-11-30"}},
+        {"acctno": "E", "noteno": "BN6912-003", "reminder": {}},
+    ]
+    program = (
+        "let sortMode = 'due';\n"
+        "function $(id) { return id === 'pfSort' ? { value: sortMode } : null; }\n"
+        f"{script}\n"
+        f"const rows = {json.dumps(rows)};\n"
+        "function sorted() { return rows.slice().sort(comparePending); }\n"
+        "function labels(list) { return list.map(r => r.noteno); }\n"
+        "sortMode = 'due';\n"
+        "const byDue = labels(sorted());\n"
+        "sortMode = 'noteno';\n"
+        "const full = sorted();\n"
+        "const byNote = labels(full);\n"
+        "const pageSize = 3;\n"
+        "const page1 = labels(full.slice(0, pageSize));\n"
+        "const page2 = labels(full.slice(pageSize, pageSize * 2));\n"
+        "process.stdout.write(JSON.stringify({ byDue, byNote, page1, page2 }));\n"
+    )
+    out = subprocess.check_output([node, "-e", program], text=True)
+    body = json.loads(out)
+    # Same due date follows the billing-note number, not the customer code.
+    assert body["byDue"] == [
+        "BN6912-003",
+        "BN6912-001",
+        "BN6912-002",
+        "BN6912-005",
+        "BN6912-004",
+        "BN6912-004_1",
+        "BN6911-020",
+    ]
+    assert body["byNote"] == [
+        "BN6911-020",
+        "BN6912-001",
+        "BN6912-002",
+        "BN6912-003",
+        "BN6912-004",
+        "BN6912-004_1",
+        "BN6912-005",
+    ]
+    assert body["page1"] == ["BN6911-020", "BN6912-001", "BN6912-002"]
+    assert body["page2"] == ["BN6912-003", "BN6912-004", "BN6912-004_1"]
+    assert body["page1"] + body["page2"] == body["byNote"][:6]
+
+
 def test_pvn_refund_voucher_stem():
     when = datetime(2026, 11, 23, tzinfo=ZoneInfo("Asia/Bangkok"))
     from src.receive_notes.writer import voucher_stem
