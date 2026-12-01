@@ -205,3 +205,72 @@ def test_agent_prompt_is_not_a_dangerous_scan():
         )
         is True
     )
+
+
+def test_force_push_branch_treats_matching_remote_tip_as_success(tmp_path, monkeypatch):
+    """Agent may push first; force-with-lease then fails with stale info."""
+    from src.support import git_pr
+
+    head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    calls: list[list[str]] = []
+
+    def fake_run(args, *, cwd, check=True, env=None):
+        calls.append(list(args))
+        cmd = list(args)
+        if cmd[:2] == ["git", "fetch"]:
+            return MagicMock(returncode=0, stdout="", stderr="")
+        if cmd[:3] == ["git", "push", "-u"]:
+            return MagicMock(
+                returncode=1,
+                stdout="",
+                stderr="! [rejected] HEAD -> support/x (stale info)",
+            )
+        if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+            return MagicMock(returncode=0, stdout=f"{head}\n", stderr="")
+        if cmd[:3] == ["git", "ls-remote", "--heads"]:
+            return MagicMock(
+                returncode=0,
+                stdout=f"{head}\trefs/heads/support/x\n",
+                stderr="",
+            )
+        raise AssertionError(f"unexpected call: {cmd}")
+
+    monkeypatch.setattr(git_pr, "_run", fake_run)
+    git_pr._force_push_branch(tmp_path, "support/x")
+    assert any(c[:3] == ["git", "push", "-u"] for c in calls)
+    assert sum(1 for c in calls if c[:3] == ["git", "push", "-u"]) == 1
+
+
+def test_force_push_branch_retries_after_refresh(tmp_path, monkeypatch):
+    from src.support import git_pr
+
+    head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    remote = "cccccccccccccccccccccccccccccccccccccccc"
+    pushes = {"n": 0}
+
+    def fake_run(args, *, cwd, check=True, env=None):
+        cmd = list(args)
+        if cmd[:2] == ["git", "fetch"]:
+            return MagicMock(returncode=0, stdout="", stderr="")
+        if cmd[:3] == ["git", "push", "-u"]:
+            pushes["n"] += 1
+            if pushes["n"] == 1:
+                return MagicMock(
+                    returncode=1,
+                    stdout="",
+                    stderr="! [rejected] HEAD -> support/x (stale info)",
+                )
+            return MagicMock(returncode=0, stdout="ok\n", stderr="")
+        if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+            return MagicMock(returncode=0, stdout=f"{head}\n", stderr="")
+        if cmd[:3] == ["git", "ls-remote", "--heads"]:
+            return MagicMock(
+                returncode=0,
+                stdout=f"{remote}\trefs/heads/support/x\n",
+                stderr="",
+            )
+        raise AssertionError(f"unexpected call: {cmd}")
+
+    monkeypatch.setattr(git_pr, "_run", fake_run)
+    git_pr._force_push_branch(tmp_path, "support/x")
+    assert pushes["n"] == 2

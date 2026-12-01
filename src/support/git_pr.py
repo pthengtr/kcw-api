@@ -79,6 +79,11 @@ def prepare_worktree(ticket_id: str, target_source: str) -> tuple[Path, str]:
     _run(["git", "fetch", "origin", base], cwd=main_repo)
     # Drop stale remote branch tip if we re-run the same short id.
     _run(
+        ["git", "push", "origin", "--delete", branch],
+        cwd=main_repo,
+        check=False,
+    )
+    _run(
         ["git", "worktree", "prune"],
         cwd=main_repo,
         check=False,
@@ -364,6 +369,64 @@ def _merge_output_means_already_merged(text: str) -> bool:
     return "already merged" in low or "pull request is not mergeable: closed" in low
 
 
+def _remote_branch_sha(cwd: Path, branch: str) -> str | None:
+    """Current tip of origin/branch via ls-remote, or None if missing."""
+    remote = _run(
+        ["git", "ls-remote", "--heads", "origin", branch],
+        cwd=cwd,
+        check=False,
+    )
+    if remote.returncode != 0:
+        return None
+    line = (remote.stdout or "").strip().splitlines()
+    if not line:
+        return None
+    sha = line[0].split()[0].strip()
+    return sha or None
+
+
+def _refresh_remote_tracking_branch(cwd: Path, branch: str) -> None:
+    """Point refs/remotes/origin/<branch> at the live remote tip for lease checks."""
+    _run(
+        [
+            "git",
+            "fetch",
+            "origin",
+            f"+refs/heads/{branch}:refs/remotes/origin/{branch}",
+        ],
+        cwd=cwd,
+        check=False,
+    )
+
+
+def _force_push_branch(cwd: Path, branch: str) -> None:
+    """Push HEAD to origin/branch with --force-with-lease.
+
+    Reopens often hit ``stale info`` when the agent already pushed the same tip
+    (or the remote tracking ref was never fetched). Treat an identical remote
+    tip as success; otherwise refresh the lease expectation and retry once.
+    """
+    _refresh_remote_tracking_branch(cwd, branch)
+    push = _run(
+        ["git", "push", "-u", "origin", f"HEAD:{branch}", "--force-with-lease"],
+        cwd=cwd,
+        check=False,
+    )
+    if push.returncode == 0:
+        return
+
+    head = _run(["git", "rev-parse", "HEAD"], cwd=cwd).stdout.strip()
+    remote_sha = _remote_branch_sha(cwd, branch)
+    if remote_sha and remote_sha == head:
+        return
+
+    _refresh_remote_tracking_branch(cwd, branch)
+    _run(
+        ["git", "push", "-u", "origin", f"HEAD:{branch}", "--force-with-lease"],
+        cwd=cwd,
+    )
+
+
 def push_and_pr_merge(
     cwd: Path,
     *,
@@ -377,7 +440,7 @@ def push_and_pr_merge(
     after merge, gh tries to check out the base branch locally, which fails when
     ``master`` is already checked out in the primary clone.
     """
-    _run(["git", "push", "-u", "origin", f"HEAD:{branch}", "--force-with-lease"], cwd=cwd)
+    _force_push_branch(cwd, branch)
 
     create = _run(
         [
