@@ -300,6 +300,20 @@ main {
   display:block; color:var(--muted); font-size:.7rem; font-weight:400; margin-top:.06rem;
   white-space:normal; word-break:break-word; overflow-wrap:anywhere;
 }
+.copy-btn {
+  display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px;
+  padding:0; margin:0 4px 0 2px; border:0; border-radius:5px; background:transparent;
+  color:var(--acc); cursor:pointer; vertical-align:-3px; touch-action:manipulation;
+  -webkit-tap-highlight-color:transparent; flex:0 0 auto;
+}
+.copy-btn:hover, .copy-btn:active { background:color-mix(in srgb, var(--acc) 18%, transparent); }
+.copy-btn svg { width:13px; height:13px; pointer-events:none; }
+#copyToast {
+  position:fixed; left:50%; bottom:calc(84px + env(safe-area-inset-bottom)); transform:translateX(-50%);
+  z-index:200; background:rgba(15,23,42,.9); color:#fff; border-radius:999px; padding:8px 16px;
+  font-size:13px; font-weight:600; pointer-events:none; max-width:90vw;
+}
+#copyToast[hidden] { display:none; }
 /* Mobile / tablet compact cards */
 .card.compact {
   display:grid; grid-template-columns:1fr auto; gap:.15rem .55rem;
@@ -778,6 +792,7 @@ h3 { font-size:.95rem; margin:1rem 0 .35rem; color:var(--heading); }
   <section class="list" id="list"><div class="empty">เลือกประเภทด้านบน แล้วพิมพ์ค้นหา</div></section>
   <section class="detail" id="detail"></section>
 </main>
+<div id="copyToast" role="status" aria-live="polite" hidden></div>
 <div id="photo-overlay" hidden>
   <button type="button" id="photo-close">ปิด</button>
   <img id="photo-img" alt="รูปสินค้า"/>
@@ -866,6 +881,55 @@ function esc(s) {
     if (c === '"') return "&quot;";
     return "&#39;";
   });
+}
+const COPY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
+// tag: "button" in table rows; "span" inside the mobile card (a <button>, no nested buttons).
+function copyBtnHtml(code, tag) {
+  const c = String(code == null ? "" : code).trim();
+  if (!c) return "";
+  const t = tag || "button";
+  return "<"+t+(t === "button" ? " type='button'" : " role='button' tabindex='0'")
+    +" class='copy-btn' data-copy='"+esc(c)+"' title='คัดลอกรหัส' aria-label='คัดลอกรหัส "+esc(c)+"'>"+COPY_ICON+"</"+t+">";
+}
+let copyToastTimer = 0;
+function showCopyToast(text) {
+  const el = $("copyToast");
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(copyToastTimer);
+  copyToastTimer = setTimeout(function() { el.hidden = true; }, 1500);
+}
+function copyTextFallback(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.cssText = "position:fixed;top:0;left:0;opacity:0;font-size:16px";
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  ta.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+  document.body.removeChild(ta);
+  return ok;
+}
+async function copyCode(text) {
+  let ok = false;
+  if (navigator.clipboard && window.isSecureContext) {
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (_) { ok = false; }
+  }
+  if (!ok) ok = copyTextFallback(text);
+  showCopyToast(ok ? "คัดลอกรหัสแล้ว" : "คัดลอกไม่สำเร็จ");
+}
+// Capture phase: copy only — do not open the product detail row/card handler.
+function handleCopyEvent(e) {
+  const btn = e.target.closest && e.target.closest("[data-copy]");
+  if (!btn) return false;
+  e.preventDefault();
+  e.stopPropagation();
+  copyCode(btn.getAttribute("data-copy") || "");
+  return true;
 }
 function normPartToken(s) {
   return String(s == null ? "" : s).replace(/[-\s]+/g, "").toUpperCase();
@@ -1061,7 +1125,7 @@ function productRowHtml(p, i) {
   const remHtml = remarksHitHtml(p);
   const nameCell = esc(p.descr||"—") + (remHtml || "");
   return "<tr class='result-sel' data-pi='"+i+"' onclick='showP("+i+")'>"
-    +"<td class='cell-code' title='"+esc(p.bcode||"")+"'>"+esc(p.bcode)
+    +"<td class='cell-code' title='"+esc(p.bcode||"")+"'>"+esc(p.bcode)+copyBtnHtml(p.bcode)
     +(p.do_not_restock?" <span class='badge'>ไม่สั่งเพิ่ม</span>":"")+"</td>"
     +"<td class='cell-name' title='"+esc(p.descr||"")+"'>"+nameCell+"</td>"
     +"<td class='cell-clip cell-model' title='"+esc(p.model||"")+"'>"+esc(p.model||"")+"</td>"
@@ -1093,7 +1157,7 @@ function productCardHtml(p, i) {
       +"<span class='c-price-val'>"+Number(s.price1).toLocaleString("th-TH")+"</span></div>"
     : "<div class='c-price'>—</div>";
   return "<button type='button' class='card compact result-sel' data-pi='"+i+"' id='c"+i+"' onclick='showP("+i+")'>"
-    +"<div class='c-head'><strong>"+esc(p.bcode)+"</strong>"
+    +"<div class='c-head'><strong>"+esc(p.bcode)+"</strong>"+copyBtnHtml(p.bcode, "span")
     +(p.do_not_restock?" <span class='badge'>ไม่สั่งเพิ่ม</span>":"")+"</div>"
     +"<div class='card-name'>"+esc(p.descr||"—")+"</div>"
     +"<div class='c-meta'>"
@@ -2861,6 +2925,13 @@ function applyTheme(t) {
   const meta = document.getElementById("themeColor");
   if (meta) meta.setAttribute("content", theme === "light" ? "#f4f6f8" : "#0c1014");
 }
+document.addEventListener("click", handleCopyEvent, true);
+document.addEventListener("keydown", function(e) {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  // Real <button>s already fire click; only the span variant needs key handling.
+  const t = e.target;
+  if (t && t.tagName === "SPAN" && t.hasAttribute && t.hasAttribute("data-copy")) handleCopyEvent(e);
+}, true);
 $("themeBtn").addEventListener("click", () => applyTheme(currentTheme() === "light" ? "dark" : "light"));
 applyTheme(currentTheme());
 initCategorySelect();
