@@ -750,7 +750,7 @@ h3 { font-size:.95rem; margin:1rem 0 .35rem; color:var(--heading); }
       </select>
       <button class="primary" type="submit" id="searchBtn">ค้นหา</button>
       <button type="button" id="newProductBtn" title="สร้างสินค้าใหม่ใน ICMAS (HQ)">+ สินค้าใหม่</button>
-      <label class="chk"><input type="checkbox" id="skip"/> รวมไม่สั่งเพิ่ม</label>
+      <label class="chk"><input type="checkbox" id="skip" checked autocomplete="off"/> รวมไม่สั่งเพิ่ม</label>
     </div>
   </form>
   <div class="modes" id="modes">
