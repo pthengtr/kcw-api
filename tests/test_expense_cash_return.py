@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from src.expense_cash.approvers import PEUNG_LINE_USER_ID, PHU_LINE_USER_ID
-from src.expense_cash.copy import ask_return_short_code, return_success
+from src.expense_cash.copy import ask_return_amount, ask_return_short_code, return_success
 from src.expense_cash.notify import return_summary_flex
 from src.expense_cash.return_service import can_return_request, parse_return_amount
 from src.expense_cash.return_tiger import (
@@ -246,6 +246,36 @@ def test_return_summary_flex_button():
     footer = card["contents"]["footer"]["contents"][0]
     assert footer["action"]["label"] == "ส่งไปที่ตู้ Tiger"
     assert footer["action"]["data"] == "expense_cash_return:send:ret-uuid"
+
+
+def test_ask_return_amount_copy():
+    fresh = ask_return_amount(
+        short_code=76,
+        reason="ซื้อถุงร้อนสำหรับใส่ใบปะหน้าออนไลน์",
+        amount=200,
+        remaining=200,
+    )
+    assert fresh == (
+        "คำขอเบิก #76\n"
+        "ซื้อถุงร้อนสำหรับใส่ใบปะหน้าออนไลน์\n"
+        "ยอดเบิก 200 บาท\n"
+        "\n"
+        "ต้องการคืนเท่าไหร่?\n"
+        "พิมพ์เฉพาะตัวเลขมาได้เลย เช่น 100\n"
+        "(ไม่ต้องใส่คำว่า “บาท” หรือจุดทศนิยม)"
+    )
+    assert "เหตุผลการเบิก" not in fresh
+    assert "ยอดเบิกเดิม" not in fresh
+    assert "ยอดที่คืนได้" not in fresh
+
+    partial = ask_return_amount(
+        short_code=76,
+        reason="ซื้อถุงร้อนสำหรับใส่ใบปะหน้าออนไลน์",
+        amount=200,
+        remaining=150,
+    )
+    assert "ยอดเบิก 200 บาท" in partial
+    assert "ยอดที่คืนได้ 150 บาท" in partial
 
 
 def test_success_copy():

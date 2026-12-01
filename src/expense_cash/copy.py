@@ -255,15 +255,23 @@ def ask_return_short_code() -> str:
 
 def ask_return_amount(*, short_code: int, reason: str, amount: int, remaining: int) -> str:
     reason_line = (reason or "-").strip() or "-"
-    return (
-        f"คำขอเบิก #{short_code}\n"
-        f"เหตุผลการเบิก: {reason_line}\n"
-        f"ยอดเบิกเดิม: {amount:,} บาท\n"
-        f"ยอดที่คืนได้: {remaining:,} บาท\n"
-        "\n"
-        "ต้องคืนเงินเท่าไหร่ พิมพ์เฉพาะตัวเลขมาได้เลย เช่น 100\n"
-        "(ไม่ต้องใส่คำว่า “บาท” หรือจุดทศนิยม)"
+    lines = [
+        f"คำขอเบิก #{short_code}",
+        reason_line,
+        f"ยอดเบิก {amount:,} บาท",
+    ]
+    # Prior return (or a reserved return) reduced what can still be returned.
+    if remaining < amount:
+        lines.append(f"ยอดที่คืนได้ {remaining:,} บาท")
+    lines.extend(
+        [
+            "",
+            "ต้องการคืนเท่าไหร่?",
+            "พิมพ์เฉพาะตัวเลขมาได้เลย เช่น 100",
+            "(ไม่ต้องใส่คำว่า “บาท” หรือจุดทศนิยม)",
+        ]
     )
+    return "\n".join(lines)
 
 
 def return_amount_invalid(*, remaining: int | None = None) -> str:
