@@ -36,7 +36,7 @@ ROW1_Y = HEADER_H + ROW_H  # 963
 assert HEADER_H + ROW_H * 2 == H
 
 CELLS = [
-    {"title": "ไทเกอร์เพย์", "icon": "pay", "color": "wine"},
+    {"title": "Tiger Pay", "icon": "pay", "color": "wine"},
     {"title": "เช็คสต็อก", "icon": "boxes", "color": "navy"},
     {"title": "ค้นหา PARTS9", "icon": "search", "color": "navy"},
     {"title": "โอนสินค้า", "icon": "transfer", "color": "navy"},

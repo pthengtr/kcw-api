@@ -1,14 +1,14 @@
 {
   "size": { "width": 2500, "height": 1686 },
   "selected": true,
-  "name": "KCW ops v5",
+  "name": "KCW ops v6",
   "chatBarText": "เมนู",
   "areas": [
     {
       "bounds": { "x": 0, "y": 240, "width": 833, "height": 723 },
       "action": {
         "type": "message",
-        "label": "ไทเกอร์เพย์",
+        "label": "Tiger Pay",
         "text": "ไทเกอร์"
       }
     },
