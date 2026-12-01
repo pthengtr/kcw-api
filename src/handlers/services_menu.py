@@ -26,14 +26,17 @@ SERVICES_MENU_COMMANDS = {
     "เมนู",
     "services",
     "service",
+    "บริการทั้งหมด",
 }
 
-# Minimal classic palette
-_BTN_BG = "#F5F6F8"
-_TITLE_COLOR = "#111111"
+# Classic Navy & Burgundy (aligned with LINE rich menu)
+_HEADER_BG = "#20354D"
+_HEADER_COLOR = "#FFFFFF"
+_BTN_BG = "#FAFAFA"
 _CATEGORY_COLOR = "#64748B"
-_LABEL_COLOR = "#1F2937"
+_LABEL_COLOR = "#28394B"
 _HELP_COLOR = "#64748B"
+_SEPARATOR = "#E0E4E9"
 
 _DEFAULT_ICON_BASE = (
     "https://raw.githubusercontent.com/pthengtr/kcw-api/master/static/line_menu_icons"
@@ -165,16 +168,7 @@ def _help_footer(svc: ServiceDef) -> dict:
 
 def handle_services_menu() -> dict:
     """Compact categorized Flex card; each cell sends the service command directly."""
-    body_contents: list[dict] = [
-        {
-            "type": "text",
-            "text": "KCW Services",
-            "weight": "bold",
-            "size": "lg",
-            "color": _TITLE_COLOR,
-        },
-        {"type": "separator", "margin": "md"},
-    ]
+    body_contents: list[dict] = []
 
     for idx, (title, services) in enumerate(line_menu_sections()):
         body_contents.append(_category_header(title, first=idx == 0))
@@ -182,7 +176,9 @@ def handle_services_menu() -> dict:
 
     help_svc = line_menu_help_service()
     if help_svc is not None:
-        body_contents.append({"type": "separator", "margin": "md"})
+        body_contents.append(
+            {"type": "separator", "margin": "md", "color": _SEPARATOR}
+        )
         body_contents.append(_help_footer(help_svc))
 
     return {
@@ -191,11 +187,27 @@ def handle_services_menu() -> dict:
         "contents": {
             "type": "bubble",
             "size": "mega",
+            "header": {
+                "type": "box",
+                "layout": "vertical",
+                "backgroundColor": _HEADER_BG,
+                "paddingAll": "14px",
+                "contents": [
+                    {
+                        "type": "text",
+                        "text": "KCW SERVICES",
+                        "weight": "bold",
+                        "size": "lg",
+                        "color": _HEADER_COLOR,
+                    }
+                ],
+            },
             "body": {
                 "type": "box",
                 "layout": "vertical",
                 "spacing": "none",
                 "paddingAll": "14px",
+                "backgroundColor": "#FFFFFF",
                 "contents": body_contents,
             },
         },

@@ -9,6 +9,7 @@ from src.staff_shell.catalog import line_menu_sections
 def test_menu_not_help():
     assert is_services_menu_request("menu")
     assert is_services_menu_request("เมนู")
+    assert is_services_menu_request("บริการทั้งหมด")
 
 
 def test_menu_has_transfer_button():
@@ -20,12 +21,17 @@ def test_menu_has_transfer_button():
     assert "โอนสินค้า" in texts
     assert "สถานะใบสั่งซื้อ" not in labels
     assert "สถานะใบสั่งซื้อ" not in texts
+    # Online sale and other secondary services remain on the full services card.
+    assert "ขายออนไลน์" in labels
+    assert "ไทเกอร์เพย์" in labels
 
 
 def test_menu_is_categorized_two_column():
     msg = handle_services_menu()
+    header = msg["contents"]["header"]["contents"]
+    assert header[0]["text"] == "KCW SERVICES"
+    assert msg["contents"]["header"]["backgroundColor"] == "#20354D"
     body = msg["contents"]["body"]["contents"]
-    assert body[0]["text"] == "KCW Services"
     assert not any(
         c.get("type") == "text" and "กดเลือกบริการ" in (c.get("text") or "")
         for c in body
@@ -40,7 +46,7 @@ def test_menu_is_categorized_two_column():
         if c.get("type") == "box"
         and c.get("layout") == "horizontal"
         and any(
-            isinstance(n, dict) and n.get("backgroundColor") == "#F5F6F8"
+            isinstance(n, dict) and n.get("backgroundColor") == "#FAFAFA"
             for n in (c.get("contents") or [])
         )
     ]
@@ -49,7 +55,7 @@ def test_menu_is_categorized_two_column():
         cells = [
             n
             for n in row["contents"]
-            if isinstance(n, dict) and n.get("backgroundColor") == "#F5F6F8"
+            if isinstance(n, dict) and n.get("backgroundColor") == "#FAFAFA"
         ]
         assert 1 <= len(cells) <= 2
         assert all(c.get("flex") == 1 for c in cells)
@@ -64,6 +70,7 @@ def test_menu_is_categorized_two_column():
             label = next(n for n in cell["contents"] if n.get("type") == "text")
             assert label.get("size") == "sm"
             assert label.get("align") == "start"
+            assert label.get("color") == "#28394B"
             assert "gravity" not in label  # invalid inside baseline boxes
 
     sections = line_menu_sections()

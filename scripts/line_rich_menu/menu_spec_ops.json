@@ -1,19 +1,11 @@
 {
   "size": { "width": 2500, "height": 1686 },
   "selected": true,
-  "name": "KCW ops v4",
+  "name": "KCW ops v5",
   "chatBarText": "เมนู",
   "areas": [
     {
-      "bounds": { "x": 0, "y": 0, "width": 833, "height": 749 },
-      "action": {
-        "type": "message",
-        "label": "เช็คสต็อก",
-        "text": "เช็คสต็อก"
-      }
-    },
-    {
-      "bounds": { "x": 833, "y": 0, "width": 834, "height": 749 },
+      "bounds": { "x": 0, "y": 240, "width": 833, "height": 723 },
       "action": {
         "type": "message",
         "label": "ไทเกอร์เพย์",
@@ -21,15 +13,23 @@
       }
     },
     {
-      "bounds": { "x": 1667, "y": 0, "width": 833, "height": 749 },
+      "bounds": { "x": 833, "y": 240, "width": 834, "height": 723 },
       "action": {
         "type": "message",
-        "label": "ค้นหา",
+        "label": "เช็คสต็อก",
+        "text": "เช็คสต็อก"
+      }
+    },
+    {
+      "bounds": { "x": 1667, "y": 240, "width": 833, "height": 723 },
+      "action": {
+        "type": "message",
+        "label": "ค้นหา PARTS9",
         "text": "ค้นหา"
       }
     },
     {
-      "bounds": { "x": 0, "y": 749, "width": 833, "height": 937 },
+      "bounds": { "x": 0, "y": 963, "width": 833, "height": 723 },
       "action": {
         "type": "message",
         "label": "โอนสินค้า",
@@ -37,19 +37,19 @@
       }
     },
     {
-      "bounds": { "x": 833, "y": 749, "width": 834, "height": 937 },
+      "bounds": { "x": 833, "y": 963, "width": 834, "height": 723 },
       "action": {
         "type": "message",
-        "label": "รับสินค้าเข้า",
-        "text": "รับสินค้า"
+        "label": "รับชำระลูกหนี้",
+        "text": "รับชำระลูกหนี้"
       }
     },
     {
-      "bounds": { "x": 1667, "y": 749, "width": 833, "height": 937 },
+      "bounds": { "x": 1667, "y": 963, "width": 833, "height": 723 },
       "action": {
         "type": "message",
-        "label": "ชำระเจ้าหนี้",
-        "text": "ชำระเจ้าหนี้"
+        "label": "บริการทั้งหมด",
+        "text": "บริการทั้งหมด"
       }
     }
   ]
