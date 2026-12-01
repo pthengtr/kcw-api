@@ -41,8 +41,8 @@ def test_rich_menu_message_actions_match_handlers():
     for area in areas:
         assert area["action"]["type"] == "message"
 
-    # Display name is Tiger Pay; service id stays companion.
-    assert areas[0]["action"]["label"] == "ไทเกอร์เพย์"
+    # Rich-menu display name is Tiger Pay; service id/label stay companion / ไทเกอร์เพย์.
+    assert areas[0]["action"]["label"] == "Tiger Pay"
     companion = get_service("companion")
     assert companion is not None
     assert companion.id == "companion"
