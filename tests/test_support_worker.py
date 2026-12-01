@@ -164,3 +164,113 @@ def test_verify_before_merge_requires_supabase_env(tmp_path, monkeypatch):
         raise AssertionError("expected RuntimeError")
     except RuntimeError as exc:
         assert "SUPABASE" in str(exc)
+
+
+def test_agent_prompt_is_not_a_dangerous_scan():
+    """The safety prompt names find and ~/mnt; that must not SIGKILL the agent."""
+    from pathlib import Path
+
+    from src.support.git_pr import _is_dangerous_scan
+    from src.support.prompt import build_agent_prompt
+
+    wt = Path("/home/hqadmin/projects/.support-worktrees/kcw-v2-8992966940")
+    prompt = build_agent_prompt(
+        {
+            "kind": "improvement",
+            "target_label": "ใบสำคัญจ่าย",
+            "target_source": "kcw-v2",
+            "target_id": "expense",
+            "title": "วันที่ใบสำคัญ -> วันที่ชำระ",
+            "body": "เปลี่ยน label",
+            "target_meta": {"repo": "kcw-v2", "codeRoots": ["src/components/expense/"]},
+        },
+        attachment_paths=[],
+    )
+    agent = (
+        "/home/hqadmin/.grok/downloads/agent-host-2.0.5-linux-x86_64 -p --force "
+        f"--trust --workspace {wt} --output-format text --sandbox enabled {prompt}"
+    )
+    wrapped = f"bwrap --ro-bind / / -- {agent}"
+    assert _is_dangerous_scan(agent, worktree=wt) is False
+    assert _is_dangerous_scan(wrapped, worktree=wt) is False
+    assert _is_dangerous_scan("find /home/hqadmin -name x", worktree=wt) is True
+    assert _is_dangerous_scan(f"find {wt} -name x", worktree=wt) is False
+    assert (
+        _is_dangerous_scan("find /home/hqadmin/mnt/gdrive -name x", worktree=wt)
+        is True
+    )
+    assert (
+        _is_dangerous_scan(
+            "bwrap --ro-bind / / -- find /home/hqadmin -name x", worktree=wt
+        )
+        is True
+    )
+
+
+def test_force_push_branch_treats_matching_remote_tip_as_success(tmp_path, monkeypatch):
+    """Agent may push first; force-with-lease then fails with stale info."""
+    from src.support import git_pr
+
+    head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    calls: list[list[str]] = []
+
+    def fake_run(args, *, cwd, check=True, env=None):
+        calls.append(list(args))
+        cmd = list(args)
+        if cmd[:2] == ["git", "fetch"]:
+            return MagicMock(returncode=0, stdout="", stderr="")
+        if cmd[:3] == ["git", "push", "-u"]:
+            return MagicMock(
+                returncode=1,
+                stdout="",
+                stderr="! [rejected] HEAD -> support/x (stale info)",
+            )
+        if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+            return MagicMock(returncode=0, stdout=f"{head}\n", stderr="")
+        if cmd[:3] == ["git", "ls-remote", "--heads"]:
+            return MagicMock(
+                returncode=0,
+                stdout=f"{head}\trefs/heads/support/x\n",
+                stderr="",
+            )
+        raise AssertionError(f"unexpected call: {cmd}")
+
+    monkeypatch.setattr(git_pr, "_run", fake_run)
+    git_pr._force_push_branch(tmp_path, "support/x")
+    assert any(c[:3] == ["git", "push", "-u"] for c in calls)
+    assert sum(1 for c in calls if c[:3] == ["git", "push", "-u"]) == 1
+
+
+def test_force_push_branch_retries_after_refresh(tmp_path, monkeypatch):
+    from src.support import git_pr
+
+    head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    remote = "cccccccccccccccccccccccccccccccccccccccc"
+    pushes = {"n": 0}
+
+    def fake_run(args, *, cwd, check=True, env=None):
+        cmd = list(args)
+        if cmd[:2] == ["git", "fetch"]:
+            return MagicMock(returncode=0, stdout="", stderr="")
+        if cmd[:3] == ["git", "push", "-u"]:
+            pushes["n"] += 1
+            if pushes["n"] == 1:
+                return MagicMock(
+                    returncode=1,
+                    stdout="",
+                    stderr="! [rejected] HEAD -> support/x (stale info)",
+                )
+            return MagicMock(returncode=0, stdout="ok\n", stderr="")
+        if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+            return MagicMock(returncode=0, stdout=f"{head}\n", stderr="")
+        if cmd[:3] == ["git", "ls-remote", "--heads"]:
+            return MagicMock(
+                returncode=0,
+                stdout=f"{remote}\trefs/heads/support/x\n",
+                stderr="",
+            )
+        raise AssertionError(f"unexpected call: {cmd}")
+
+    monkeypatch.setattr(git_pr, "_run", fake_run)
+    git_pr._force_push_branch(tmp_path, "support/x")
+    assert pushes["n"] == 2
