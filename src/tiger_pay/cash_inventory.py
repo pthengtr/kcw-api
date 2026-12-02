@@ -404,9 +404,13 @@ def freeze_daily_close(
         engine, biz_day=biz_day, shop_code=shop_code
     )
     vouchers = cash_repos.list_voucher_attempts_for_day(engine, biz_day=biz_day)
+    external_transfers = cash_repos.list_external_transfers_for_day(
+        engine, biz_day=biz_day
+    )
     report = build_daily_report(
         txns,
         vouchers=vouchers,
+        external_transfers=external_transfers,
         opening_items=parse_cash_items((opening or {}).get("items")),
         closing_items=parse_cash_items(closing_snapshot.get("items")),
     )
@@ -449,9 +453,13 @@ def rebuild_daily_close_report(
         engine, biz_day=biz_day, shop_code=shop_code
     )
     vouchers = cash_repos.list_voucher_attempts_for_day(engine, biz_day=biz_day)
+    external_transfers = cash_repos.list_external_transfers_for_day(
+        engine, biz_day=biz_day
+    )
     report = build_daily_report(
         txns,
         vouchers=vouchers,
+        external_transfers=external_transfers,
         opening_items=parse_cash_items((opening or {}).get("items")),
         closing_items=parse_cash_items(closing.get("items")),
     )
@@ -469,6 +477,7 @@ def build_daily_report(
     vouchers: list[dict[str, Any]],
     opening_items: list[dict[str, Any]],
     closing_items: list[dict[str, Any]],
+    external_transfers: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     success = [row for row in txns if str(row.get("status") or "").lower() == "success"]
     billed = _sum_money(success, "amount")
@@ -546,6 +555,21 @@ def build_daily_report(
         status = str(row.get("status") or "").lower() or "unknown"
         counts[status] = counts.get(status, 0) + 1
 
+    # โอนนอกระบบ: bank transfer outside Tiger. Counts toward billed but never
+    # touches machine cash / hopper variance.
+    ext_rows = [
+        row
+        for row in (external_transfers or [])
+        if str(row.get("status") or "recorded").lower() == "recorded"
+    ]
+    external_in = _sum_money(ext_rows, "bill_amount")
+    external_flagged = [
+        row
+        for row in ext_rows
+        if (not row.get("amount_match")) or str(row.get("ai_status") or "ok") != "ok"
+    ]
+    billed = billed + external_in
+
     return {
         "billed": float(billed),
         "cash_in": float(cash_in),
@@ -564,6 +588,9 @@ def build_daily_report(
         "exceptions": exceptions,
         "voucher_used_count": len(voucher_used),
         "voucher_used_amount": float(_sum_money(voucher_used, "amount")),
+        "external_transfer_in": float(external_in),
+        "external_transfer_count": len(ext_rows),
+        "external_transfer_flagged_count": len(external_flagged),
     }
 
 

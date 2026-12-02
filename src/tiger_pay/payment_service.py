@@ -12,7 +12,7 @@ from sqlalchemy.engine import Engine
 
 from src.companion.bill_mapping import BANGKOK_TZ
 from src.companion.bills import get_open_bill, list_cn_bills, list_open_bills
-from src.tiger_pay import cloud_qr_repos, repos
+from src.tiger_pay import cloud_qr_repos, external_transfer_repos, repos
 from src.tiger_pay import voucher_repos
 from src.tiger_pay.cloud_qr_service import (
     CLOUD_QR_PAYMENT_TYPE,
@@ -23,6 +23,11 @@ from src.tiger_pay.cloud_qr_service import (
     send_cloud_qr_for_bill,
 )
 from src.tiger_pay.config import get_tiger_pay_settings, parse_payment_id_epoch
+from src.tiger_pay.external_transfer_service import (
+    EXTERNAL_TRANSFER_PAYMENT_TYPE,
+    EXTERNAL_TRANSFER_STATUS_RECORDED,
+    public_external_transfer,
+)
 from src.tiger_pay.open_api import TigerPayOpenApiClient, TigerPayOpenApiError, get_open_api_client
 from src.tiger_pay.payload import omit_qr_images
 from src.tiger_pay.qr import (
@@ -188,6 +193,14 @@ def list_bills_with_payment_status(
         logger.exception("Failed loading cloud QR payments for bill list")
         latest_cloud_qr = {}
     try:
+        latest_external = external_transfer_repos.list_latest_by_bill_ids(
+            engine, collect_ids
+        )
+    except Exception:
+        # Keep the till usable if the external_transfer table is not migrated.
+        logger.exception("Failed loading external transfers for bill list")
+        latest_external = {}
+    try:
         latest_vouchers = voucher_repos.list_latest_vouchers_by_bill_ids(
             engine,
             [bill.id for bill in payout_bills],
@@ -215,8 +228,21 @@ def list_bills_with_payment_status(
         else:
             attempt = latest_by_bill.get(bill.id)
             cloud = latest_cloud_qr.get(bill.id)
+            external = latest_external.get(bill.id)
             preferred = _prefer_collect_payment_row(attempt, cloud)
-            if preferred and preferred.get("_source") == "cloud_qr":
+            if external is not None:
+                public = public_external_transfer(external)
+                item["tiger_payment_status"] = EXTERNAL_TRANSFER_STATUS_RECORDED
+                item["tiger_payment_no"] = None
+                item["tiger_payment_id"] = None
+                item["payment_attempt_id"] = external.get("id")
+                item["payment_attempt_active"] = False
+                item["payment_type"] = EXTERNAL_TRANSFER_PAYMENT_TYPE
+                item["voucher"] = None
+                item["external_transfer"] = public
+                item["submitted_by"] = external.get("submitted_by")
+                item["submitted_by_name"] = external.get("submitted_by_name")
+            elif preferred and preferred.get("_source") == "cloud_qr":
                 item["tiger_payment_status"] = preferred.get("status")
                 item["tiger_payment_no"] = preferred.get("ref1")
                 item["tiger_payment_id"] = None
@@ -712,6 +738,11 @@ def send_payment_for_bill(
         if cloud_qr_repos.get_successful_cloud_qr_for_bill(engine, pos_bill_id):
             raise PaymentServiceError(
                 "Bill already has a completed cloud QR payment",
+                code="payment_already_completed",
+            )
+        if external_transfer_repos.has_recorded_external_transfer(engine, pos_bill_id):
+            raise PaymentServiceError(
+                "Bill already has a recorded external transfer",
                 code="payment_already_completed",
             )
 

@@ -34,3 +34,16 @@ def reset_tiger_pay_caches():
     get_tiger_pay_supabase_client.cache_clear()
     get_open_api_client.cache_clear()
     get_voucher_api_client.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def no_external_transfer_guard_by_default(monkeypatch):
+    """Cash/QR send guards hit Supabase; tests use a MagicMock engine."""
+    from src.tiger_pay import external_transfer_repos
+
+    monkeypatch.setattr(
+        external_transfer_repos,
+        "has_recorded_external_transfer",
+        lambda engine, pos_bill_id: False,
+    )
+    yield

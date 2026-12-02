@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -9,6 +10,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from src.tiger_pay.normalize import BANGKOK_TZ
+
+logger = logging.getLogger("kcw.tiger_pay.cash_repos")
 
 
 def _json_value(value: Any) -> Any:
@@ -348,6 +351,21 @@ def list_voucher_attempts_for_day(
     with engine.connect() as conn:
         rows = conn.execute(sql, {"biz_day": biz_day}).all()
     return [_row_mapping(row) for row in rows]
+
+
+def list_external_transfers_for_day(
+    engine: Engine, *, biz_day: date
+) -> list[dict[str, Any]]:
+    """Recorded โอนนอกระบบ rows for the Z-report (empty if table is missing)."""
+    from src.tiger_pay import external_transfer_repos
+
+    try:
+        return external_transfer_repos.list_external_transfers_for_day(
+            engine, biz_day=biz_day
+        )
+    except Exception:
+        logger.exception("Failed loading external transfers for %s", biz_day)
+        return []
 
 
 def claim_next_cash_command(engine: Engine) -> dict[str, Any] | None:

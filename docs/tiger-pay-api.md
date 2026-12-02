@@ -205,6 +205,33 @@ Companion stores the auth submitter on each payment/voucher attempt:
 
 ---
 
+## 2b. External transfer (โอนนอกระบบ)
+
+Bills paid outside Tiger and cloud QR (customer transfers straight to the bank). Ops attach a
+slip image in Companion; AI reads the slip amount and compares it with the bill. Mismatch is
+**warn only**: the record is saved and flagged (`amount_match=false`, or `ai_status` of
+`unreadable` / `unavailable`).
+
+Storage: table `tiger_pay.external_transfer` (migration
+`supabase/migrations/20261202130000_tiger_pay_external_transfer.sql`), one `recorded` row per
+bill. Slips go to the `pictures` bucket under `public/tiger_pay/external_transfer/{day}/{id}.jpg`.
+
+| Endpoint | Purpose |
+|----------|---------|
+| `POST /companion/bills/{pos_bill_id}/external-transfer` | multipart `file` + optional `note`; returns `{external_transfer, verification}` |
+| `GET /companion/external-transfers` | history search: `q`, `from`, `to`, `flagged`, `page`, `page_size` |
+| `GET /companion/external-transfers/{id}` | detail |
+| `POST /companion/external-transfers/{id}/cancel` | JSON `{reason}` (required) |
+
+Rules: a bill with a recorded transfer cannot be paid by cash or cloud QR, and a bill with a
+Tiger/cloud QR payment cannot get a transfer. Eligible bills are decided in one place,
+`transfer_eligible_tender()` (currently every Part9 collect bill). The daily Z-report adds
+`external_transfer_in` / `external_transfer_count` / `external_transfer_flagged_count`; transfers
+count toward billed but not machine cash or hopper totals. Optional env
+`TIGER_EXTERNAL_TRANSFER_AI_MODEL` (falls back to `PAY_NOTES_AI_MODEL`).
+
+---
+
 ## 2. Tiger Voucher API
 
 Separate cloud API (not the device Open API). Host in Postman: `https://api.tigercashbox.com`.
