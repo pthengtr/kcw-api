@@ -713,8 +713,9 @@ h3 { font-size:.95rem; margin:1rem 0 .35rem; color:var(--heading); }
 .dlg .edit-grid { margin-bottom:.5rem; }
 /* Compact manage form (Minimal Classic): tight 2-col grid, no group frames. */
 .edit-compact .edit-grid { gap:.3rem .5rem; }
-.edit-compact .edit-grid input, .edit-compact .edit-grid textarea { min-height:2.1rem; padding:.3rem .5rem;
-  font-size:.88rem; }
+.edit-compact .edit-grid input, .edit-compact .edit-grid select, .edit-compact .edit-grid textarea {
+  min-height:2.1rem; padding:.3rem .5rem; font-size:.88rem; }
+.pf input[readonly] { opacity:.8; cursor:default; font-weight:600; }
 .edit-compact .edit-grid textarea { width:100%; font:inherit; font-size:.88rem; line-height:1.35;
   border-radius:.5rem; border:1px solid var(--line); background:var(--card); color:var(--text);
   resize:none; overflow:hidden; min-height:0; }
@@ -3140,7 +3141,10 @@ function productFormHtml(px) {
     +"<button type='button' class='mini-btn' id='"+px+"CopyGo'>ดึงข้อมูล</button></span></div>"
     +"<div class='edit-msg' id='"+px+"CopyMsg'></div>"
     +"<div class='edit-grid'>"
-    +pfInput(px, "Bcode", "รหัสสินค้า *", "maxlength='20'")
+    +"<div class='span2'><label class='field'><span class='field-lbl'>หมวดสินค้า *</span>"
+    +"<select id='"+px+"Category'><option value=''>— เลือกหมวดสินค้า —</option></select></label></div>"
+    +"<div class='span2'>"+pfInput(px, "Bcode", "รหัสสินค้า (ระบบสร้างให้อัตโนมัติ)",
+      "readonly tabindex='-1' placeholder='สร้างอัตโนมัติเมื่อกดสร้าง'")+"</div>"
     +pfInput(px, "Ui", "หน่วย", "value='ชิ้น'")
     +"<div class='span2'>"+pfInput(px, "Descr", "ชื่อสินค้า *")+"</div>"
     +pfInput(px, "Model", "รุ่น")
@@ -3166,6 +3170,27 @@ function productFormHtml(px) {
 }
 function pfVal(px, k) { const el = $(px+k); return el ? (el.value || "").trim() : ""; }
 function pfSet(px, k, v) { const el = $(px+k); if (el) el.value = (v == null ? "" : v); }
+// Category list comes from the legacy ICMAIN master; the central form can be mounted on
+// other pages (purchase / receive) with its own prefix.
+let PF_CATEGORIES = null;
+async function pfLoadCategories(px) {
+  const sel = $(px+"Category");
+  if (!sel) return;
+  if (!PF_CATEGORIES) {
+    try { PF_CATEGORIES = (await apiJson("/parts9/api/categories")).categories || []; }
+    catch (e) { PF_CATEGORIES = Object.keys(CATEGORY_LABELS).sort().map(c => ({code: c, name: CATEGORY_LABELS[c]})); }
+  }
+  const want = sel.dataset.want || sel.value || "";
+  sel.innerHTML = "<option value=''>— เลือกหมวดสินค้า —</option>"
+    + PF_CATEGORIES.map(c => "<option value='"+esc(c.code)+"'>"+esc(c.code+" — "+(c.name||""))+"</option>").join("");
+  sel.value = want;
+}
+function pfSetCategory(px, code) {
+  const sel = $(px+"Category");
+  if (!sel) return;
+  sel.dataset.want = code || "";
+  sel.value = code || "";
+}
 function pfExtras(px) {
   return Array.from(document.querySelectorAll("#"+px+"XnumList input.xnum"))
     .map(i => (i.value || "").trim()).filter(Boolean);
@@ -3177,6 +3202,7 @@ function pfSetExtras(px, nums) {
 function pfFill(px, v) {
   v = v || {};
   pfSet(px, "Bcode", v.bcode || "");
+  pfSetCategory(px, v.category || "");
   pfSet(px, "Ui", v.ui || "ชิ้น");
   pfSet(px, "Descr", v.descr); pfSet(px, "Model", v.model); pfSet(px, "Brand", v.brand);
   pfSet(px, "Pcode", v.pcode); pfSet(px, "Mcode", v.mcode);
@@ -3198,7 +3224,7 @@ function pfFill(px, v) {
 function pfRead(px) {
   const num = (k) => { const s = pfVal(px, k); return s === "" ? 0 : (Number(s) || 0); };
   const body = {
-    bcode: pfVal(px, "Bcode"), descr: pfVal(px, "Descr"), ui: pfVal(px, "Ui") || "ชิ้น",
+    category: pfVal(px, "Category"), descr: pfVal(px, "Descr"), ui: pfVal(px, "Ui") || "ชิ้น",
     vendor: pfVal(px, "Vendor"), pcode: pfVal(px, "Pcode"), mcode: pfVal(px, "Mcode"),
     brand: pfVal(px, "Brand"), model: pfVal(px, "Model"), location1: pfVal(px, "Loc"),
     code1: pfVal(px, "Code1"), qtymin: num("L"), price1: num("Price1"),
@@ -3210,10 +3236,11 @@ function pfRead(px) {
   return body;
 }
 // Copy source → form values. Code and cost are never copied; L restarts at 0.
+// Category defaults to the source product's (first 2 digits of its BCODE) and can be changed.
 function pfValuesFromProduct(p) {
   const pr = p.prices || {};
   const v = {
-    bcode: "", ui: p.ui1 || "ชิ้น", descr: p.descr, model: p.model, brand: p.brand,
+    bcode: "", category: (String(p.bcode || "").match(/^\d{2}/) || [""])[0], ui: p.ui1 || "ชิ้น", descr: p.descr, model: p.model, brand: p.brand,
     pcode: p.pcode, mcode: p.mcode, vendor: p.vendor, code1: p.code1,
     price1: pr.PRICE1, location1: p.location1 != null ? p.location1 : p.location,
     qtymin: 0, remarks: p.remarks_text || "", extra_numbers: (p.extra_numbers || []).filter(Boolean),
@@ -3233,17 +3260,12 @@ async function pfCopyFrom(px, code) {
   try {
     const src = await pfLoadSource(code);
     pfFill(px, pfValuesFromProduct(src));
-    setEditMsg(px+"CopyMsg", "คัดลอกจาก "+src.bcode+" แล้ว — กรอกรหัสสินค้าและทุนใหม่", true);
-    const b = $(px+"Bcode"); if (b) b.focus();
+    setEditMsg(px+"CopyMsg", "คัดลอกจาก "+src.bcode+" แล้ว — ตรวจหมวดสินค้าและกรอกทุนใหม่ (รหัสใหม่สร้างอัตโนมัติ)", true);
     return true;
   } catch (e) {
     setEditMsg(px+"CopyMsg", e.message || "ดึงข้อมูลไม่สำเร็จ", false);
     return false;
   }
-}
-async function pfBcodeExists(code) {
-  const d = await apiJson("/parts9/api/products/exists?bcode="+encodeURIComponent(code));
-  return !!d.exists;
 }
 function wireProductForm(px, msgId) {
   const copyBtn = $(px+"CopyBtn"), box = $(px+"CopyBox"), src = $(px+"CopySrc");
@@ -3264,15 +3286,7 @@ function wireProductForm(px, msgId) {
   const rem = $(px+"Remarks");
   rem.addEventListener("input", () => growTextarea(rem));
   $(px+"More").addEventListener("toggle", () => growTextarea(rem));
-  const bc = $(px+"Bcode");
-  bc.addEventListener("blur", async () => {
-    const code = bc.value.trim();
-    if (!code) return;
-    try {
-      if (await pfBcodeExists(code)) setEditMsg(msgId, "รหัส "+code.toUpperCase()+" มีในระบบแล้ว", false);
-      else if ($(msgId) && $(msgId).textContent.indexOf("มีในระบบแล้ว") >= 0) setEditMsg(msgId, "", true);
-    } catch (e) {}
-  });
+  pfLoadCategories(px);
 }
 function closeNewProductDlg() {
   const el = $("newProductDlg");
@@ -3298,7 +3312,7 @@ function openNewProductDlg(opts) {
   $("npCancel").onclick = closeNewProductDlg;
   $("npSave").onclick = async () => {
     const body = pfRead("np");
-    if (!body.bcode) { setEditMsg("npMsg", "กรอกรหัสสินค้า", false); return; }
+    if (!body.category) { setEditMsg("npMsg", "เลือกหมวดสินค้าก่อนสร้างสินค้า", false); return; }
     if (!body.descr) { setEditMsg("npMsg", "กรอกชื่อสินค้า", false); return; }
     const seen = new Set([normPartNo(body.pcode), normPartNo(body.mcode)].filter(Boolean));
     for (const x of body.extra_numbers) {
@@ -3310,24 +3324,30 @@ function openNewProductDlg(opts) {
       }
       seen.add(k);
     }
-    setEditMsg("npMsg", "กำลังตรวจรหัสซ้ำ…", true);
+    const saveBtn = $("npSave");
+    saveBtn.disabled = true;
     try {
-      if (await pfBcodeExists(body.bcode)) {
-        setEditMsg("npMsg", "รหัส "+body.bcode.toUpperCase()+" มีในระบบแล้ว", false);
-        return;
-      }
       setEditMsg("npMsg", "กำลังสร้าง…", true);
       const d = await apiJson("/parts9/api/products", {
         method: "POST", headers: {"Content-Type":"application/json"},
         body: JSON.stringify(body)
       });
-      closeNewProductDlg();
-      KIND = "product";
-      drawModes();
-      toggleSearchChrome();
-      $("q").value = d.bcode || body.bcode;
-      go();
+      // Show the system-generated code; closing opens the new product in search.
+      const code = d.bcode || "";
+      pfSet("np", "Bcode", code);
+      setEditMsg("npMsg", "สร้างสินค้าสำเร็จ — รหัสสินค้า "+code, true);
+      saveBtn.hidden = true;
+      $("npCancel").textContent = "ปิดและค้นหาสินค้า";
+      $("npCancel").onclick = () => {
+        closeNewProductDlg();
+        KIND = "product";
+        drawModes();
+        toggleSearchChrome();
+        $("q").value = code;
+        go();
+      };
     } catch (e) {
+      saveBtn.disabled = false;
       setEditMsg("npMsg", e.message || "สร้างไม่สำเร็จ", false);
     }
   };
@@ -3336,7 +3356,7 @@ function openNewProductDlg(opts) {
     $("npCopySrc").value = opts.copyFrom;
     pfCopyFrom("np", opts.copyFrom);
   } else {
-    $("npBcode").focus();
+    $("npCategory").focus();
   }
 }
 const newProductBtn = $("newProductBtn");

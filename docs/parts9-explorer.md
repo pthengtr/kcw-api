@@ -38,6 +38,12 @@ Search / detail UI on `:8788` (`kcw-parts9-explorer`). Product discovery is read
 - **หมายเหตุ** — `ICMAS.REMARKS` (ntext). Loaded via `remarks_text` in `GET /api/product/{bcode}`; the UI sends `remarks` only when edited.
 - **เบอร์เพิ่มเติม** — untyped extra part numbers in Supabase `catalog.product_extra_numbers` (migration `20261202090000`), sent as `extra_numbers: [...]` on `PUT`. Duplicates (case/dash/space-insensitive) within one BCODE, or equal to its PCODE/MCODE, are rejected. Search matches them like PCODE/MCODE. Search degrades to normal behaviour when Supabase is unreachable.
 
+**สร้างสินค้าใหม่ — หมวด + รหัสอัตโนมัติ** (`src/parts9_explorer/bcode.py`)
+
+- Existing numbering: BCODE = 8 digits = 2-digit category (`ICMAS.MAIN` = `dbo.ICMAIN.MAIN`) + 6-digit running number. New code = highest number in the category + 1, looking at **HQ and SYP** `ICMAS` (a stray code >10 000 above the rest is ignored, e.g. `24240000`).
+- Form: required `หมวดสินค้า` select (`GET /parts9/api/categories`, from `ICMAIN`) above a read-only `รหัสสินค้า`. Copy-from-product defaults the category to the source's first 2 digits and it can be changed. On success the generated code is shown. `POST /api/products` takes `category`; a client `bcode` is ignored.
+- Backend: the code is allocated inside the HQ insert transaction under `sp_getapplock` (serialises concurrent creators), then re-checked in HQ and SYP; if SYP cannot be read the create is refused. Existing codes are never edited. `productFormHtml(px)` is prefix-based so purchase / receive pages can mount it later (`create_product(..., allocate_bcode=...)` is opt-in; hq-receive keeps manual codes).
+
 **ใส่รอสั่งซื้อ** inserts a waiting ICLOW row immediately (even if on-hand is still above L). It does **not** stamp `ORDERED='Y'` — confirming an order stays on hq-po. If an unreceived ICLOW row already exists, the API returns `409 already_open` with `iclow_id`.
 
 Default waiting qty: body `qty` → else `QTYGET` if set (> 0) → else `max(L − QTYOH2, 1)` → else `1`.

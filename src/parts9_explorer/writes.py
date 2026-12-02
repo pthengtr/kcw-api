@@ -87,7 +87,16 @@ def bcode_exists(bcode: str) -> bool:
 def create_product_from_explorer(payload: dict[str, Any], *, actor: str = "") -> dict[str, Any]:
     from src.parts9_explorer import extra_numbers as extras
 
+    from src.parts9_explorer.bcode import allocate_bcode, normalize_category
+
     fields = dict(payload)
+    # BCODE is always generated server-side from the category; a client value is ignored.
+    fields.pop("bcode", None)
+    fields.pop("main", None)
+    category = normalize_category(fields.get("category"))
+    if not category:
+        raise ExplorerWriteError("missing_category", "เลือกหมวดสินค้าก่อนสร้างสินค้า")
+    fields["category"] = category
     raw_extras = fields.pop("extra_numbers", None)
     numbers: list[str] = []
     if raw_extras:
@@ -98,7 +107,7 @@ def create_product_from_explorer(payload: dict[str, Any], *, actor: str = "") ->
         except extras.ExtraNumbersError as exc:
             raise ExplorerWriteError(exc.code, exc.message) from exc
     try:
-        result = create_product(fields, actor=actor)
+        result = create_product(fields, actor=actor, allocate_bcode=allocate_bcode)
     except HqReceiveError as exc:
         raise ExplorerWriteError(exc.code, str(exc)) from exc
     if numbers:
