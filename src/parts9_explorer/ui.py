@@ -711,6 +711,22 @@ h3 { font-size:.95rem; margin:1rem 0 .35rem; color:var(--heading); }
 }
 .dlg h2 { margin:0 0 .75rem; font-size:1.05rem; }
 .dlg .edit-grid { margin-bottom:.5rem; }
+/* Compact manage form (Minimal Classic): tight 2-col grid, no group frames. */
+.edit-compact .edit-grid { gap:.3rem .5rem; }
+.edit-compact .edit-grid input, .edit-compact .edit-grid textarea { min-height:2.1rem; padding:.3rem .5rem;
+  font-size:.88rem; }
+.edit-compact .edit-grid textarea { width:100%; font:inherit; font-size:.88rem; line-height:1.35;
+  border-radius:.5rem; border:1px solid var(--line); background:var(--card); color:var(--text);
+  resize:none; overflow:hidden; min-height:0; }
+.edit-compact .field-lbl { font-size:.66rem; }
+.edit-compact .edit-actions { margin-top:.45rem; }
+[hidden] { display:none !important; }
+.xnum-row, .price-row { display:flex; gap:.3rem; align-items:center; margin-top:.25rem; }
+.xnum-row input, .price-row input { flex:1; min-width:0; }
+.price-row .price-lbl { font-size:.72rem; color:var(--muted); min-width:3.2rem; }
+.mini-btn { font-size:.76rem; padding:.28rem .5rem; line-height:1.2; }
+.mini-btn.ghost { background:transparent; border-style:dashed; color:var(--acc); }
+.edit-inline-actions { display:flex; flex-wrap:wrap; gap:.3rem; margin-top:.25rem; }
 </style>
 </head>
 <body>
@@ -1949,44 +1965,140 @@ function renderOrderPanel(p) {
     +"<div class='edit-msg' id='orderMsg'></div>"
     +"</div>";
 }
+function normPartNo(v) { return String(v || "").replace(/[-\s]+/g, "").toUpperCase(); }
+function xnumRowHtml(v) {
+  return "<div class='xnum-row'><input class='xnum' maxlength='60' placeholder='เบอร์เพิ่มเติม' value='"+esc(v||"")+"'/>"
+    +"<button type='button' class='mini-btn' data-xnum-del aria-label='ลบเบอร์' title='ลบเบอร์'>✕</button></div>";
+}
+function priceSlotHas(p, n) {
+  const v = p.prices && p.prices["PRICE"+n];
+  return v != null && v !== "";
+}
 function renderEditForm(p) {
   const price1 = (p.prices && p.prices.PRICE1 != null) ? p.prices.PRICE1 : "";
   const cost = (CAN_SEE_COST && p.costlast != null) ? p.costlast : "";
   const cat = p.category || "";
   const group = p.code1 ? (p.code1 + (p.code1_label ? " — "+p.code1_label : "")) : (p.code1_label || "");
-  return "<div class='edit-panel' id='editPanel'>"
+  const extras = (p.extra_numbers || []).filter(Boolean);
+  let priceCount = 0, priceRows = "", priceAdds = "";
+  for (let n = 2; n <= 5; n++) {
+    const has = priceSlotHas(p, n);
+    if (has) priceCount++;
+    priceRows += "<div class='price-row' data-price-row='"+n+"'"+(has ? "" : " hidden")+">"
+      +"<span class='price-lbl'>ราคา "+n+"</span>"
+      +"<input id='ePrice"+n+"' type='number' step='any' min='0' value='"+esc(has ? p.prices["PRICE"+n] : "")+"'/>"
+      +"<button type='button' class='mini-btn' data-price-clear='"+n+"'>ล้าง</button></div>";
+    priceAdds += "<button type='button' class='mini-btn ghost' data-price-add='"+n+"'"+(has ? " hidden" : "")+">+ ราคา "+n+"</button>";
+  }
+  return "<div class='edit-compact' id='editPanel'>"
     +"<div class='edit-grid'>"
     +"<div class='span2'><label class='field'><span class='field-lbl'>ชื่อสินค้า</span>"
     +"<input id='eDescr' value='"+esc(p.descr||"")+"'/></label></div>"
-    +"<label class='field'><span class='field-lbl'>เบอร์แท้</span><input id='ePcode' value='"+esc(p.pcode||"")+"'/></label>"
-    +"<label class='field'><span class='field-lbl'>เบอร์โรงงาน</span><input id='eMcode' value='"+esc(p.mcode||"")+"'/></label>"
     +"<label class='field'><span class='field-lbl'>ยี่ห้อ</span><input id='eBrand' value='"+esc(p.brand||"")+"'/></label>"
     +"<label class='field'><span class='field-lbl'>รุ่น</span><input id='eModel' value='"+esc(p.model||"")+"'/></label>"
+    +"<label class='field'><span class='field-lbl'>เบอร์แท้</span><input id='ePcode' value='"+esc(p.pcode||"")+"'/></label>"
+    +"<label class='field'><span class='field-lbl'>เบอร์โรงงาน</span><input id='eMcode' value='"+esc(p.mcode||"")+"'/></label>"
+    +"<div class='span2'><div id='xnumList'>"+extras.map(xnumRowHtml).join("")+"</div>"
+    +"<div class='edit-inline-actions'><button type='button' class='mini-btn ghost' id='xnumAdd'>+ เบอร์เพิ่มเติม</button></div></div>"
+    +(CAN_SEE_COST
+      ? "<label class='field'><span class='field-lbl'>ทุน</span><input id='eCost' type='number' step='any' value='"+esc(cost)+"'/></label>"
+      : "")
+    +"<label class='field'"+(CAN_SEE_COST ? "" : " style='grid-column:1 / -1'")+"><span class='field-lbl'>ราคา 1</span><input id='ePrice' type='number' step='any' value='"+esc(price1)+"'/></label>"
+    +"<div class='span2'><button type='button' class='mini-btn' id='priceToggle' aria-expanded='false'>จัดการราคาอื่น ("+priceCount+")</button>"
+    +"<div id='priceMore' hidden>"+priceRows
+    +"<div class='edit-inline-actions' id='priceAdds'>"+priceAdds+"</div></div></div>"
     +"<label class='field'><span class='field-lbl'>ที่เก็บ</span><input id='eLoc' value='"+esc(p.location1||"")+"'/></label>"
     +"<label class='field'><span class='field-lbl'>กลุ่มสินค้า (CODE1)</span><input id='eCode1' maxlength='1' value='"+esc(p.code1||"")+"'/></label>"
     +"<label class='field'><span class='field-lbl'>หมวดสินค้า</span><input value='"+esc(cat)+"' disabled title='ดึงจากรหัสสินค้า'/></label>"
     +(group ? "<label class='field'><span class='field-lbl'>กลุ่ม (อ่าน)</span><input value='"+esc(group)+"' disabled/></label>" : "")
-    +"<label class='field'><span class='field-lbl'>ราคา PRICE1</span><input id='ePrice' type='number' step='any' value='"+esc(price1)+"'/></label>"
-    +(CAN_SEE_COST
-      ? "<label class='field'><span class='field-lbl'>ต้นทุน</span><input id='eCost' type='number' step='any' value='"+esc(cost)+"'/></label>"
-      : "")
+    +"<div class='span2'><label class='field'><span class='field-lbl'>หมายเหตุ</span>"
+    +"<textarea id='eRemarks' rows='2'>"+esc(p.remarks_text||"")+"</textarea></label></div>"
     +"</div>"
     +"<div class='edit-actions'><button type='button' class='primary' id='saveEdit'>บันทึกข้อมูล</button>"
     +"<button type='button' id='cancelEdit'>ปิด</button></div>"
     +"<div class='edit-msg' id='editMsg'></div></div>";
 }
+function growTextarea(el) {
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = el.scrollHeight + "px";
+}
+function updatePriceToggle() {
+  const btn = $("priceToggle");
+  if (!btn) return;
+  const n = document.querySelectorAll("#manageProductDlg [data-price-row]:not([hidden])").length;
+  btn.textContent = "จัดการราคาอื่น ("+n+")";
+}
+function collectExtraNumbers() {
+  return Array.from(document.querySelectorAll("#manageProductDlg input.xnum"))
+    .map(i => (i.value || "").trim()).filter(Boolean);
+}
+function wireCompactEditForm(p) {
+  const dlg = $("manageProductDlg");
+  if (!dlg) return;
+  const rem = $("eRemarks");
+  if (rem) { rem.addEventListener("input", () => growTextarea(rem)); growTextarea(rem); }
+  const list = $("xnumList");
+  const addX = $("xnumAdd");
+  if (addX) addX.onclick = () => {
+    list.insertAdjacentHTML("beforeend", xnumRowHtml(""));
+    const inputs = list.querySelectorAll("input.xnum");
+    inputs[inputs.length - 1].focus();
+  };
+  if (list) list.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-xnum-del]");
+    if (btn) btn.closest(".xnum-row").remove();
+  });
+  const toggle = $("priceToggle");
+  const more = $("priceMore");
+  if (toggle) toggle.onclick = () => {
+    const open = more.hidden;
+    more.hidden = !open;
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  };
+  dlg.querySelectorAll("[data-price-clear]").forEach(btn => {
+    btn.onclick = () => {
+      const n = btn.getAttribute("data-price-clear");
+      $("ePrice"+n).value = "";
+      dlg.querySelector("[data-price-row='"+n+"']").hidden = true;
+      dlg.querySelector("[data-price-add='"+n+"']").hidden = false;
+      updatePriceToggle();
+    };
+  });
+  dlg.querySelectorAll("[data-price-add]").forEach(btn => {
+    btn.onclick = () => {
+      const n = btn.getAttribute("data-price-add");
+      dlg.querySelector("[data-price-row='"+n+"']").hidden = false;
+      btn.hidden = true;
+      updatePriceToggle();
+      $("ePrice"+n).focus();
+    };
+  });
+}
 function closeManageDlg() {
   const el = $("manageProductDlg");
   if (el) el.remove();
 }
-function openManageDlg(p, idx) {
+async function openManageDlg(p, idx) {
+  // Search rows lack the full note / extra numbers — load detail first so saving can't blank them.
+  if (p.remarks_text === undefined) {
+    try {
+      const d = await apiJson("/parts9/api/product/"+encodeURIComponent(p.bcode)+"?site="+encodeURIComponent($("site").value));
+      if (d.product) {
+        p = Object.assign({}, p, d.product);
+        if (idx != null && ITEMS[idx]) ITEMS[idx] = Object.assign({}, ITEMS[idx], d.product);
+      }
+    } catch (e) {
+      alert("โหลดข้อมูลสินค้าไม่สำเร็จ: " + (e.message || ""));
+      return;
+    }
+  }
   closeManageDlg();
   const dlg = document.createElement("div");
   dlg.id = "manageProductDlg";
   dlg.className = "dlg-backdrop";
   dlg.innerHTML = "<div class='dlg' role='dialog' aria-label='จัดการสินค้า' style='width:min(40rem,100%)'>"
     +"<h2>จัดการสินค้า · "+esc(p.bcode)+"</h2>"
-    +"<h3 style='margin:.2rem 0 .35rem;font-size:.9rem'>แก้ไขข้อมูลสินค้า</h3>"
     +renderEditForm(p)
     +"<h3 style='margin:.85rem 0 .35rem;font-size:.9rem'>จัดการรูปสินค้า</h3>"
     +renderPhotoManage(p)
@@ -1994,6 +2106,8 @@ function openManageDlg(p, idx) {
   document.body.appendChild(dlg);
   dlg.addEventListener("click", (ev) => { if (ev.target === dlg) closeManageDlg(); });
   wireManageDlg(p, idx);
+  wireCompactEditForm(p);
+  growTextarea($("eRemarks"));
 }
 function wireOrderPanel(p, idx) {
   const bcode = p.bcode;
@@ -2074,6 +2188,28 @@ function wireManageDlg(p, idx) {
     };
     const price = ($("ePrice")||{}).value;
     if (price !== "" && price != null) body.price1 = Number(price);
+    // PRICE2–5 keep their slot: visible+filled → set, cleared/hidden → null (only if it had a value).
+    for (let n = 2; n <= 5; n++) {
+      const row = document.querySelector("#manageProductDlg [data-price-row='"+n+"']");
+      const raw = ($("ePrice"+n)||{}).value;
+      const shown = row && !row.hidden && raw !== "" && raw != null;
+      if (shown) body["price"+n] = Number(raw);
+      else if (priceSlotHas(p, n)) body["price"+n] = null;
+    }
+    const remarks = (($("eRemarks")||{}).value || "").trim();
+    if (remarks !== String(p.remarks_text || "").trim()) body.remarks = remarks;
+    const extras = collectExtraNumbers();
+    const norms = [normPartNo(body.pcode), normPartNo(body.mcode)].filter(Boolean);
+    const seen = new Set(norms);
+    for (const x of extras) {
+      const k = normPartNo(x);
+      if (seen.has(k)) {
+        setEditMsg("editMsg", "เบอร์ซ้ำในรหัสสินค้าเดียวกัน: "+x, false);
+        return;
+      }
+      seen.add(k);
+    }
+    if (JSON.stringify(extras) !== JSON.stringify((p.extra_numbers || []).filter(Boolean))) body.extra_numbers = extras;
     const costEl = $("eCost");
     if (costEl && costEl.value !== "") body.cost = Number(costEl.value);
     try {
@@ -2195,6 +2331,7 @@ function showP(i, opts) {
   const moreFacts = kvLine("ชื่อบริษัท", companyName(p))
     + kvLine("เบอร์แท้", p.pcode)
     + kvLine("เบอร์โรงงาน", p.mcode)
+    + kvLine("เบอร์เพิ่มเติม", (p.extra_numbers || []).join(", "))
     + kvLine("ชื่อย่อ", p.acode)
     + kvLine("ขนาด", sizes)
     + kvLine("หน่วย", p.ui1)

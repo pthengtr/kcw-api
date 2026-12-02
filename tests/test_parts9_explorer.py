@@ -1,3 +1,4 @@
+import pytest
 from datetime import date
 
 from src.handlers.explorer_entry import is_explorer_command
@@ -1305,3 +1306,283 @@ def test_explorer_page_has_photo_lightbox():
     assert "photo-thumb-btn" in html
     assert "data-photo" in html
     assert "ขยายรูปสินค้า" in html
+
+
+# --- จัดการสินค้า: PRICE2–5, หมายเหตุ, เบอร์เพิ่มเติม -----------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _no_supabase_extra_numbers(monkeypatch):
+    monkeypatch.setattr(
+        "src.parts9_explorer.extra_numbers.search_bcodes_safe", lambda term: []
+    )
+
+
+def test_extra_numbers_reject_duplicates_within_product():
+    from src.parts9_explorer.extra_numbers import ExtraNumbersError, clean_numbers
+
+    assert clean_numbers([" ab-12 ", "", "XY 9"], reserved=["P1"]) == ["ab-12", "XY 9"]
+    with pytest.raises(ExtraNumbersError) as exc:
+        clean_numbers(["AB-12", "ab 12"])
+    assert exc.value.code == "duplicate_part_no"
+    with pytest.raises(ExtraNumbersError):
+        clean_numbers(["203-07150B"], reserved=["20307150b", ""])
+
+
+class _FakeTable:
+    def __init__(self, store):
+        self.store = store
+        self._op = None
+        self._filters = {}
+        self._payload = None
+
+    def select(self, *_a):
+        self._op = "select"
+        return self
+
+    def eq(self, col, val):
+        self._filters[col] = val
+        return self
+
+    def in_(self, col, vals):
+        self._filters[col] = list(vals)
+        return self
+
+    def ilike(self, col, pat):
+        self._filters[col + "~"] = pat
+        return self
+
+    def order(self, *_a):
+        return self
+
+    def limit(self, *_a):
+        return self
+
+    def delete(self):
+        self._op = "delete"
+        return self
+
+    def update(self, payload):
+        self._op, self._payload = "update", payload
+        return self
+
+    def insert(self, payload):
+        self._op, self._payload = "insert", payload
+        return self
+
+    def execute(self):
+        class R:
+            data = None
+
+        rows = self.store["rows"]
+
+        def match(r):
+            for k, v in self._filters.items():
+                if k.endswith("~"):
+                    needle = v.strip("%").replace("\\_", "_")
+                    if needle not in r.get(k[:-1], ""):
+                        return False
+                elif isinstance(v, list):
+                    if r.get(k) not in v:
+                        return False
+                elif r.get(k) != v:
+                    return False
+            return True
+
+        if self._op == "select":
+            R.data = sorted([dict(r) for r in rows if match(r)], key=lambda r: (r["sort_rank"], r["id"]))
+        elif self._op == "delete":
+            self.store["rows"] = [r for r in rows if not match(r)]
+        elif self._op == "update":
+            for r in rows:
+                if match(r):
+                    r.update(self._payload)
+        elif self._op == "insert":
+            self.store["seq"] += 1
+            rows.append({**self._payload, "id": self.store["seq"]})
+        return R
+
+
+class _FakeClient:
+    def __init__(self):
+        self.store = {"rows": [], "seq": 0}
+
+    def schema(self, _name):
+        return self
+
+    def from_(self, _name):
+        return _FakeTable(self.store)
+
+
+def test_replace_and_search_extra_numbers():
+    from src.parts9_explorer.extra_numbers import (
+        list_extra_numbers,
+        replace_extra_numbers,
+        search_bcodes,
+    )
+
+    cli = _FakeClient()
+    assert replace_extra_numbers("1501", ["AB-12", "CD34"], client=cli) == ["AB-12", "CD34"]
+    # edit one, delete one, add one
+    assert replace_extra_numbers("1501", ["AB-12X", "ZZ9"], client=cli) == ["AB-12X", "ZZ9"]
+    replace_extra_numbers("1502", ["QQ77"], client=cli)
+    assert list_extra_numbers("1501", client=cli) == ["AB-12X", "ZZ9"]
+    assert search_bcodes("ab 12x", client=cli) == ["1501"]
+    assert search_bcodes("qq-77", client=cli) == ["1502"]
+    assert search_bcodes("q", client=cli) == []  # too short
+
+
+def test_search_products_matches_extra_numbers(monkeypatch):
+    from src.parts9_explorer.search import search_products
+
+    captured: dict = {}
+
+    class FakeResult:
+        def mappings(self):
+            return self
+
+        def all(self):
+            return []
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params):
+            captured["sql"] = str(sql)
+            captured["params"] = dict(params)
+            return FakeResult()
+
+    class FakeEngine:
+        def connect(self):
+            return FakeConn()
+
+    monkeypatch.setattr("src.parts9_explorer.search.get_site_engine", lambda site: FakeEngine())
+    monkeypatch.setattr(
+        "src.parts9_explorer.extra_numbers.search_bcodes_safe", lambda term: ["1501", "1502"]
+    )
+    search_products("AB-12", site="hq")
+    assert "BCODE)) IN (:t0_xb0, :t0_xb1)" in captured["sql"]
+    assert captured["params"]["t0_xb0"] == "1501"
+
+
+def _capture_update(monkeypatch):
+    from src.hq_receive import icmas_create
+
+    captured: dict = {}
+
+    class FakeResult:
+        rowcount = 1
+
+        def mappings(self):
+            return self
+
+        def first(self):
+            return {"BCODE": "1501"}
+
+    class FakeConn:
+        def execute(self, sql, params=None):
+            if "UPDATE" in str(sql):
+                captured["sql"] = str(sql)
+                captured["params"] = dict(params)
+            return FakeResult()
+
+    class FakeBegin:
+        def __enter__(self):
+            return FakeConn()
+
+        def __exit__(self, *a):
+            return False
+
+    class FakeEngine:
+        def begin(self):
+            return FakeBegin()
+
+    class Settings:
+        write_enabled = True
+
+    monkeypatch.setattr(icmas_create, "get_hq_receive_settings", lambda: Settings())
+    monkeypatch.setattr(icmas_create, "writer_engine_for_branch", lambda b: FakeEngine())
+    return icmas_create, captured
+
+
+def test_update_product_sets_other_prices_and_remarks(monkeypatch):
+    mod, captured = _capture_update(monkeypatch)
+    mod.update_product(
+        "1501",
+        {"price1": 100, "price2": 90, "price3": None, "price4": "", "remarks": " ใช้แทน 1502 "},
+    )
+    sql, params = captured["sql"], captured["params"]
+    assert "PRICE1 = :price1" in sql
+    assert "PRICE2 = :price2" in sql and params["price2"] == 90.0
+    assert "PRICE3 = :price3" in sql and params["price3"] is None  # cleared
+    assert "PRICE4 = :price4" in sql and params["price4"] is None
+    assert "PRICE5" not in sql  # untouched slot keeps its value
+    assert params["remarks"] == "ใช้แทน 1502"
+    assert "COSTLAST" not in sql and "COSTNET" not in sql
+
+
+def test_update_product_leaves_prices_and_remarks_when_absent(monkeypatch):
+    mod, captured = _capture_update(monkeypatch)
+    mod.update_product("1501", {"descr": "x"})
+    assert "PRICE" not in captured["sql"]
+    assert "REMARKS" not in captured["sql"]
+
+
+def test_update_from_explorer_validates_and_saves_extra_numbers(monkeypatch):
+    from src.parts9_explorer import writes
+
+    saved: dict = {}
+    monkeypatch.setattr(
+        writes, "update_product", lambda bcode, fields, actor="": saved.setdefault("fields", fields) and {"bcode": bcode}
+    )
+    monkeypatch.setattr(
+        "src.parts9_explorer.extra_numbers.replace_extra_numbers",
+        lambda code, nums, actor="", client=None: saved.setdefault("extras", (code, nums)) and nums,
+    )
+    with pytest.raises(writes.ExplorerWriteError) as exc:
+        writes.update_product_from_explorer(
+            "1501", {"pcode": "P-1", "mcode": "M-1", "extra_numbers": ["X1", "x-1"]}
+        )
+    assert exc.value.code == "duplicate_part_no"
+    with pytest.raises(writes.ExplorerWriteError):
+        writes.update_product_from_explorer(
+            "1501", {"pcode": "P-1", "mcode": "M-1", "extra_numbers": ["p1"]}
+        )
+    assert "fields" not in saved  # nothing written when validation fails
+
+    out = writes.update_product_from_explorer(
+        "1501", {"pcode": "P-1", "mcode": "M-1", "extra_numbers": ["X1", "Y2"]}
+    )
+    assert saved["fields"] == {"pcode": "P-1", "mcode": "M-1"}
+    assert saved["extras"] == ("1501", ["X1", "Y2"])
+    assert out["extra_numbers"] == ["X1", "Y2"]
+
+
+def test_update_from_explorer_extras_only_skips_icmas(monkeypatch):
+    from src.parts9_explorer import writes
+
+    def boom(*a, **k):
+        raise AssertionError("ICMAS must not be written")
+
+    monkeypatch.setattr(writes, "update_product", boom)
+    monkeypatch.setattr(writes, "_current_part_numbers", lambda code: ("", ""))
+    monkeypatch.setattr(
+        "src.parts9_explorer.extra_numbers.replace_extra_numbers",
+        lambda code, nums, actor="", client=None: nums,
+    )
+    out = writes.update_product_from_explorer("1501", {"extra_numbers": ["A1"]})
+    assert out["extra_numbers"] == ["A1"]
+
+
+def test_manage_form_is_compact_with_price_remarks_extras():
+    html = page(user_name="t", site="hq", probes={}, can_see_cost=True)
+    assert "edit-compact" in html
+    assert "จัดการราคาอื่น (" in html
+    assert "+ เบอร์เพิ่มเติม" in html
+    assert "id='eRemarks'" in html and "rows='2'" in html
+    assert "data-price-add" in html and "data-price-clear" in html
+    assert "body.extra_numbers" in html and "body.remarks" in html

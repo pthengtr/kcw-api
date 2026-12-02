@@ -68,13 +68,68 @@ def create_product_from_explorer(payload: dict[str, Any], *, actor: str = "") ->
         raise ExplorerWriteError(exc.code, str(exc)) from exc
 
 
+def _current_part_numbers(bcode: str) -> tuple[str, str]:
+    """HQ PCODE / MCODE for duplicate checks when the payload omits them."""
+    from src.parts9_explorer.db import get_site_engine
+
+    try:
+        with get_site_engine("hq").connect() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    SELECT TOP 1
+                      LTRIM(RTRIM(CONVERT(nvarchar(80), COALESCE(PCODE,'')))) AS PCODE,
+                      LTRIM(RTRIM(CONVERT(nvarchar(80), COALESCE(MCODE,'')))) AS MCODE
+                    FROM dbo.ICMAS
+                    WHERE LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) = :bcode
+                    """
+                ),
+                {"bcode": bcode},
+            ).mappings().first()
+    except Exception:
+        return "", ""
+    if not row:
+        return "", ""
+    return str(row.get("PCODE") or ""), str(row.get("MCODE") or "")
+
+
 def update_product_from_explorer(
     bcode: str, payload: dict[str, Any], *, actor: str = ""
 ) -> dict[str, Any]:
-    try:
-        return update_product(bcode, payload, actor=actor)
-    except HqReceiveError as exc:
-        raise ExplorerWriteError(exc.code, str(exc)) from exc
+    from src.parts9_explorer import extra_numbers as extras
+
+    fields = dict(payload)
+    raw_extras = fields.pop("extra_numbers", None)
+    numbers: list[str] | None = None
+    if raw_extras is not None:
+        pcode = fields.get("pcode")
+        mcode = fields.get("mcode")
+        if pcode is None or mcode is None:
+            cur_p, cur_m = _current_part_numbers((bcode or "").strip().upper())
+            pcode = cur_p if pcode is None else pcode
+            mcode = cur_m if mcode is None else mcode
+        try:
+            numbers = extras.clean_numbers(list(raw_extras), reserved=[pcode, mcode])
+        except extras.ExtraNumbersError as exc:
+            raise ExplorerWriteError(exc.code, exc.message) from exc
+
+    result: dict[str, Any] = {}
+    if fields or numbers is None:
+        try:
+            result = update_product(bcode, fields, actor=actor)
+        except HqReceiveError as exc:
+            raise ExplorerWriteError(exc.code, str(exc)) from exc
+    if numbers is not None:
+        code = str(result.get("bcode") or bcode or "").strip().upper()
+        try:
+            result["extra_numbers"] = extras.replace_extra_numbers(code, numbers, actor=actor)
+        except Exception as exc:
+            raise ExplorerWriteError(
+                "extra_numbers_failed",
+                ("บันทึกข้อมูลสินค้าแล้ว แต่" if result else "")
+                + f"บันทึกเบอร์เพิ่มเติมไม่สำเร็จ: {exc}",
+            ) from exc
+    return result
 
 
 def update_qtymin_from_explorer(bcode: str, qtymin: Any) -> dict[str, Any]:

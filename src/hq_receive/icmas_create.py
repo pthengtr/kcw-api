@@ -217,6 +217,20 @@ def update_product(bcode: str, payload: dict[str, Any], *, actor: str = "") -> d
         price1 = _parse_money(price_raw)
         sets.append("PRICE1 = :price1")
         params["price1"] = price1 if price1 > 0 else None
+    # PRICE2–PRICE5: an explicit key (even null / "") clears the slot; absent keys are untouched.
+    for slot in range(2, 6):
+        key = f"price{slot}"
+        if key not in payload:
+            continue
+        raw = payload.get(key)
+        value = _parse_money(raw) if raw is not None and str(raw).strip() != "" else 0.0
+        sets.append(f"PRICE{slot} = :{key}")
+        params[key] = value if value > 0 else None
+    if payload.get("remarks") is not None:
+        # ICMAS.REMARKS is ntext; blank clears it.
+        remarks = str(payload.get("remarks") or "").strip()
+        sets.append("REMARKS = :remarks")
+        params["remarks"] = remarks[:4000] or None
     if cost_raw is not None and str(cost_raw).strip() != "":
         cost = _parse_money(cost_raw)
         sets.append("COSTLAST = :costlast")
@@ -254,8 +268,9 @@ def update_product(bcode: str, payload: dict[str, Any], *, actor: str = "") -> d
                       LTRIM(RTRIM(CONVERT(nvarchar(80), COALESCE(MCODE,'')))) AS MCODE,
                       LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(LOCATION1,'')))) AS LOCATION1,
                       LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CODE1,'')))) AS CODE1,
-                      PRICE1, COSTLAST, COSTNET,
-                      LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(UI1,'')))) AS UI1
+                      PRICE1, PRICE2, PRICE3, PRICE4, PRICE5, COSTLAST, COSTNET,
+                      LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(UI1,'')))) AS UI1,
+                      CONVERT(nvarchar(4000), COALESCE(CONVERT(nvarchar(4000), REMARKS), N'')) AS REMARKS
                     FROM dbo.ICMAS
                     WHERE LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) = :bcode
                     """
@@ -286,6 +301,11 @@ def update_product(bcode: str, payload: dict[str, Any], *, actor: str = "") -> d
         "location1": str(product.get("LOCATION1") or "").strip(),
         "code1": str(product.get("CODE1") or "").strip(),
         "price1": product.get("PRICE1"),
+        "price2": product.get("PRICE2"),
+        "price3": product.get("PRICE3"),
+        "price4": product.get("PRICE4"),
+        "price5": product.get("PRICE5"),
+        "remarks": str(product.get("REMARKS") or "").strip(),
         "cost": costlast if costlast > 0 else costnet,
         "costlast": costlast if costlast > 0 else None,
         "ui": str(product.get("UI1") or "").strip(),

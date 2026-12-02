@@ -427,22 +427,45 @@ def _primary_term_match_parts(
     return parts
 
 
+def _extra_numbers_clause(params: dict[str, Any], key: str, term: str) -> str:
+    """BCODE IN (...) for products whose extra part numbers (Supabase) match ``term``."""
+    from src.parts9_explorer.extra_numbers import search_bcodes_safe
+
+    codes = search_bcodes_safe(term)
+    if not codes:
+        return ""
+    names = []
+    for i, code in enumerate(codes):
+        name = f"{key}_xb{i}"
+        params[name] = code
+        names.append(f":{name}")
+    return f"LTRIM(RTRIM(BCODE)) IN ({', '.join(names)})"
+
+
 def _term_match_sql(
     key: str,
     *,
     include_size_slot: int | None = None,
     include_remarks: bool = True,
+    extra_clause: str = "",
 ) -> str:
     """Match a token against primary product fields and optionally ICMAS.REMARKS."""
     parts = _primary_term_match_parts(key, include_size_slot=include_size_slot)
+    if extra_clause:
+        parts.append(extra_clause)
     if include_remarks:
         parts.extend(_remarks_match_clauses(key))
     return "(" + " OR ".join(parts) + ")"
 
 
-def _primary_term_match_sql(key: str, *, include_size_slot: int | None = None) -> str:
+def _primary_term_match_sql(
+    key: str, *, include_size_slot: int | None = None, extra_clause: str = ""
+) -> str:
     """Primary fields only — used to rank remarks-only hits below code matches."""
-    return "(" + " OR ".join(_primary_term_match_parts(key, include_size_slot=include_size_slot)) + ")"
+    parts = _primary_term_match_parts(key, include_size_slot=include_size_slot)
+    if extra_clause:
+        parts.append(extra_clause)
+    return "(" + " OR ".join(parts) + ")"
 
 
 def _size_exact_sql(slot: int, key: str) -> str:
@@ -480,10 +503,13 @@ def search_products(
             " OR CONVERT(float, REPLACE(CONVERT(varchar(50), QTYMIN), ',', '')) >= 0)"
         )
     if parsed.bcode_prefix:
+        bcode_extra = _extra_numbers_clause(params, "bcode_any", parsed.bcode_prefix)
         bcode_primary = (
             "(LTRIM(RTRIM(BCODE)) LIKE :bpre"
             " OR LTRIM(RTRIM(COALESCE(PCODE,''))) LIKE :bcode_any"
-            " OR LTRIM(RTRIM(COALESCE(MCODE,''))) LIKE :bcode_any)"
+            " OR LTRIM(RTRIM(COALESCE(MCODE,''))) LIKE :bcode_any"
+            + (f" OR {bcode_extra}" if bcode_extra else "")
+            + ")"
         )
         primary_bits.append(bcode_primary)
         # Also match alternate part numbers stored in product REMARKS.
@@ -521,18 +547,23 @@ def search_products(
     else:
         for i, sz in enumerate(parsed.sizes, start=1):
             key = f"sz{i}"
-            primary_bits.append(_primary_term_match_sql(key, include_size_slot=i))
-            where.append(_term_match_sql(key, include_size_slot=i))
+            extra = _extra_numbers_clause(params, key, sz)
+            primary_bits.append(
+                _primary_term_match_sql(key, include_size_slot=i, extra_clause=extra)
+            )
+            where.append(_term_match_sql(key, include_size_slot=i, extra_clause=extra))
             _set_term_like_params(params, key, sz)
         for i, term in enumerate(parsed.text_terms):
             key = f"t{i}"
-            primary_bits.append(_primary_term_match_sql(key))
-            where.append(_term_match_sql(key))
+            extra = _extra_numbers_clause(params, key, term)
+            primary_bits.append(_primary_term_match_sql(key, extra_clause=extra))
+            where.append(_term_match_sql(key, extra_clause=extra))
             _set_term_like_params(params, key, term)
     if not code_size and not parsed.bcode_prefix and not parsed.code1 and not parsed.sizes and not parsed.text_terms:
         if parsed.raw:
-            primary_bits.append(_primary_term_match_sql("q"))
-            where.append(_term_match_sql("q"))
+            extra = _extra_numbers_clause(params, "q", parsed.raw)
+            primary_bits.append(_primary_term_match_sql("q", extra_clause=extra))
+            where.append(_term_match_sql("q", extra_clause=extra))
             _set_term_like_params(params, "q", parsed.raw)
         else:
             return [], None
@@ -593,6 +624,13 @@ def get_product(bcode: str, *, site: str):
         [_serialize_product(dict(row), site=site_key)], site=site_key
     )
     product = products[0]
+    product["remarks_text"] = str(row.get("REMARKS") or "").strip()
+    try:
+        from src.parts9_explorer.extra_numbers import list_extra_numbers_safe
+
+        product["extra_numbers"] = list_extra_numbers_safe(code) or []
+    except Exception:
+        product["extra_numbers"] = []
     try:
         from src.parts9_explorer.writes import lookup_open_waiting
 
