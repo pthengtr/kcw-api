@@ -20,6 +20,14 @@ from src.hq_po.insight import ai_recommendation, annotate_iclow_items, insight_o
 from src.hq_po.stock import parts9_order_qty
 from src.hq_po.ui import page
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_live_extra_drafts(monkeypatch):
+    # Never read the real shared waiting_extra_drafts table from unit tests.
+    monkeypatch.setattr("src.hq_po.db.list_extra_waiting_drafts", lambda _client: [])
+
 
 def test_product_insight_payload_uses_the_selected_site(monkeypatch):
     from src.hq_po.service import product_insight_payload
@@ -2629,3 +2637,43 @@ def test_trade_history_lists_default_to_all_time():
     assert trade_history._months(0) == 0
     assert trade_history._since(0) is None
     assert trade_history._months(12) == 12
+
+
+def test_waiting_draft_upsert_retries_without_missing_qtymin_column():
+    from src.hq_po import db
+
+    err = Exception(
+        "{'message': \"Could not find the 'qtymin' column of 'waiting_drafts' in the schema cache\", "
+        "'code': 'PGRST204'}"
+    )
+    calls: list[dict] = []
+
+    class Resp:
+        def __init__(self, data):
+            self.data = data
+
+    class Query:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def execute(self):
+            calls.append(dict(self.payload))
+            if "qtymin" in self.payload:
+                raise err
+            return Resp([dict(self.payload)])
+
+    class Table:
+        def upsert(self, payload, on_conflict=None):
+            return Query(payload)
+
+    class Client:
+        def schema(self, _name):
+            return self
+
+        def from_(self, _name):
+            return Table()
+
+    stored = db.upsert_waiting_draft(Client(), {"iclow_id": 1, "qty": 3, "qtymin": None})
+    assert len(calls) == 2
+    assert "qtymin" not in calls[1]
+    assert stored["qty"] == 3
