@@ -65,6 +65,12 @@ def create_product(payload: dict[str, Any], *, actor: str = "") -> dict[str, Any
     cost = _parse_money(payload.get("cost") or payload.get("costlast") or payload.get("ค่า"))
     price1 = _parse_money(payload.get("price1") or payload.get("price") or payload.get("ราคา"))
     qtymin = _parse_money(payload.get("qtymin") or 0)
+    # Optional extras: PRICE2–PRICE5 and the ntext REMARKS note (blank → NULL).
+    extra_prices: dict[str, float | None] = {}
+    for slot in range(2, 6):
+        value = _parse_money(payload.get(f"price{slot}"))
+        extra_prices[f"price{slot}"] = value if value > 0 else None
+    remarks = str(payload.get("remarks") or "").strip()[:4000] or None
 
     if not bcode:
         raise HqReceiveError("missing_bcode", "กรอกรหัสสินค้า")
@@ -109,11 +115,13 @@ def create_product(payload: dict[str, Any], *, actor: str = "") -> dict[str, Any
                     INSERT INTO dbo.ICMAS (
                       BCODE, DESCR, UI1, VENDOR, BRAND, MODEL, PCODE, MCODE,
                       LOCATION1, CODE1, MAIN, COSTLAST, COSTNET, PRICE1,
+                      PRICE2, PRICE3, PRICE4, PRICE5, REMARKS,
                       QTYOH2, QTYOH1, QTYBEG2, QTYBEG1, QTYMIN, QTYGET, QTYMAX,
                       MTP2, STATUS, CANCELED, ISVAT, SERIAL, MIX, EXMPT
                     ) VALUES (
                       :bcode, :descr, :ui1, :vendor, :brand, :model, :pcode, :mcode,
                       :location1, :code1, :main, :costlast, :costnet, :price1,
+                      :price2, :price3, :price4, :price5, :remarks,
                       0, 0, 0, 0, :qtymin, 0, 0,
                       0, 1, 'N', 'N', 'N', 'N', 'N'
                     )
@@ -135,6 +143,8 @@ def create_product(payload: dict[str, Any], *, actor: str = "") -> dict[str, Any
                     "costnet": cost if cost > 0 else None,
                     "price1": price1 if price1 > 0 else None,
                     "qtymin": qtymin,
+                    "remarks": remarks,
+                    **extra_prices,
                 },
             )
     except HqReceiveError:
@@ -162,6 +172,8 @@ def create_product(payload: dict[str, Any], *, actor: str = "") -> dict[str, Any
         "cost": cost,
         "costlast": cost,
         "price1": price1,
+        **extra_prices,
+        "remarks": remarks or "",
         "main": main,
         "created_by": (actor or "")[:80],
     }

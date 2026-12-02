@@ -61,11 +61,58 @@ def _engine():
     return writer_engine_for_branch("hq")
 
 
-def create_product_from_explorer(payload: dict[str, Any], *, actor: str = "") -> dict[str, Any]:
+def bcode_exists(bcode: str) -> bool:
+    """True when ``bcode`` is already in HQ ICMAS (duplicate check before create)."""
+    from src.parts9_explorer.db import get_site_engine
+
+    code = str(bcode or "").strip().upper()
+    if not code:
+        return False
     try:
-        return create_product(payload, actor=actor)
+        with get_site_engine("hq").connect() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    SELECT TOP 1 1 AS X FROM dbo.ICMAS
+                    WHERE LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) = :bcode
+                    """
+                ),
+                {"bcode": code},
+            ).first()
+    except Exception as exc:
+        raise ExplorerWriteError("check_failed", f"ตรวจรหัสซ้ำไม่สำเร็จ: {exc}") from exc
+    return row is not None
+
+
+def create_product_from_explorer(payload: dict[str, Any], *, actor: str = "") -> dict[str, Any]:
+    from src.parts9_explorer import extra_numbers as extras
+
+    fields = dict(payload)
+    raw_extras = fields.pop("extra_numbers", None)
+    numbers: list[str] = []
+    if raw_extras:
+        try:
+            numbers = extras.clean_numbers(
+                list(raw_extras), reserved=[fields.get("pcode"), fields.get("mcode")]
+            )
+        except extras.ExtraNumbersError as exc:
+            raise ExplorerWriteError(exc.code, exc.message) from exc
+    try:
+        result = create_product(fields, actor=actor)
     except HqReceiveError as exc:
         raise ExplorerWriteError(exc.code, str(exc)) from exc
+    if numbers:
+        try:
+            result["extra_numbers"] = extras.replace_extra_numbers(
+                result["bcode"], numbers, actor=actor
+            )
+        except Exception as exc:
+            raise ExplorerWriteError(
+                "extra_numbers_failed",
+                f"สร้างสินค้า {result['bcode']} แล้ว แต่บันทึกเบอร์เพิ่มเติมไม่สำเร็จ: {exc}",
+                extra={"bcode": result["bcode"]},
+            ) from exc
+    return result
 
 
 def _current_part_numbers(bcode: str) -> tuple[str, str]:

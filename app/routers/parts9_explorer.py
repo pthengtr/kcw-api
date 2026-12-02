@@ -40,6 +40,7 @@ from src.staff_shell.auth import STAFF_COOKIE, identity_from_staff_cookie_for_ap
 from src.staff_shell.wiring import entry_source, shell_page, stamp_staff_session, wire_shell
 from src.parts9_explorer.writes import (
     ExplorerWriteError,
+    bcode_exists,
     create_product_from_explorer,
     delete_product_image,
     put_in_waiting,
@@ -70,6 +71,12 @@ class ProductCreateBody(BaseModel):
     price1: float = 0
     qtymin: float = 0
     main: int | None = None
+    price2: float | None = None
+    price3: float | None = None
+    price4: float | None = None
+    price5: float | None = None
+    remarks: str = ""
+    extra_numbers: list[str] = []
 
 
 class ProductUpdateBody(BaseModel):
@@ -419,6 +426,19 @@ def api_product(request: Request, bcode: str, site: str = "hq"):
         "can_see_cost": see_cost,
         "error": errp,
     }
+
+
+@router.get("/api/products/exists")
+def api_product_exists(request: Request, bcode: str = ""):
+    ident, err = _require(request)
+    if err:
+        return JSONResponse({"detail": "unauthorized"}, status_code=401)
+    _ = ident
+    code = bcode.strip().upper()
+    try:
+        return {"bcode": code, "exists": bcode_exists(code)}
+    except Exception as exc:
+        return _write_err(exc)
 
 
 @router.post("/api/products")
