@@ -335,6 +335,7 @@
     .btn-send { background: var(--accent); color: var(--on-accent); }
     .btn-qr { background: var(--qr-box); color: var(--on-qr); }
     .btn-cloud-qr { background: var(--qr-phone); color: var(--on-qr); }
+    .btn-transfer { background: var(--request); color: var(--on-qr); }
     .btn-force { background: var(--ok-bg); color: var(--ok-fg); }
     .btn-cancel { background: var(--danger); color: var(--btn-cancel-text); }
     .btn-refresh, .btn-theme, .btn-back { background: var(--btn-secondary); color: var(--text); min-width: var(--touch); }
@@ -387,6 +388,7 @@
     .hub-tile-cash { border-left: 4px solid var(--accent); }
     .hub-tile-qr { border-left: 4px solid var(--qr-phone); }
     .hub-tile-cn { border-left: 4px solid var(--warn); }
+    .hub-tile-transfer { border-left: 4px solid var(--request); }
     .hub-tile-top {
       display: flex;
       width: 100%;
@@ -429,6 +431,7 @@
     .mode-bar[data-process="cash"] { box-shadow: inset 0 -2px 0 var(--accent); }
     .mode-bar[data-process="qr"] { box-shadow: inset 0 -2px 0 var(--qr-phone); }
     .mode-bar[data-process="cn"] { box-shadow: inset 0 -2px 0 var(--warn); }
+    .mode-bar[data-process="transfer"] { box-shadow: inset 0 -2px 0 var(--request); }
     .mode-bar-title { font-weight: 700; font-size: 0.98rem; }
     .mode-bar-sub { color: var(--muted); font-size: 0.82rem; }
     .mode-block-chip {
@@ -540,7 +543,7 @@
       background: var(--pill);
       white-space: nowrap;
     }
-    .status-success, .status-used { background: var(--ok-bg); color: var(--ok-fg); }
+    .status-success, .status-used, .status-recorded { background: var(--ok-bg); color: var(--ok-fg); }
     .status-unsent {
       background: color-mix(in srgb, var(--muted) 22%, transparent);
       color: var(--muted);
@@ -963,6 +966,77 @@
       background: var(--btn-secondary);
       color: var(--text);
     }
+    dialog.transfer-dialog { max-width: min(460px, calc(100vw - 2rem)); }
+    .transfer-form { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 0.6rem; }
+    .transfer-form input[type="text"],
+    .transfer-form input[type="file"] {
+      width: 100%;
+      padding: 0.55rem 0.7rem;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--control-bg);
+      color: var(--text);
+      font: inherit;
+    }
+    .transfer-preview, .transfer-slip {
+      max-width: 100%;
+      max-height: 46dvh;
+      object-fit: contain;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: #ffffff;
+      align-self: center;
+    }
+    .transfer-card {
+      margin-top: 0.7rem;
+      padding: 0.7rem 0.85rem;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: var(--panel-shade);
+      font-size: 0.92rem;
+      line-height: 1.5;
+    }
+    .transfer-card.match { border-color: var(--ok-fg); }
+    .transfer-card.flag { border-color: var(--warn-fg); }
+    .transfer-card dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 0.15rem 0.8rem; }
+    .transfer-card dt { color: var(--muted); }
+    .transfer-card dd { margin: 0; font-variant-numeric: tabular-nums; word-break: break-word; }
+    .transfer-card ul { margin: 0.4rem 0 0; padding-left: 1.1rem; color: var(--warn-fg); }
+    .flag-chip {
+      display: inline-block;
+      padding: 0.1rem 0.5rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: var(--warn-bg);
+      color: var(--warn-fg);
+    }
+    .flag-chip.ok { background: var(--ok-bg); color: var(--ok-fg); }
+    .flag-chip.cancelled { background: var(--bad-bg); color: var(--bad-fg); }
+    .xfer-search { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; padding: 0 1rem 0.6rem; }
+    .xfer-search input[type="search"],
+    .xfer-search input[type="date"] {
+      padding: 0.5rem 0.65rem;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--control-bg);
+      color: var(--text);
+      font: inherit;
+      min-height: var(--touch);
+    }
+    .xfer-search input[type="search"] { flex: 1 1 12rem; min-width: 0; }
+    .xfer-search label { display: inline-flex; align-items: center; gap: 0.35rem; color: var(--muted); font-size: 0.88rem; }
+    .xfer-list { list-style: none; margin: 0; padding: 0 1rem 1rem; display: flex; flex-direction: column; gap: 0.5rem; }
+    .xfer-item {
+      padding: 0.6rem 0.8rem;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--panel-shade);
+      cursor: pointer;
+    }
+    .xfer-item-top { display: flex; justify-content: space-between; gap: 0.5rem; font-weight: 600; }
+    .xfer-item-meta { color: var(--muted); font-size: 0.84rem; margin-top: 0.2rem; }
+    .xfer-pager { display: flex; justify-content: space-between; align-items: center; padding: 0 1rem 1rem; color: var(--muted); font-size: 0.88rem; }
   </style>
 </head>
 <body>
@@ -1003,6 +1077,26 @@
     <div class="qr-dialog-actions">
       <button type="button" class="btn-cancel" id="qrDialogCancel">ยกเลิกการชำระ</button>
       <button type="button" class="btn-dialog-secondary" id="qrDialogClose">ปิด</button>
+    </div>
+  </dialog>
+  <dialog class="alert-dialog transfer-dialog" id="transferDialog" aria-labelledby="transferDialogTitle">
+    <div class="alert-dialog-inner">
+      <div class="alert-dialog-icon info" id="transferDialogIcon" aria-hidden="true"></div>
+      <h3 id="transferDialogTitle">แนบสลิปโอน</h3>
+      <p id="transferDialogBill"></p>
+      <div class="qr-dialog-amount" id="transferDialogAmount"></div>
+      <div class="transfer-form" id="transferForm">
+        <input type="file" id="transferFile" accept="image/jpeg,image/png,image/webp,image/*" />
+        <img class="transfer-preview" id="transferPreview" alt="ตัวอย่างสลิป" hidden />
+        <input type="text" id="transferNote" placeholder="หมายเหตุ (ถ้ามี)" maxlength="500" />
+      </div>
+      <div id="transferResult"></div>
+      <p id="transferDialogStatus"></p>
+    </div>
+    <div class="qr-dialog-actions">
+      <button type="button" class="btn-cancel" id="transferCancelBtn" hidden>ยกเลิกรายการโอน</button>
+      <button type="button" class="btn-send" id="transferSubmitBtn">บันทึก + ตรวจสลิป</button>
+      <button type="button" class="btn-dialog-secondary" id="transferCloseBtn">ปิด</button>
     </div>
   </dialog>
   <dialog class="alert-dialog hopper-dialog" id="hopperDialog" aria-labelledby="hopperDialogTitle">
@@ -1063,7 +1157,7 @@
   </header>
   <div id="message"></div>
   <section class="hub-view" id="hubView" aria-label="เมนู Companion">
-    <p class="hub-intro">แยกตามที่ Part9 เลือก: เงินสด (CASHAMT) เข้าตู้ · โอน/เช็ค (CHKAMT) เป็น QR ออนไลน์ · CN จ่ายคืนที่ตู้</p>
+    <p class="hub-intro">แยกตามที่ Part9 เลือก: เงินสด (CASHAMT) เข้าตู้ · โอน/เช็ค (CHKAMT) เป็น QR ออนไลน์ · CN จ่ายคืนที่ตู้ · โอนนอกระบบ แนบสลิป</p>
     <div class="hub-tiles">
       <button type="button" class="hub-tile hub-tile-cash" data-process="cash">
         <div class="hub-tile-top">
@@ -1085,6 +1179,13 @@
           <span class="hub-tile-badge" id="hubBadgeCn">—</span>
         </div>
         <span class="hub-tile-sub">สร้าง voucher จ่ายคืนเงินสดที่ตู้</span>
+      </button>
+      <button type="button" class="hub-tile hub-tile-transfer" data-process="transfer">
+        <div class="hub-tile-top">
+          <span class="hub-tile-title">โอนนอกระบบ</span>
+          <span class="hub-tile-badge" id="hubBadgeTransfer">—</span>
+        </div>
+        <span class="hub-tile-sub">โอนเข้าบัญชีโดยตรง (ไม่ผ่านตู้/QR ออนไลน์) — แนบสลิป AI ตรวจยอด</span>
       </button>
     </div>
   </section>
@@ -1152,7 +1253,7 @@
       </div>
       <div class="mobile-cards" id="billsCards"></div>
     </section>
-    <section class="panel timeline-panel">
+    <section class="panel timeline-panel" id="timelinePanel">
       <h2>
         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6v6l4 2"/><circle cx="12" cy="12" r="10"/></svg>
         ไทม์ไลน์การชำระที่เลือก
@@ -1177,10 +1278,29 @@
       </div>
       <ul id="timeline"><li class="empty">เลือกบิลที่มีรายการชำระ</li></ul>
     </section>
+    <section class="panel timeline-panel" id="transferHistoryPanel" hidden>
+      <h2>
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        ประวัติโอนนอกระบบ
+      </h2>
+      <form class="xfer-search" id="xferSearchForm">
+        <input id="xferQ" type="search" placeholder="เลขบิล / ยอด / เลขอ้างอิง / ผู้บันทึก" autocomplete="off" spellcheck="false" />
+        <label>จาก <input id="xferFrom" type="date" /></label>
+        <label>ถึง <input id="xferTo" type="date" /></label>
+        <label><input id="xferFlagged" type="checkbox" /> เฉพาะรอตรวจ</label>
+        <button type="submit" class="btn-send">ค้นหา</button>
+      </form>
+      <ul class="xfer-list" id="xferList"><li class="empty">กำลังโหลด…</li></ul>
+      <div class="xfer-pager" id="xferPager" hidden>
+        <button type="button" class="btn-dialog-secondary" id="xferPrev">ก่อนหน้า</button>
+        <span id="xferPageInfo"></span>
+        <button type="button" class="btn-dialog-secondary" id="xferNext">ถัดไป</button>
+      </div>
+    </section>
   </main>
   <script>
     const STORAGE_KEY = "kcw.companion.ui.v8";
-    const PROCESS_MODES = ["cash", "qr", "cn"];
+    const PROCESS_MODES = ["cash", "qr", "cn", "transfer"];
     const PROCESS_META = {
       cash: {
         title: "เงินสดเข้าตู้",
@@ -1202,6 +1322,13 @@
         header: "CN / คืนเงิน → ตู้ Tiger",
         billsTitle: "บิล CN / คืนเงิน",
         emptyTimeline: "ยังไม่มี voucher กด「สร้าง voucher / จ่ายคืน」",
+      },
+      transfer: {
+        title: "โอนนอกระบบ",
+        sub: "โอนเข้าบัญชีโดยตรง — แนบสลิป ระบบ AI ตรวจยอดกับบิล",
+        header: "โอนนอกระบบ → แนบสลิป",
+        billsTitle: "บิลจาก Part9 (เงินสด / เช็ค)",
+        emptyTimeline: "ยังไม่ได้บันทึก กด「แนบสลิปโอน」",
       },
     };
     const STATUS_FILTER_KEYS = ["all", "unsent", "pending", "success", "cancelled"];
@@ -1277,6 +1404,7 @@
       I: "รอสแกน QR",
       pendingapproval: "รออนุมัติ",
       paying: "กำลังชำระ",
+      recorded: "บันทึกโอนแล้ว",
       sending: "กำลังส่ง",
       creating: "กำลังสร้าง voucher",
       cancelling: "กำลังยกเลิก",
@@ -1859,7 +1987,7 @@
       // Failed stays with unsent so staff can retry; distinguished by status pill color.
       if ((!status && !bill.payment_attempt_id) || status === "failed") return "unsent";
       if (isPendingStatus(status)) return "pending";
-      if (status === "success" || status === "used" || status === "C") return "success";
+      if (status === "success" || status === "used" || status === "C" || status === "recorded") return "success";
       if (status === "cancelled" || status === "expired" || status === "E" || status === "X") {
         return "cancelled";
       }
@@ -1896,22 +2024,31 @@
       if (!bill) return null;
       if (isPayoutBill(bill) || bill.payment_type === "voucher") return "voucher";
       if (bill.payment_type === "cloud_qr") return "cloud_qr";
+      if (bill.payment_type === "external_transfer") return "external_transfer";
       if (bill.payment_type === "qr") return "qr";
       if (bill.payment_type === "cash") return "cash";
       return null;
     }
 
+    // Transition: external transfer accepts every Part9 tender (cash/chk/mixed/unknown).
+    // Tighten here later (mirror of server transfer_eligible_tender).
+    function transferEligibleTender(_tender) {
+      return true;
+    }
+
     function billBelongsInMode(bill, processMode = state.processMode) {
       if (processMode === "cn") return isPayoutBill(bill);
       if (!isCollectBill(bill)) return false;
-      if (processMode !== "cash" && processMode !== "qr") return false;
+      if (processMode !== "cash" && processMode !== "qr" && processMode !== "transfer") return false;
       const kind = attemptKind(bill);
+      if (kind === "external_transfer") return processMode === "transfer";
       const completed = bill.tiger_payment_status === "success"
         || bill.tiger_payment_status === "C";
       const locked = !!bill.payment_attempt_active || completed;
       // Once a method is in flight / paid, keep the bill only in that mode.
       if (locked && kind === "cash") return processMode === "cash";
       if (locked && (kind === "cloud_qr" || kind === "qr")) return processMode === "qr";
+      if (processMode === "transfer") return transferEligibleTender(tenderHints(bill).tender);
       const { tender } = tenderHints(bill);
       if (tender === "unknown") return true;
       // Part9 cash-only → cash menu; transfer/cheque (CHKAMT) → QR online.
@@ -1926,6 +2063,7 @@
       if (processMode === "cash") return kind === "cash";
       if (processMode === "qr") return kind === "cloud_qr";
       if (processMode === "cn") return kind === "voucher";
+      if (processMode === "transfer") return kind === "external_transfer";
       return false;
     }
 
@@ -1956,7 +2094,16 @@
       if (kind === "voucher") {
         return `<span class="mode-block-chip">กำลังคืนเงิน CN — เปิดเมนู CN</span>`;
       }
+      if (kind === "external_transfer") {
+        return `<span class="mode-block-chip">บันทึกโอนนอกระบบแล้ว — เปิดเมนูโอนนอกระบบ</span>`;
+      }
       return `<span class="mode-block-chip">รายการอื่นกำลังดำเนินการ</span>`;
+    }
+
+    function transferBadge() {
+      const rows = state.bills.filter((b) => attemptKind(b) === "external_transfer");
+      const flagged = rows.filter((b) => b.external_transfer && b.external_transfer.flagged).length;
+      return { recorded: rows.length, flagged };
     }
 
     function hubWorkCount(processMode) {
@@ -1983,6 +2130,13 @@
         qr: document.getElementById("hubBadgeQr"),
         cn: document.getElementById("hubBadgeCn"),
       };
+      const transferEl = document.getElementById("hubBadgeTransfer");
+      if (transferEl) {
+        const { recorded, flagged } = transferBadge();
+        transferEl.textContent = flagged > 0 ? `${flagged} รอตรวจ`
+          : recorded > 0 ? `บันทึกแล้ว ${recorded}` : "แนบสลิป";
+        transferEl.classList.toggle("has-work", flagged > 0);
+      }
       for (const [mode, el] of Object.entries(map)) {
         if (!el) continue;
         const n = hubWorkCount(mode);
@@ -2052,6 +2206,12 @@
         if (sub) sub.textContent = meta.sub;
         if (billsTitle) billsTitle.textContent = meta.billsTitle;
       }
+      const onTransfer = state.processMode === "transfer";
+      const timelinePanel = document.getElementById("timelinePanel");
+      const historyPanel = document.getElementById("transferHistoryPanel");
+      if (timelinePanel) timelinePanel.hidden = onTransfer;
+      if (historyPanel) historyPanel.hidden = !onTransfer;
+      if (onTransfer) loadTransferHistory({ page: 1 }).catch(() => {});
       syncHubBadges();
     }
 
@@ -2322,6 +2482,16 @@
         `;
       }
 
+      if (state.processMode === "transfer") {
+        if (!isCollectBill(bill)) return crossModeBlockChip(bill);
+        if (attemptKind(bill) === "external_transfer") {
+          const flagged = !!(bill.external_transfer && bill.external_transfer.flagged);
+          const label = flagged ? "ดูสลิป (รอตรวจ)" : "ดูสลิป";
+          return `<button class="btn-transfer" type="button" data-action="view-transfer" data-attempt="${bill.payment_attempt_id || ""}" ${actionBlocked(false) ? "disabled" : ""}>${ICONS.receipt}<span class="btn-text-full"> ${label}</span><span class="btn-text-short"> สลิป</span></button>`;
+        }
+        return `<button class="btn-transfer" type="button" data-action="record-transfer" data-id="${bill.id}" ${actionBlocked(false) ? "disabled" : ""}>${ICONS.receipt}<span class="btn-text-full"> แนบสลิปโอน</span><span class="btn-text-short"> แนบสลิป</span></button>`;
+      }
+
       const kind = attemptKind(bill);
       const alreadyCompleted = bill.tiger_payment_status === "success"
         || bill.tiger_payment_status === "C";
@@ -2399,6 +2569,14 @@
           event.stopPropagation();
           const action = btn.getAttribute("data-action");
           try {
+            if (action === "record-transfer") {
+              openTransferRecordDialog(bill);
+              return;
+            }
+            if (action === "view-transfer") {
+              await openTransferViewDialog(btn.getAttribute("data-attempt"), bill);
+              return;
+            }
             if (action === "create-voucher") {
               if (bill.payment_attempt_active && bill.payment_attempt_id) {
                 await showVoucherDialog({
@@ -2545,7 +2723,10 @@
 
     function selectBill(bill) {
       state.selectedBillId = bill.id;
-      state.selectedAttemptId = bill.payment_attempt_id || null;
+      // External transfers have no Tiger timeline (history lives in the transfer panel).
+      state.selectedAttemptId = attemptKind(bill) === "external_transfer"
+        ? null
+        : (bill.payment_attempt_id || null);
       state.expandedPayload = new Set();
       renderBills();
       if (state.selectedAttemptId) loadTimeline(state.selectedAttemptId, { payout: isPayoutBill(bill) });
@@ -2890,6 +3071,285 @@
         try { await loadBills(); } catch (err) { setMessage(err.message || String(err)); }
       }, intervalMs);
     }
+
+    // ---- โอนนอกระบบ (external transfer) -------------------------------------
+    const xfer = {
+      billId: null,
+      transferId: null,
+      busy: false,
+      historyPage: 1,
+      historyPageSize: 20,
+      historyTotal: 0,
+    };
+
+    function fmtMoney(value) {
+      if (value == null || value === "") return "—";
+      const n = Number(value);
+      return Number.isFinite(n) ? formatAmount(n) : "—";
+    }
+
+    function externalTransferCardHtml(t) {
+      if (!t) return "";
+      const cancelled = t.status === "cancelled";
+      const flagged = !!t.flagged;
+      const aiLabel = t.ai_status === "ok" ? "AI อ่านสลิปได้"
+        : t.ai_status === "unreadable" ? "AI อ่านยอดไม่ได้" : "AI ไม่พร้อมใช้งาน";
+      const chip = cancelled
+        ? `<span class="flag-chip cancelled">ยกเลิกแล้ว</span>`
+        : flagged
+          ? `<span class="flag-chip">${t.ai_status === "ok" ? "ยอดไม่ตรง — รอตรวจ" : "รอตรวจ"}</span>`
+          : `<span class="flag-chip ok">ยอดตรงกับบิล</span>`;
+      const warnings = Array.isArray(t.ai_warnings) ? t.ai_warnings : [];
+      const warnHtml = warnings.length
+        ? `<ul>${warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>` : "";
+      const slip = t.slip_url
+        ? `<a href="${escapeHtml(t.slip_url)}" target="_blank" rel="noopener"><img class="transfer-slip" src="${escapeHtml(t.slip_url)}" alt="สลิปโอน" /></a>`
+        : "";
+      const cancelInfo = cancelled
+        ? `<dt>ยกเลิก</dt><dd>${escapeHtml(t.cancel_reason || "")} · ${escapeHtml(t.cancelled_by_name || "")} · ${formatBangkokTime(t.cancelled_at, { compact: true })}</dd>`
+        : "";
+      return `
+        <div class="transfer-card ${cancelled ? "" : flagged ? "flag" : "match"}">
+          <div>${chip} <span class="status-pill">${aiLabel}</span></div>
+          <dl>
+            <dt>บิล</dt><dd>${escapeHtml(t.pos_bill_number || "")}</dd>
+            <dt>ยอดบิล</dt><dd>฿${fmtMoney(t.bill_amount)}</dd>
+            <dt>ยอดสลิป</dt><dd>${t.slip_amount == null ? "—" : `฿${fmtMoney(t.slip_amount)}`}</dd>
+            ${t.amount_diff != null && Number(t.amount_diff) !== 0 ? `<dt>ส่วนต่าง</dt><dd>${fmtMoney(t.amount_diff)}</dd>` : ""}
+            <dt>วันที่ในสลิป</dt><dd>${escapeHtml(t.ai_transfer_date || "—")}</dd>
+            <dt>อ้างอิง</dt><dd>${escapeHtml(t.ai_reference || "—")}</dd>
+            <dt>บันทึกโดย</dt><dd>${escapeHtml(t.submitted_by_name || t.submitted_by || "—")} · ${formatBangkokTime(t.created_at, { compact: true })}</dd>
+            ${t.note ? `<dt>หมายเหตุ</dt><dd>${escapeHtml(t.note)}</dd>` : ""}
+            ${cancelInfo}
+          </dl>
+          ${warnHtml}
+        </div>
+        ${slip}`;
+    }
+
+    function resetTransferDialog() {
+      document.getElementById("transferFile").value = "";
+      document.getElementById("transferNote").value = "";
+      const preview = document.getElementById("transferPreview");
+      preview.hidden = true;
+      preview.removeAttribute("src");
+      document.getElementById("transferResult").innerHTML = "";
+      document.getElementById("transferDialogStatus").textContent = "";
+    }
+
+    function syncTransferButtons(mode) {
+      // mode: "record" | "view" | "viewCancelled"
+      const record = mode === "record";
+      document.getElementById("transferForm").hidden = !record;
+      document.getElementById("transferSubmitBtn").hidden = !record;
+      document.getElementById("transferCancelBtn").hidden = mode !== "view";
+      const busy = xfer.busy;
+      document.getElementById("transferSubmitBtn").disabled = busy;
+      document.getElementById("transferCancelBtn").disabled = busy;
+      document.getElementById("transferCloseBtn").disabled = busy;
+    }
+
+    function openTransferDialogShell({ title, bill, billNumber, amount }) {
+      const dialog = document.getElementById("transferDialog");
+      document.getElementById("transferDialogIcon").innerHTML = ICONS.receipt;
+      document.getElementById("transferDialogTitle").textContent = title;
+      document.getElementById("transferDialogBill").textContent = `บิล ${billNumber || bill?.bill_number || ""}`;
+      document.getElementById("transferDialogAmount").textContent = amount != null ? `฿${formatAmount(amount)}` : "";
+      resetTransferDialog();
+      closeAlertDialog();
+      if (typeof dialog.showModal === "function" && !dialog.open) dialog.showModal();
+    }
+
+    function openTransferRecordDialog(bill) {
+      xfer.billId = bill.id;
+      xfer.transferId = null;
+      xfer.busy = false;
+      openTransferDialogShell({ title: "แนบสลิปโอน", bill, amount: bill.amount });
+      syncTransferButtons("record");
+    }
+
+    async function openTransferViewDialog(transferId, bill) {
+      if (!transferId) return;
+      xfer.transferId = transferId;
+      xfer.billId = bill ? bill.id : null;
+      xfer.busy = false;
+      openTransferDialogShell({
+        title: "สลิปโอนนอกระบบ",
+        bill,
+        amount: bill ? bill.amount : null,
+      });
+      syncTransferButtons("view");
+      const status = document.getElementById("transferDialogStatus");
+      status.textContent = "กำลังโหลด…";
+      try {
+        const data = await api(`/companion/external-transfers/${encodeURIComponent(transferId)}`);
+        const t = data.external_transfer;
+        document.getElementById("transferDialogBill").textContent = `บิล ${t.pos_bill_number}`;
+        document.getElementById("transferDialogAmount").textContent = `฿${formatAmount(t.bill_amount)}`;
+        document.getElementById("transferResult").innerHTML = externalTransferCardHtml(t);
+        status.textContent = "";
+        syncTransferButtons(t.status === "cancelled" ? "viewCancelled" : "view");
+      } catch (err) {
+        status.textContent = err.message || String(err);
+        syncTransferButtons("viewCancelled");
+      }
+    }
+
+    // Downscale big phone photos before upload (slip text stays readable at 1800px).
+    async function shrinkSlipImage(file, maxSide = 1800) {
+      try {
+        if (!file.type.startsWith("image/") || file.size < 1.5 * 1024 * 1024) return file;
+        const bitmap = await createImageBitmap(file);
+        const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(bitmap.width * scale);
+        canvas.height = Math.round(bitmap.height * scale);
+        canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.88));
+        return blob || file;
+      } catch (_) {
+        return file;
+      }
+    }
+
+    async function submitExternalTransfer() {
+      const status = document.getElementById("transferDialogStatus");
+      const input = document.getElementById("transferFile");
+      const file = input.files && input.files[0];
+      if (!file) {
+        status.textContent = "เลือกรูปสลิปก่อน";
+        return;
+      }
+      xfer.busy = true;
+      syncTransferButtons("record");
+      status.textContent = "กำลังอัปโหลดและให้ AI ตรวจสลิป…";
+      try {
+        const upload = await shrinkSlipImage(file);
+        const form = new FormData();
+        form.append("file", upload, upload.name || "slip.jpg");
+        form.append("note", document.getElementById("transferNote").value || "");
+        const res = await fetch(`/companion/bills/${encodeURIComponent(xfer.billId)}/external-transfer`, {
+          method: "POST",
+          credentials: "same-origin",
+          body: form,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const detail = data.detail;
+          throw new Error((detail && detail.message) || data.message || res.statusText);
+        }
+        const t = data.external_transfer;
+        xfer.transferId = t.id;
+        document.getElementById("transferDialogTitle").textContent = t.flagged
+          ? "บันทึกแล้ว — รอตรวจสลิป" : "บันทึกโอนนอกระบบแล้ว";
+        document.getElementById("transferResult").innerHTML = externalTransferCardHtml(t);
+        status.textContent = "";
+        xfer.busy = false;
+        syncTransferButtons("view");
+        await loadBills();
+        if (state.processMode === "transfer") loadTransferHistory({ page: 1 }).catch(() => {});
+      } catch (err) {
+        xfer.busy = false;
+        syncTransferButtons("record");
+        status.textContent = (err && err.message) || String(err);
+      }
+    }
+
+    async function cancelExternalTransfer() {
+      if (!xfer.transferId) return;
+      const reason = (window.prompt("เหตุผลที่ยกเลิกรายการโอนนี้ (จำเป็น)") || "").trim();
+      if (!reason) return;
+      xfer.busy = true;
+      syncTransferButtons("view");
+      const status = document.getElementById("transferDialogStatus");
+      status.textContent = "กำลังยกเลิก…";
+      try {
+        const data = await api(`/companion/external-transfers/${encodeURIComponent(xfer.transferId)}/cancel`, {
+          method: "POST",
+          body: JSON.stringify({ reason }),
+        });
+        document.getElementById("transferResult").innerHTML = externalTransferCardHtml(data.external_transfer);
+        status.textContent = "";
+        xfer.busy = false;
+        syncTransferButtons("viewCancelled");
+        await loadBills();
+        if (state.processMode === "transfer") loadTransferHistory({ page: xfer.historyPage }).catch(() => {});
+      } catch (err) {
+        xfer.busy = false;
+        syncTransferButtons("view");
+        status.textContent = (err && err.message) || String(err);
+      }
+    }
+
+    async function loadTransferHistory({ page = 1 } = {}) {
+      const list = document.getElementById("xferList");
+      const params = new URLSearchParams({ page: String(page), page_size: String(xfer.historyPageSize) });
+      const q = document.getElementById("xferQ").value.trim();
+      const from = document.getElementById("xferFrom").value;
+      const to = document.getElementById("xferTo").value;
+      if (q) params.set("q", q);
+      if (from) params.set("from", from);
+      if (to) params.set("to", to);
+      if (document.getElementById("xferFlagged").checked) params.set("flagged", "true");
+      try {
+        const data = await api(`/companion/external-transfers?${params.toString()}`);
+        xfer.historyPage = data.page;
+        xfer.historyTotal = data.total;
+        const items = data.items || [];
+        list.innerHTML = items.length
+          ? items.map((t) => {
+              const cancelled = t.status === "cancelled";
+              const chip = cancelled
+                ? `<span class="flag-chip cancelled">ยกเลิก</span>`
+                : t.flagged ? `<span class="flag-chip">รอตรวจ</span>` : `<span class="flag-chip ok">ตรง</span>`;
+              return `<li class="xfer-item" data-id="${escapeHtml(t.id)}">
+                <div class="xfer-item-top"><span>${escapeHtml(t.pos_bill_number)}</span><span>฿${fmtMoney(t.bill_amount)} ${chip}</span></div>
+                <div class="xfer-item-meta">${formatBangkokTime(t.created_at, { compact: true })} · ${escapeHtml(t.submitted_by_name || "—")}${t.slip_amount != null ? ` · สลิป ฿${fmtMoney(t.slip_amount)}` : ""}${t.ai_reference ? ` · ${escapeHtml(t.ai_reference)}` : ""}</div>
+              </li>`;
+            }).join("")
+          : `<li class="empty">${ICONS.inbox} ไม่พบรายการ</li>`;
+        const pages = Math.max(1, Math.ceil(data.total / data.page_size));
+        document.getElementById("xferPager").hidden = data.total <= data.page_size;
+        document.getElementById("xferPageInfo").textContent = `หน้า ${data.page}/${pages} · ${data.total} รายการ`;
+        document.getElementById("xferPrev").disabled = data.page <= 1;
+        document.getElementById("xferNext").disabled = data.page >= pages;
+      } catch (err) {
+        list.innerHTML = `<li class="empty">${escapeHtml(err.message || String(err))}</li>`;
+      }
+    }
+
+    document.getElementById("transferFile").addEventListener("change", (event) => {
+      const file = event.target.files && event.target.files[0];
+      const preview = document.getElementById("transferPreview");
+      if (!file) {
+        preview.hidden = true;
+        preview.removeAttribute("src");
+        return;
+      }
+      preview.src = URL.createObjectURL(file);
+      preview.hidden = false;
+    });
+    document.getElementById("transferSubmitBtn").onclick = () => { submitExternalTransfer(); };
+    document.getElementById("transferCancelBtn").onclick = () => { cancelExternalTransfer(); };
+    document.getElementById("transferCloseBtn").onclick = () => {
+      const dialog = document.getElementById("transferDialog");
+      if (dialog.open) dialog.close();
+    };
+    document.getElementById("transferDialog").addEventListener("cancel", (event) => {
+      if (xfer.busy) event.preventDefault();
+    });
+    document.getElementById("xferSearchForm").addEventListener("submit", (event) => {
+      event.preventDefault();
+      loadTransferHistory({ page: 1 }).catch(() => {});
+    });
+    document.getElementById("xferPrev").onclick = () => { loadTransferHistory({ page: xfer.historyPage - 1 }); };
+    document.getElementById("xferNext").onclick = () => { loadTransferHistory({ page: xfer.historyPage + 1 }); };
+    document.getElementById("xferList").addEventListener("click", (event) => {
+      const item = event.target.closest("[data-id]");
+      if (!item) return;
+      const bill = state.bills.find((b) => b.payment_attempt_id === item.getAttribute("data-id"));
+      openTransferViewDialog(item.getAttribute("data-id"), bill || null).catch(() => {});
+    });
 
     document.getElementById("backBtn").onclick = () => {
       leaveProcessMode();

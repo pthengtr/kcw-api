@@ -5,7 +5,9 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from datetime import date
+
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from src.companion.config import get_companion_bill_settings
@@ -28,6 +30,13 @@ from src.tiger_pay.voucher_service import (
     get_voucher_attempt_detail,
 )
 from src.tiger_pay import cloud_qr_repos, repos
+from src.tiger_pay.external_transfer_service import (
+    ExternalTransferError,
+    cancel_external_transfer,
+    get_external_transfer_detail,
+    record_external_transfer,
+    search_external_transfers,
+)
 from src.tiger_pay import voucher_repos
 from src.tiger_pay.cash_inventory import cached_or_live_cash
 from src.tiger_pay.force_auth import can_force_complete
@@ -49,7 +58,9 @@ def _line_auth_required() -> bool:
     return str(raw).strip().lower() not in {"0", "false", "no", "off"}
 
 
-def _http_error(exc: PaymentServiceError | VoucherServiceError) -> HTTPException:
+def _http_error(
+    exc: PaymentServiceError | VoucherServiceError | ExternalTransferError,
+) -> HTTPException:
     status = 400
     if exc.code == "not_found" or exc.code == "bill_not_found":
         status = 404
@@ -62,10 +73,20 @@ def _http_error(exc: PaymentServiceError | VoucherServiceError) -> HTTPException
         "payment_already_completed",
         "voucher_already_completed",
         "not_pendingapproval",
+        "already_cancelled",
     }:
         status = 409
-    elif exc.code in {"invalid_payment_type", "missing_voucher_num", "missing_tiger_id"}:
+    elif exc.code in {
+        "invalid_payment_type",
+        "missing_voucher_num",
+        "missing_tiger_id",
+        "invalid_image",
+        "reason_required",
+        "tender_not_eligible",
+    }:
         status = 400
+    elif exc.code == "slip_upload_failed":
+        status = 502
     elif exc.code in {"tiger_create_unconfirmed", "tiger_cancel_unconfirmed"}:
         status = 503
     detail: dict = {"message": exc.message, "code": exc.code}
@@ -441,4 +462,102 @@ def companion_voucher_detail(request: Request, attempt_id: str) -> dict:
     try:
         return get_voucher_attempt_detail(engine, attempt_id)
     except VoucherServiceError as exc:
+        raise _http_error(exc) from exc
+
+
+_MAX_SLIP_READ = 10 * 1024 * 1024 + 1
+
+
+@router.post("/bills/{pos_bill_id}/external-transfer")
+async def companion_record_external_transfer(
+    request: Request,
+    pos_bill_id: str,
+    file: UploadFile = File(...),
+    note: str = Form(default=""),
+) -> dict:
+    ident = _require_companion_user(request)
+    engine = get_engine()
+    data = await file.read(_MAX_SLIP_READ)
+    try:
+        return await asyncio.to_thread(
+            record_external_transfer,
+            engine,
+            pos_bill_id,
+            image_bytes=data,
+            content_type=file.content_type,
+            note=note,
+            **_submitter_kwargs(ident),
+        )
+    except ExternalTransferError as exc:
+        raise _http_error(exc) from exc
+
+
+def _parse_day(value: str | None, field: str) -> date | None:
+    if not value or not value.strip():
+        return None
+    try:
+        return date.fromisoformat(value.strip()[:10])
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"message": f"{field} must be YYYY-MM-DD", "code": "bad_query"},
+        ) from exc
+
+
+@router.get("/external-transfers")
+def companion_search_external_transfers(
+    request: Request,
+    q: str | None = Query(default=None),
+    date_from: str | None = Query(default=None, alias="from"),
+    date_to: str | None = Query(default=None, alias="to"),
+    flagged: bool = Query(default=False),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+) -> dict:
+    _require_companion_user(request)
+    engine = get_engine()
+    return search_external_transfers(
+        engine,
+        query=q,
+        from_day=_parse_day(date_from, "from"),
+        to_day=_parse_day(date_to, "to"),
+        flagged_only=flagged,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/external-transfers/{transfer_id}")
+def companion_external_transfer_detail(request: Request, transfer_id: str) -> dict:
+    _require_companion_user(request)
+    engine = get_engine()
+    try:
+        return get_external_transfer_detail(engine, transfer_id)
+    except ExternalTransferError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/external-transfers/{transfer_id}/cancel")
+async def companion_cancel_external_transfer(
+    request: Request, transfer_id: str
+) -> dict:
+    ident = _require_companion_user(request)
+    reason = ""
+    if "application/json" in (request.headers.get("content-type") or "").lower():
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = None
+        if isinstance(payload, dict):
+            reason = str(payload.get("reason") or "")
+    engine = get_engine()
+    try:
+        return await asyncio.to_thread(
+            cancel_external_transfer,
+            engine,
+            transfer_id,
+            reason=reason,
+            **_submitter_kwargs(ident),
+        )
+    except ExternalTransferError as exc:
         raise _http_error(exc) from exc

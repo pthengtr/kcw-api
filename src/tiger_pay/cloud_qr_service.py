@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.engine import Engine
 
 from src.companion.bills import get_open_bill
-from src.tiger_pay import cloud_qr_repos, repos
+from src.tiger_pay import cloud_qr_repos, external_transfer_repos, repos
 from src.tiger_pay.backoffice_qr import (
     TigerBackOfficeQrClient,
     TigerBackOfficeQrError,
@@ -119,6 +119,11 @@ def send_cloud_qr_for_bill(
     if repos.get_successful_attempt_for_bill(engine, pos_bill_id):
         raise CloudQrServiceError(
             "Bill already has a completed payment",
+            code="payment_already_completed",
+        )
+    if external_transfer_repos.has_recorded_external_transfer(engine, pos_bill_id):
+        raise CloudQrServiceError(
+            "Bill already has a recorded external transfer",
             code="payment_already_completed",
         )
     if repos.get_active_attempt_for_bill(engine, pos_bill_id):
