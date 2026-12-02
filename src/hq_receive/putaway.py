@@ -1,0 +1,145 @@
+"""Service 3 — Putaway (mobile): per-line partial storing on top of Service 2.
+
+Never touches QTYOH2. Stored qty is capped at sellable received qty
+(received - quarantine). Product photo capture reuses the existing
+parts9_explorer pipeline (pictures/product/{bcode}/...).
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from src.hq_receive import db, db_v2
+from src.hq_receive.guards import HqReceiveError
+from src.hq_receive.rules import line_stock_qty
+
+
+def _storable_for_line(line: dict[str, Any]) -> float:
+    if str(line.get("status") or "ok").lower() == "hold":
+        return 0.0
+    quarantine = float(line.get("quarantine_qty") or 0)
+    return max(0.0, line_stock_qty(line) - quarantine)
+
+
+def _stored_for_receipt(receipt_id: str) -> dict[Any, float]:
+    totals: dict[Any, float] = {}
+    for log in db_v2.list_putaway(receipt_id=receipt_id):
+        key = (log.get("receipt_id"), int(log.get("line_no") or 0))
+        totals[key] = totals.get(key, 0.0) + float(log.get("qty_stored") or 0)
+    return totals
+
+
+def queue_payload() -> dict[str, Any]:
+    """Rollup for the Service 2 top bar + putaway list.
+
+    stages per receipt: waiting_print | waiting_store | partial | done
+    (printed vs stored is computed from putaway logs vs storable qty).
+    """
+    history = db.list_history(limit=100)
+    out = []
+    for r in history:
+        if str(r.get("status") or "") != "confirmed":
+            continue
+        try:
+            full = db.get_receipt(str(r.get("receipt_id")))
+        except HqReceiveError:
+            continue
+        stored_map = _stored_for_receipt(str(r.get("receipt_id")))
+        storable = 0.0
+        stored = 0.0
+        for ln in full.get("lines") or []:
+            if str(ln.get("status") or "ok").lower() == "hold":
+                continue
+            storable += _storable_for_line(ln)
+            stored += stored_map.get((str(r.get("receipt_id")), int(ln.get("line_no") or 0)), 0.0)
+        # Printable proxy: any storable qty without a print job => waiting_print.
+        has_print_job = bool(db.list_print_jobs(receipt_id=str(r.get("receipt_id")), limit=1))
+        if stored + 1e-9 >= storable and storable > 0:
+            stage = "done"
+        elif stored > 0:
+            stage = "partial"
+        elif has_print_job:
+            stage = "waiting_store"
+        else:
+            stage = "waiting_print"
+        out.append({
+            "receipt_id": r.get("receipt_id"),
+            "short_id": r.get("short_id"),
+            "vendor_acctno": r.get("vendor_acctno"),
+            "vendor_name": r.get("vendor_name"),
+            "pimas_billno": r.get("pimas_billno"),
+            "storable_qty": storable,
+            "stored_qty": stored,
+            "stage": stage,
+        })
+    counts = {"waiting_print": 0, "waiting_store": 0, "partial": 0, "done": 0}
+    for o in out:
+        counts[o["stage"]] = counts.get(o["stage"], 0) + 1
+    return {"receipts": out, "counts": counts}
+
+
+def detail_payload(receipt_id: str) -> dict[str, Any]:
+    receipt = db.get_receipt(receipt_id)
+    stored_map = _stored_for_receipt(receipt_id)
+    lines = []
+    for ln in receipt.get("lines") or []:
+        key = (receipt_id, int(ln.get("line_no") or 0))
+        storable = _storable_for_line(ln)
+        stored = stored_map.get(key, 0.0)
+        lines.append({
+            **ln,
+            "storable_qty": storable,
+            "stored_qty": stored,
+            "remaining_qty": max(0.0, storable - stored),
+        })
+    return {"receipt": receipt, "lines": lines}
+
+
+def confirm_store(*, receipt_id: str, line_no: int, qty_stored: float,
+                  location1: str | None = None, stored_by: str = "") -> dict[str, Any]:
+    receipt = db.get_receipt(receipt_id)
+    if str(receipt.get("status") or "") != "confirmed":
+        raise HqReceiveError("not_confirmed", "รับเข้าแล้วยังไม่ confirm")
+    target = None
+    for ln in receipt.get("lines") or []:
+        if int(ln.get("line_no") or 0) == int(line_no):
+            target = ln
+            break
+    if not target:
+        raise HqReceiveError("not_found", "ไม่พบรายการที่บรรทัดนี้")
+    storable = _storable_for_line(target)
+    already = _stored_for_receipt(receipt_id).get((receipt_id, int(line_no)), 0.0)
+    qty = float(qty_stored or 0)
+    if qty <= 0:
+        raise HqReceiveError("bad_qty", "จำนวนจัดเก็บต้องมากกว่า 0")
+    if already + qty > storable + 1e-9:
+        raise HqReceiveError("over_store", "จำนวนจัดเก็บเกินยอดค้างจัดเก็บ")
+    loc = (location1 or target.get("location1") or "")[:10] or None
+    return db_v2.save_putaway({
+        "receipt_id": str(receipt_id),
+        "line_no": int(line_no),
+        "bcode": str(target.get("bcode") or ""),
+        "qty_stored": qty,
+        "location1": loc,
+        "stored_by": (stored_by or "")[:80],
+        "note": None,
+    })
+
+
+def confirm_store_batch(*, receipt_id: str, items: list[dict[str, Any]], stored_by: str = "") -> list[dict[str, Any]]:
+    results = []
+    for item in items or []:
+        results.append(confirm_store(
+            receipt_id=receipt_id,
+            line_no=int(item.get("line_no") or 0),
+            qty_stored=float(item.get("qty_stored") or 0),
+            location1=item.get("location1"),
+            stored_by=stored_by,
+        ))
+    return results
+
+
+def upload_missing_product_photo(*, bcode: str, image_bytes: bytes, content_type: str = "image/jpeg") -> dict[str, Any]:
+    """Optional photo capture for products without a photo. Never blocks storing."""
+    from src.parts9_explorer.writes import upload_product_image_bytes
+
+    return upload_product_image_bytes(bcode, image_bytes, content_type=content_type)

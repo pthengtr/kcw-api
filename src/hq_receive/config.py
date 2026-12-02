@@ -53,6 +53,16 @@ class HqReceiveSettings(BaseSettings):
     supabase_service_role_key: str = Field(
         default="", validation_alias="SUPABASE_SERVICE_ROLE_KEY"
     )
+    hq_receive_require_supabase: bool = Field(
+        default=False, validation_alias="HQ_RECEIVE_REQUIRE_SUPABASE"
+    )
+    hq_receive_proof_bucket: str = Field(
+        default="hq-receive-proofs", validation_alias="HQ_RECEIVE_PROOF_BUCKET"
+    )
+    hq_receive_transport_group_id: str = Field(
+        default="", validation_alias="HQ_RECEIVE_TRANSPORT_GROUP_ID"
+    )
+    hq_receive_branch: str = Field(default="HQ", validation_alias="HQ_RECEIVE_BRANCH")
 
     @property
     def token_secret(self) -> str:

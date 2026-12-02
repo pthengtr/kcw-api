@@ -33,6 +33,20 @@ from src.hq_receive.service import (
     update_product_payload,
     vendors_payload,
 )
+from src.hq_receive.service_v2 import (  # noqa: E402
+    close_po_lines_payload,
+    list_sticker_prefs_payload,
+    open_do_payload,
+    queue_payload,
+    resolve_follow_up_payload,
+    save_sticker_pref_payload,
+    save_vendor_pref_payload,
+    scan_product_payload,
+    sticker_pref_payload,
+    tax_doc_create_payload,
+    tax_doc_list_payload,
+    vendor_pref_payload,
+)
 from src.hq_receive.ui import APP, SESSION_COOKIE, page
 from src.staff_shell.auth import STAFF_COOKIE, identity_from_staff_cookie_for_app
 from src.staff_shell.wiring import entry_source, shell_page, stamp_staff_session, wire_shell
@@ -58,6 +72,13 @@ class ReceiptBody(BaseModel):
     extraction_id: str | None = None
     po_docnos: list[str] = Field(default_factory=list)
     lines: list[dict[str, Any]] = Field(default_factory=list)
+    doc_type: str | None = None
+    doc_no: str | None = None
+    doc_date: str | None = None
+    vat_mode: str | None = None
+    calc_mode: str | None = None
+    header_discount_type: str | None = None
+    header_discount_value: float | None = None
 
 
 class MatchBody(BaseModel):
@@ -181,7 +202,16 @@ def _identity_from_request(request: Request):
 
 
 
-def _set_session(resp, identity, *, request: Request | None = None, has_entry_token: bool = False) -> None:
+def _set_session(
+    resp,
+    identity,
+    *,
+    request: Request | None = None,
+    has_entry_token: bool = False,
+    cookie_path: str = "/hq-receive",
+    service_id: str = "hq-receive",
+    shell_path: str = "/hq-receive/",
+) -> None:
     settings = _settings()
     ttl = max(settings.stock_check_token_ttl_seconds, 86400)
     token = mint_access_token(
@@ -198,7 +228,7 @@ def _set_session(resp, identity, *, request: Request | None = None, has_entry_to
         httponly=True,
         samesite="lax",
         max_age=ttl,
-        path="/hq-receive",
+        path=cookie_path,
     )
     had_staff = bool(request and request.cookies.get(STAFF_COOKIE)) if request else False
     source, log_open = entry_source(had_staff_cookie=had_staff, has_entry_token=has_entry_token)
@@ -207,9 +237,9 @@ def _set_session(resp, identity, *, request: Request | None = None, has_entry_to
         identity,
         secret=settings.token_secret,
         ttl_seconds=ttl,
-        service_id="hq-receive",
+        service_id=service_id,
         source=source,
-        path="/hq-receive/",
+        path=shell_path,
         log_open=log_open,
     )
 
@@ -540,6 +570,168 @@ def api_sticker_jobs(request: Request, receipt_id: str = "", limit: int = 40):
         return err
     try:
         return sticker_jobs(receipt_id=receipt_id or None, limit=max(1, min(int(limit or 40), 100)))
+    except Exception as exc:
+        return _err(exc)
+
+
+class ClosePoBody(BaseModel):
+    iclow_ids: list[int] = Field(default_factory=list)
+    reason: str = ""
+
+
+class TaxDocBody(BaseModel):
+    vendor_acctno: str = ""
+    tax_inv_no: str = ""
+    tax_inv_date: str | None = None
+    received_date: str | None = None
+    doc_base: float = 0
+    doc_vat: float = 0
+    doc_net: float = 0
+    receipt_ids: list[str] = Field(default_factory=list)
+    proof_paths: list[str] = Field(default_factory=list)
+    tax_month: str | None = None
+
+
+class StickerPrefBody(BaseModel):
+    label_size: str = ""
+
+
+class VendorPrefBody(BaseModel):
+    default_vat_mode: str = "inclusive"
+    default_credit_days: int | None = None
+
+
+ReceiptBodyV2 = ReceiptBody
+
+
+@router.get("/api/scan")
+def api_scan(request: Request, bcode: str = ""):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return scan_product_payload(bcode)
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/po/close")
+def api_close_po(request: Request, body: ClosePoBody):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return close_po_lines_payload(body.iclow_ids, actor=_actor(ident), reason=body.reason)
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.get("/api/vendors/{acctno}/pref")
+def api_vendor_pref(request: Request, acctno: str):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return vendor_pref_payload(acctno)
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.put("/api/vendors/{acctno}/pref")
+def api_save_vendor_pref(request: Request, acctno: str, body: VendorPrefBody):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return save_vendor_pref_payload({"vendor_acctno": acctno, **body.model_dump()}, actor=_actor(ident))
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.get("/api/stickers/prefs")
+def api_list_sticker_prefs(request: Request):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return list_sticker_prefs_payload()
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.get("/api/products/{bcode}/sticker-pref")
+def api_sticker_pref(request: Request, bcode: str):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return sticker_pref_payload(bcode)
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.put("/api/products/{bcode}/sticker-pref")
+def api_save_sticker_pref(request: Request, bcode: str, body: StickerPrefBody):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return save_sticker_pref_payload({"bcode": bcode, "label_size": body.label_size}, actor=_actor(ident))
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.get("/api/tax-invoices")
+def api_tax_docs(request: Request, vendor_acctno: str = ""):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return tax_doc_list_payload(vendor_acctno=vendor_acctno)
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/tax-invoices")
+def api_create_tax_doc(request: Request, body: TaxDocBody):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return tax_doc_create_payload(body.model_dump(), actor=_actor(ident))
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.get("/api/docs/open-do")
+def api_open_do(request: Request, vendor_acctno: str = ""):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return open_do_payload(vendor_acctno=vendor_acctno)
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.get("/api/queue")
+def api_queue(request: Request, status: str = "open"):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return queue_payload(status=status)
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/queue/{fid}/resolve")
+def api_resolve_queue(request: Request, fid: str):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return resolve_follow_up_payload(fid, actor=_actor(ident))
     except Exception as exc:
         return _err(exc)
 

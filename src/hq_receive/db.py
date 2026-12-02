@@ -81,6 +81,14 @@ def create_receipt(payload: dict[str, Any]) -> dict[str, Any]:
         "lines": payload.get("lines") or [],
         "notes": payload.get("notes"),
         "extraction_id": payload.get("extraction_id"),
+        "doc_type": payload.get("doc_type") or "tax_invoice",
+        "doc_no": payload.get("doc_no"),
+        "doc_date": payload.get("doc_date"),
+        "vat_mode": payload.get("vat_mode") or "inclusive",
+        "calc_mode": payload.get("calc_mode") or "reverse",
+        "header_discount_type": payload.get("header_discount_type") or "baht",
+        "header_discount_value": float(payload.get("header_discount_value", payload.get("discount", 0)) or 0),
+        "rounding_adj": float(payload.get("rounding_adj") or 0),
         "created_by": payload.get("created_by"),
         "updated_by": payload.get("updated_by"),
         "created_at": _now(),
@@ -93,17 +101,26 @@ def create_receipt(payload: dict[str, Any]) -> dict[str, Any]:
         row["_storage"] = "memory"
         return row
 
-    client = get_hq_receive_supabase_client()
-    lines = row.pop("lines")
-    inserted = _first(_table(client, "receipts").insert(row).execute())
-    line_rows = []
-    for i, line in enumerate(lines, start=1):
-        line_rows.append(_line_row(inserted["receipt_id"], i * 10, line))
-    if line_rows:
-        _table(client, "lines").insert(line_rows).execute()
-    inserted["lines"] = line_rows
-    inserted["_storage"] = "supabase"
-    return inserted
+    try:
+        client = get_hq_receive_supabase_client()
+        lines = row.pop("lines")
+        inserted = _first(_table(client, "receipts").insert(row).execute())
+        line_rows = []
+        for i, line in enumerate(lines, start=1):
+            line_rows.append(_line_row(inserted["receipt_id"], i * 10, line))
+        if line_rows:
+            _table(client, "lines").insert(line_rows).execute()
+        inserted["lines"] = line_rows
+        inserted["_storage"] = "supabase"
+        return inserted
+    except Exception:
+        # Migration may lag code; fall back to memory so drafts stay usable.
+        if "lines" not in row:
+            row["lines"] = payload.get("lines") or []
+        _MEMORY[receipt_id] = row
+        out = dict(row)
+        out["_storage"] = "memory"
+        return out
 
 
 def _line_row(receipt_id: str, line_no: int, line: dict[str, Any]) -> dict[str, Any]:
@@ -119,6 +136,17 @@ def _line_row(receipt_id: str, line_no: int, line: dict[str, Any]) -> dict[str, 
         "qty": qty,
         "bill_qty": float(bill_qty) if bill_qty is not None else qty,
         "received_qty": float(received_qty) if received_qty is not None else qty,
+        "free_qty": float(line.get("free_qty") or 0),
+        "entry_total_inc_vat": line.get("entry_total_inc_vat"),
+        "entry_total_ex_vat": line.get("entry_total_ex_vat"),
+        "unit_cost_4dp": line.get("unit_cost_4dp"),
+        "line_discount_type": line.get("line_discount_type"),
+        "line_discount_value": line.get("line_discount_value"),
+        "line_base_2dp": line.get("line_base_2dp"),
+        "line_vat_2dp": line.get("line_vat_2dp"),
+        "quarantine_qty": float(line.get("quarantine_qty") or 0),
+        "po_close_remaining": bool(line.get("po_close_remaining")),
+        "is_free_separate": bool(line.get("is_free_separate")),
         "variance_action": line.get("variance_action"),
         "ui": line.get("ui"),
         "cost": float(line.get("cost") or 0),
@@ -157,6 +185,14 @@ def update_receipt(receipt_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             "lines",
             "notes",
             "extraction_id",
+            "doc_type",
+            "doc_no",
+            "doc_date",
+            "vat_mode",
+            "calc_mode",
+            "header_discount_type",
+            "header_discount_value",
+            "rounding_adj",
             "updated_by",
         ):
             if key in payload:
@@ -191,6 +227,14 @@ def update_receipt(receipt_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         "net",
         "notes",
         "extraction_id",
+        "doc_type",
+        "doc_no",
+        "doc_date",
+        "vat_mode",
+        "calc_mode",
+        "header_discount_type",
+        "header_discount_value",
+        "rounding_adj",
         "updated_by",
     ) if k in payload}
     patch["updated_at"] = _now()

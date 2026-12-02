@@ -1,0 +1,208 @@
+from __future__ import annotations
+
+from datetime import date
+from unittest.mock import MagicMock, patch
+
+from fastapi.testclient import TestClient
+
+from app.hq_receive_app import app
+from src.handlers.services_menu import services_menu_handlers_match
+from src.hq_receive import db_v2, doctax, putaway, service
+from src.hq_receive.calc import compute_totals, seven_tyi_fixture
+from src.hq_receive.config import HqReceiveSettings
+from src.hq_receive.rules import (
+    assert_confirmable,
+    line_pi_qty,
+    line_sticker_qty,
+    line_stock_qty,
+)
+from src.hq_receive.writers.receive_pimas import _apply_iclow_receive, plan_receive
+from src.stock_check.auth import mint_access_token
+
+
+def test_seven_tyi_bill_exact():
+    lines, payload, expected = seven_tyi_fixture()
+    out = compute_totals(lines, payload)
+    assert abs(out["beforetax"] - expected["beforetax"]) < 0.005
+    assert abs(out["vat"] - expected["vat"]) < 0.005
+    assert abs(out["net"] - expected["net"]) < 0.005
+    assert abs(out["rounding_adj"] - expected["rounding_adj"]) < 0.005
+    by_code = {l["bcode"]: l for l in out["lines"]}
+    assert by_code["07010524"]["unit_cost_4dp"] == 64.7099
+    # Lines store ex-VAT base so re-running plan_receive stays idempotent.
+    assert by_code["07010524"]["amount"] == 1553.04
+    assert by_code["07010524"]["line_total_2dp"] == 1661.75
+    # Stock total = 28 + 1 free = 29
+    total_stock = sum(l["received_qty"] for l in out["lines"])
+    assert total_stock == 29
+
+    # Seven-TYI with same-SKU free (23+1=24) must pass confirmability and plan_receive.
+    ready = assert_confirmable({"lines": lines})
+    assert len(ready) == 4
+    by_ready = {l["bcode"]: l for l in ready}
+    assert by_ready["07010524"]["qty"] == 23  # PI posts paid qty only
+    plan = plan_receive({"vendor_acctno": "7TYI", "vat_mode": "inclusive", "lines": lines})
+    assert abs(plan["beforetax"] - expected["beforetax"]) < 0.005
+    assert abs(plan["tax"] - expected["vat"]) < 0.005
+    assert abs(plan["aftertax"] - expected["net"]) < 0.005
+
+
+def test_thirteen_for_ten_thousand_exact():
+    lines = [
+        {"bcode": "X1", "bill_qty": 13, "free_qty": 0, "received_qty": 13, "entry_total_inc_vat": 10000.00, "status": "ok"}
+    ]
+    out = compute_totals(lines, {"vat_mode": "inclusive"})
+    assert out["net"] == 10000.00
+
+
+def test_sticker_zero_and_hold():
+    assert line_sticker_qty({"bcode": "A", "bill_qty": 10, "received_qty": 0, "status": "ok"}) == 0
+    assert line_sticker_qty({"bcode": "A", "bill_qty": 10, "received_qty": 8, "status": "hold"}) == 0
+    assert line_sticker_qty({"bcode": "A", "bill_qty": 10, "received_qty": 8, "quarantine_qty": 3, "status": "ok"}) == 5
+
+
+def test_stock_and_putaway_include_free_once():
+    line = {"bcode": "07010524", "bill_qty": 23, "received_qty": 24, "free_qty": 1, "status": "ok"}
+    assert line_stock_qty(line) == 24
+    assert line_sticker_qty(line) == 24
+    assert putaway._storable_for_line(line) == 24
+    assert putaway._storable_for_line({**line, "status": "hold"}) == 0
+
+
+def test_partial_and_free_iclow_receive():
+    def _mock_conn(open_qty: float):
+        sel = MagicMock()
+        sel.mappings.return_value.first.return_value = {"ID": 9, "QTY": open_qty}
+        upd = MagicMock(rowcount=1)
+        conn = MagicMock()
+        conn.execute.side_effect = [sel, upd]
+        return conn
+
+    # PO 10 / Bill 8 / Goods 8 without variance_action must leave 2 open (not stamp RECEIVED)
+    c1 = _mock_conn(10.0)
+    assert _apply_iclow_receive(c1, iclow_id=9, line={"bcode": "A", "bill_qty": 8, "received_qty": 8}, rcvdno="BN1", rcvddate=date(2026, 12, 3)) == "reduced"
+    assert c1.execute.call_args_list[1].args[1]["qty"] == 2.0
+
+    # PO 30 / Bill 23 + Free 1 = Received 24 -> consumes only 23 from PO, leaving 7 open
+    c2 = _mock_conn(30.0)
+    assert _apply_iclow_receive(c2, iclow_id=9, line={"bcode": "07010524", "bill_qty": 23, "free_qty": 1, "received_qty": 24}, rcvdno="BN1", rcvddate=date(2026, 12, 3)) == "reduced"
+    assert c2.execute.call_args_list[1].args[1]["qty"] == 7.0
+
+    # Credit note closes ICLOW even when received < open
+    c3 = _mock_conn(10.0)
+    assert _apply_iclow_receive(c3, iclow_id=9, line={"bcode": "A", "bill_qty": 10, "received_qty": 8, "variance_action": "credit_note"}, rcvdno="BN1", rcvddate=date(2026, 12, 3)) == "received"
+
+
+def test_non_vat_draft_stays_non_vat():
+    with patch("src.hq_receive.service.db.create_receipt", side_effect=lambda b: b):
+        draft = service.create_draft(
+            {
+                "vendor_acctno": "V1",
+                "vat_rate": 0,
+                "tax": 0,
+                "lines": [{"bcode": "A1", "bill_qty": 2, "received_qty": 2, "cost": 100}],
+            },
+            actor="Tester",
+        )
+    assert draft["vat_mode"] == "non_vat"
+    assert draft["vat"] == 0.0
+    assert draft["net"] == 200.0
+
+
+def test_wait_rest_plan_matches_received_qty():
+    receipt = {
+        "vendor_acctno": "V1",
+        "vat_mode": "non_vat",
+        "lines": [
+            {"bcode": "A1", "bill_qty": 10, "received_qty": 8, "cost": 100, "variance_action": "wait_rest", "status": "ok"}
+        ],
+    }
+    plan = plan_receive(receipt)
+    assert plan["beforetax"] == 800.0
+    assert plan["aftertax"] == 800.0
+
+
+def test_transport_and_putaway_memory_roundtrip():
+    with patch.object(db_v2, "_use_memory", return_value=True):
+        rnd = db_v2.create_transport_round({"received_by": "Tester", "box_count": 3})
+        assert rnd["round_id"]
+        log = db_v2.save_putaway({"receipt_id": "r1", "line_no": 10, "bcode": "07010524", "qty_stored": 2})
+        assert log["qty_stored"] == 2
+        fu = db_v2.save_follow_up({"kind": "amount_variance", "payload": {"delta": 1}})
+        resolved = db_v2.resolve_follow_up(fu["id"], actor="Tester")
+        assert resolved["status"] == "resolved"
+
+
+def test_db_v2_exports_supabase_client_and_services_menu_matches():
+    assert callable(db_v2.get_hq_receive_supabase_client)
+    matched = services_menu_handlers_match()
+    assert matched["hq_receive"] is True
+    assert matched["hq_transport"] is True
+    assert matched["hq_putaway"] is True
+
+
+def test_routers_auth_cookies_and_v2_receipt_fields(monkeypatch):
+    secret = "test-secret-for-hq-receive-v04-32b"
+    settings = HqReceiveSettings(hq_receive_enabled=True, hq_receive_token_secret=secret)
+    monkeypatch.setattr("app.routers.hq_receive._settings", lambda: settings)
+    monkeypatch.setattr("app.routers.hq_receive._client_ip", lambda req: "203.0.113.10")
+
+    token = mint_access_token(
+        secret=secret,
+        line_user_id="U123",
+        display_name="Staff1",
+        branch="HQ",
+        ttl_seconds=3600,
+        app="kcw-hq-receive",
+    )
+
+    client = TestClient(app)
+
+    # Unauthenticated external IP gets 401
+    assert client.get("/hq-receive/api/meta").status_code == 401
+    assert client.get("/hq-transport/api/rounds").status_code == 401
+    assert client.get("/hq-putaway/api/queue").status_code == 401
+
+    # Opening /hq-transport/?t=<token> sets session + staff cookies so /api/* works without ?t=
+    with patch("src.staff_shell.access_log.log_service_access"):
+        r_tr = client.get(f"/hq-transport/?t={token}")
+    assert r_tr.status_code == 200
+    assert "kcwShellMenuBtn" in r_tr.text
+    with patch.object(db_v2, "_use_memory", return_value=True):
+        r_rounds = client.get("/hq-transport/api/rounds")
+    assert r_rounds.status_code == 200
+
+    # Opening /hq-putaway/?t=<token> sets cookies and renders shell
+    with patch("src.staff_shell.access_log.log_service_access"):
+        r_pu = client.get(f"/hq-putaway/?t={token}")
+    assert r_pu.status_code == 200
+    assert "kcwShellMenuBtn" in r_pu.text
+
+    # POST /hq-receive/api/receipts preserves v0.4 fields (doc_type, vat_mode, calc_mode)
+    with patch("src.hq_receive.db._use_memory", return_value=True):
+        res = client.post(
+            "/hq-receive/api/receipts",
+            json={
+                "vendor_acctno": "7TYI",
+                "vendor_billno": "B337657",
+                "doc_type": "delivery_note",
+                "vat_mode": "inclusive",
+                "calc_mode": "reverse",
+                "lines": [
+                    {
+                        "bcode": "07010524",
+                        "bill_qty": 23,
+                        "free_qty": 1,
+                        "received_qty": 24,
+                        "entry_total_inc_vat": 1661.75,
+                    }
+                ],
+            },
+        )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["doc_type"] == "delivery_note"
+    assert body["vat_mode"] == "inclusive"
+    assert body["calc_mode"] == "reverse"
+    assert abs(body["net"] - 1661.75) < 0.02
+    assert body["lines"][0]["free_qty"] == 1

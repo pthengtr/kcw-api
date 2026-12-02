@@ -1,83 +1,119 @@
 # HQ vendor goods receive (`kcw-hq-receive`)
 
-Standalone **HQ-only** app on port **8795**, sibling to `kcw-hq-po` (`:8793`). LINE command: `รับสินค้า`.
+Standalone **HQ-only** app on port **8795**, sibling to `kcw-hq-po` (`:8793`).
 
-Closes the loop that HQ PO leaves open: ordered ICLOW rows → vendor receive → `PIMAS` / `PIDET` + `ICLOW.RECEIVED` / `RCVDNO`.
+Three services share one process (`app/hq_receive_app.py`):
 
-## Scope
+| Service | LINE command | Path | Who / where |
+|---|---|---|---|
+| 1. รับของจากขนส่ง | `รับของจากขนส่ง` | `/hq-transport/` | Mobile staff, at the dock. Standalone — no vendor/PO matching, no KSS write, no goods-entry queue. |
+| 2. รับสินค้าเข้า | `รับสินค้า` / `รับเข้า` | `/hq-receive/` | Desktop. PO-aware draft → `PIMAS`/`PIDET` + `ICLOW` + `ICMAS.QTYOH2`. Calc engine (reverse/forward, same-SKU free, exact rounding), DO → Tax Invoice matching, unified รอจัดการ queue. |
+| 3. จัดเก็บสินค้า | `จัดเก็บสินค้า` | `/hq-putaway/` | Mobile. Auto-pulls confirmed receipts from Service 2, shows `LOCATION1` + photo, partial/batch storing by BCODE/search (scan optional). Never bumps stock. |
 
-- Deploy and run on **`hq-ubuntu-server` only** (not SYP).
-- Reads / writes **HQ `KSS` PARTS9** only.
-- Transfer HQ↔SYP receive stays in `kcw-transfer`.
+Service 1 is fully independent. Services 2 + 3 are connected automatically: Service 3 reads confirmed `receipts/lines` written by Service 2, so putaway needs no separate data entry. Section numbers follow v0.4.
 
-## Operator flow
+## Operator flow (Service 2)
 
 1. Choose a vendor that still has ค้างรับ (`ICLOW` `ORDERED='Y'`, not received).
-2. Select one or more open **PO** for that vendor (1 bill ↔ 1 PO is common; multi-PO and partial PO are supported). Each PO lists its products (code, name, model, brand, เบอร์แท้ / เบอร์โรงงาน, photo) so the operator can confirm the right bill before opening it.
-3. **ดึงรายการจาก PO ที่เลือก** — draft lines come from open ICLOW for those POs, with unit cost defaulted from `ICMAS.COSTLAST` (else `COSTNET`).
-4. Check / type qty and cost; **แก้ไข** on a draft line updates HQ `ICMAS` identity fields in place; **ไม่รับ** drops a line so it stays ค้างรับ; shortfall uses **รอของตามมา** / **ทำใบลดหนี้**.
+2. Select one or more open **PO** for that vendor (1 bill ↔ 1 PO, multi-PO, partial PO, out-of-PO all supported). Each PO lists its products (code, name, model, brand, เบอร์แท้ / เบอร์โรงงาน, photo).
+3. **ดึงรายการจาก PO ที่เลือก** — draft lines come from open ICLOW for those POs, with unit cost defaulted from `ICMAS.COSTLAST` (else `COSTNET`). Search also matches `PCODE` (เบอร์แท้). `GET /api/scan?bcode=` does product-first lookup.
+4. Check / type `bill_qty`, `free_qty`, `received_qty`, `entry_total_inc_vat` (reverse) or `cost` (forward). **แก้ไข** on a draft line updates HQ `ICMAS` identity fields in place; **ไม่รับ** drops a line so it stays ค้างรับ; shortfall uses **รอของตามมา** / **ทำใบลดหนี้**; overage/wrong-item go to รอจัดการ; `ถอดยอดค้าง` via `po_close_remaining` keeps the remainder open instead of stamping `RECEIVED`.
 5. Optional: **สร้างสินค้าใหม่** inserts a HQ `ICMAS` row (manual BCODE, including ที่เก็บ / รหัสคุม / ราคา / ค่า) and adds it to the draft.
 6. Optional: AI bill photo fills header fields only (bill no / date / discount) — it does not match product lines.
-7. **บันทึกร่าง** then **ยืนยันรับเข้า**.
-8. Print / reprint barcode stickers (TSPL `.prn`) from confirmed lines or history.
+7. Select **doc type** (`delivery_note` = ใบส่งของ รอใบกำกับ, `tax_invoice`, `non_vat`) and **VAT mode** (`inclusive` / `exclusive` / `non_vat`, default remembered per vendor in `vendor_prefs`). Totals are computed by `src/hq_receive/calc.py` (7TYI-verified: base 2,290.23, VAT 160.32, net 2,450.55, rounding −0.01).
+8. **บันทึกร่าง** (resume any time) then **ยืนยันรับเข้า** — confirm atomically claims the draft (`confirming` state), guards duplicate vendor bills, and reconciles KSS crashes instead of double-posting.
+9. Print / reprint barcode stickers (TSPL `.prn`) from confirmed lines or history. Per-product size (`small`/`large`/`none`) lives in `sticker_prefs`; `none` skips printing and routes to รอเก็บ. Sticker qty strictly follows `received_qty` (+ free, counted once) — 0 prints 0.
+10. Tag the crew: requisitions, absence/vacation, and transfers never bump putaway (Service 3) — putaway only moves sellable received stock.
+11. **จัดเก็บสินค้า** (Service 3): mobile lists confirmed receipts by stage (รอพิมพ์ / รอเก็บ / เก็บบางส่วน / เสร็จแล้ว), shows Location + photo, stores by BCODE/search (scan optional), batch or partial confirm, records storer/qty/time, caps at sellable qty, and can capture a missing product photo into the existing `pictures/product/` bucket (skippable, never blocks).
 
 The operator must confirm before PARTS9 writes.
 
 ## Business rules
 
-See also `src/hq_receive/rules.py` (`RULES_SUMMARY`).
+See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py` for money math.
 
 | Rule | Behavior |
-|------|----------|
-| Confirm required | No PARTS9 write without operator confirm |
-| Partial receive | Allowed; **รอของตามมา** reduces `ICLOW.QTY` and leaves the remainder as ค้างรับ |
+|---|---|
+| Confirm required | No PARTS9 write without operator confirm (atomic claim, draft → confirming → confirmed) |
+| Partial receive | **Any** `received < open` reduces `ICLOW.QTY` and leaves remainder ค้างรับ — including `bill == received < open` (e.g. PO 10 / Bill 8 / Goods 8 leaves 2 open). Only stamp `RECEIVED='Y'` when open is fully covered or `po_close_remaining` was checked. |
 | Full / credit-note close | Stamps `ICLOW.RECEIVED='Y'` |
-| Bill qty ≠ received | Operator must choose **ทำใบลดหนี้** / **รอของตามมา** / **เปลี่ยนสินค้า** |
+| Bill qty ≠ received | Operator must choose **ทำใบลดหนี้** / **รอของตามมา** / **เปลี่ยนสินค้า** (the last holds the line) |
 | Credit-note path | PI posts **bill qty**; CN posts shortfall (negative); stock nets to received qty |
-| Wait-rest path | PI posts **received qty** only; ICLOW qty reduced by received |
-| Default cost | `COSTLAST` else `COSTNET`; typed override on the draft |
+| Wait-rest path | PI posts **received qty** only (keeps PIDET/BI exact); unpaid remainder is AP-provisional in overlay follow-ups |
+| Default cost | `COSTLAST` else `COSTNET`; typed override or reverse from line total |
 | New product | `POST /api/products` inserts HQ ICMAS incl. LOCATION1 / CODE1 / PRICE1 / cost (needs write flag) |
 | Edit product | `PUT /api/products/{bcode}` updates name / brand / model / numbers / location / code1 / price / cost |
-| Change-product path | Line is held before confirm |
+| Same-SKU free | `bill + free` blended unit cost (`1661.75/1.07/24 = 64.7099` for 23+1); free adds stock but never AP debt and never consumes PO |
+| Same-SKU free (diff SKU) | Separate product line; cost-allocation method is accounting-confirmed (currently cost 0 for the free SKU) |
+| Rounding | Header base/VAT/net come from the document total; `rounding_adj` (e.g. −0.01 on 7TYI) is stored separately from discount |
 | CN numbering | Non-VAT `KCCN`+YYMM+`-`+seq; VAT temp `7KCCN…` (fill vendor CN no/date later) |
-| Hold lines | Skipped on confirm (not written to PIMAS) |
+| Hold lines | Skipped on confirm (not written to PIMAS) and produce 0 stickers |
 | Mismatch lines | Block confirm unless held (or future `force_ok`) |
 | Cost tolerance | Default ±2% (`HQ_RECEIVE_COST_TOLERANCE_PCT`) |
 | Qty tolerance | Default ~0 (`HQ_RECEIVE_QTY_TOLERANCE`) |
 | Total tolerance | Default 1 baht (`HQ_RECEIVE_TOTAL_TOLERANCE`) |
-| Write flag | `HQ_RECEIVE_PIMAS_WRITE_ENABLED` (software default false; enable on HQ after grants) |
-| Stickers | From **received qty** on confirmed lines / history reprint |
+| Write flag | `HQ_RECEIVE_PIMAS_WRITE_ENABLED` (software default false; enable on HQ after grants). `HQ_RECEIVE_REQUIRE_SUPABASE=true` fails loudly instead of RAM fallback. |
+| Stickers | From **received qty** (+free once, quarantine excluded) on confirmed lines / history reprint; 0 → 0 |
 | Site | HQ `KSS` only — never SYP |
 
-## API (`/hq-receive`)
+## API
 
-- `GET /` UI
+### `/hq-receive` (`app/routers/hq_receive.py`)
+
+- `GET /` UI (tabs: **คีย์สินค้า / รอจัดการ / ใบลดหนี้ / บาร์โค้ด / ผิดปกติ / ประวัติ**, plus top status bar รอพิมพ์ / รอเก็บ / เก็บบางส่วน / เสร็จแล้ว)
 - `GET /api/meta`
 - `GET /api/vendors?q=`
-- `GET /api/open-pos?acctno=` — open POs with ค้างรับ counts + product-line preview
-- `GET /api/open-lines?acctno=&po=PO1,PO2` — ค้างรับ lines (optional PO filter); includes identity fields, photo, `cost` / `costlast`
-- `POST /api/products` — create HQ ICMAS product (manual BCODE; ที่เก็บ / รหัสคุม / ราคา / ค่า)
-- `PUT /api/products/{bcode}` — update HQ ICMAS identity fields from the receive draft
+- `GET /api/open-pos?acctno=`
+- `GET /api/open-lines?acctno=&po=PO1,PO2`
+- `GET /api/scan?bcode=` — product-first lookup (identity + open PO lines)
+- `POST /api/po/close {iclow_ids[], reason}` — manual PO close (`ICLOW.CANCELED='Y'` + `po_line_ledger` audit, Stock/AP untouched)
+- `GET|PUT /api/vendors/{acctno}/pref` — remember `vat_mode` + credit days per vendor
+- `GET /api/stickers/prefs` · `GET|PUT /api/products/{bcode}/sticker-pref {small|large|none}`
+- `POST /api/products` · `PUT /api/products/{bcode}`
 - `POST /api/invoices/extract` (multipart image; header assist)
 - `POST /api/invoices/{id}/match` (legacy; UI no longer drives the main flow)
 - `GET /api/discrepancies`
+- `GET /api/queue` + `POST /api/queue/{id}/resolve` — unified รอจัดการ queue
+- `GET /api/docs/open-do` + `GET|POST /api/tax-invoices` — DO → Tax Invoice matching (N:1, 1:N, variance → รอจัดการ, zero double stock/AP)
 - `GET /api/credit-notes?status=awaiting_vendor_doc|completed|`
-- `POST /api/credit-notes/{id}/vendor-doc` — fill real vendor CN number + date onto `7KCCN` (`PIMAS.NOTENO` / `NOTEDATE`)
-- `POST|PUT|GET /api/receipts[/{id}]`
-- `POST /api/receipts/{id}/confirm`
+- `POST /api/credit-notes/{id}/vendor-doc`
+- `POST|PUT|GET /api/receipts[/{id}]` (body now accepts `doc_type`, `vat_mode`, `calc_mode`, `free_qty`, `entry_total_*`, `line_discount_*`, `quarantine_qty`, `po_close_remaining`)
+- `POST /api/receipts/{id}/confirm` (idempotent claim + duplicate vendor-bill guard)
 - `GET /api/history` (alias `/api/receipts/history`)
 - `GET /api/stickers/config`
 - `POST /api/stickers/preview`
 - `POST /api/stickers/print` (`action=download|print`)
 - `GET /api/stickers/jobs?receipt_id=`
 
+### `/hq-transport` (Service 1)
+
+- `GET /` UI (mobile)
+- `POST /api/rounds {box_count, note}` — creates a transport round with receiver/branch/time from the auth identity
+- `GET /api/rounds?search=` — searchable history
+- `GET /api/rounds/{id}` — round detail + signed photo URLs
+- `POST /api/rounds/{id}/photos` (multipart, multi-photo) — stored in private bucket `hq-receive-proofs` as AP evidence
+
+### `/hq-putaway` (Service 3)
+
+- `GET /` UI (mobile, shows รอพิมพ์ / รอเก็บ / เก็บบางส่วน / เสร็จแล้ว rollup)
+- `GET /api/queue` — receipts by stage with `storable_qty` / `stored_qty`
+- `GET /api/receipts/{id}` — lines with `location1`, photo, `remaining_qty`
+- `POST /api/receipts/{id}/store {line_no, qty_stored, location1}` and `POST /api/receipts/{id}/store-batch {items[]}`
+- `POST /api/products/{bcode}/photo` — capture photo into existing `pictures/product/` bucket (skippable)
+
 ## Data (`hq_receive` schema)
 
-- `receipts` / `lines` — drafts and confirmed GR (`bill_qty`, `received_qty`, `variance_action`)
+- `receipts` / `lines` — drafts and confirmed GR (`bill_qty`, `free_qty`, `received_qty`, `variance_action`, `entry_total_*`, `unit_cost_4dp`, `quarantine_qty`, `po_close_remaining`, `doc_type`, `vat_mode`, `calc_mode`, `rounding_adj`, `confirming` state)
 - `credit_notes` — overlay for KCCN / 7KCCN created from receive; tracks VAT docs awaiting vendor number
 - `invoice_extractions` / `invoice_extraction_lines` — AI bill parse
 - `discrepancies` — qty/cost/unknown-product follow-ups
 - `barcode_print_jobs` — sticker print/download history
+- `po_line_ledger` — ordered original qty preserved + manual-close audit
+- `vendor_prefs` / `sticker_prefs`
+- `tax_invoice_docs` / `tax_invoice_allocations` — DO → Tax Invoice (N:1, 1:N), variance → รอจัดการ, never double stock/AP
+- `follow_ups` — unified รอจัดการ queue
+- `putaway_logs` — partial/batch storing audit (never writes KSS)
+- `transport_rounds` / `transport_round_photos` — Service 1 standalone rounds + photo metadata (blob in `hq-receive-proofs`)
 
 Migrations:
 
@@ -85,23 +121,24 @@ Migrations:
 - `20261107120100_hq_receive_grants.sql`
 - `20261107123000_hq_receive_ai_stickers.sql`
 - `20261109010000_hq_receive_credit_notes.sql`
+- `20261203010000_hq_receive_v04.sql` (v0.4 tables + columns)
 
-Until migrations are applied, the service keeps drafts / extractions / jobs in process memory.
+Until migrations are applied, the service keeps drafts / extractions / jobs in process memory. Set `HQ_RECEIVE_REQUIRE_SUPABASE=true` in production to fail loudly instead.
 
 ## PARTS9 write
 
 When the flag is on, `writers/receive_pimas.py`:
 
 1. Allocates next `BN` + Buddhist YYMM billno on HQ `PIMAS`
-2. Inserts `PIMAS` + `PIDET` (vendor invoice → `NOTENO`, HQ PO → `PO`) using **PI qty** (bill qty on credit-note path; received qty on wait-rest)
-3. Bumps `ICMAS.QTYOH2`
-4. Stamps matched `ICLOW` rows `RECEIVED='Y'`, `RCVDNO=billno`
+2. Inserts `PIMAS` + `PIDET` (vendor invoice → `NOTENO`, HQ PO → `PO`) using **PI qty** (bill qty on credit-note path; received qty on wait-rest). Header writes `JOURMODE` (`1` VAT / `2` Non-VAT), `BOOKNO` (`1` credit / `2` cash), `PIMAS.VAT` (`7.0` / `0.0`), `TAXIC`, `NOTEDATE` (best-effort), `SALE`/`RE` = operator.
+3. Bumps `ICMAS.QTYOH2` by **stock qty** (received, incl. same-SKU free once) and updates `ICMAS.COSTLAST` to the blended unit cost
+4. For each ICLOW: `received < open` → reduce `ICLOW.QTY` (keep remainder as ค้างรับ, including `bill == received < open` and any partial without an explicit close); `received >= open` or `po_close_remaining` → stamp `RECEIVED='Y'`, `RCVDNO=billno`
 5. If shortfall lines chose **ทำใบลดหนี้**, same transaction inserts `KCCN` / `7KCCN` (`BILLTYPE=2`, `BOOKNO=5`) with negative qty linked via `PO` = BN billno, then records `hq_receive.credit_notes` (VAT stays `awaiting_vendor_doc` until vendor doc is filled)
 
 Enable:
 
 1. Run [`scripts/sql/grant_hq_receive_writer.sql`](../scripts/sql/grant_hq_receive_writer.sql) on HQ `KSS`
-2. Apply Supabase migrations
+2. Apply Supabase migrations (incl. v0.4) and create private Storage bucket `hq-receive-proofs`
 3. Set `HQ_RECEIVE_PIMAS_WRITE_ENABLED=true` and restart
 
 ```bash
@@ -109,7 +146,7 @@ systemctl --user enable --now kcw-hq-receive.service
 curl -s http://127.0.0.1:8795/health
 ```
 
-Optional: `HQ_RECEIVE_PUBLIC_BASE_URL`, `HQ_RECEIVE_TAILSCALE_BASE_URL`, `HQ_RECEIVE_AI_MODEL`, `HQ_RECEIVE_STICKER_PRINTER_*`.
+Optional: `HQ_RECEIVE_PUBLIC_BASE_URL`, `HQ_RECEIVE_TAILSCALE_BASE_URL`, `HQ_RECEIVE_AI_MODEL`, `HQ_RECEIVE_STICKER_PRINTER_*`, `HQ_RECEIVE_PROOF_BUCKET`, `HQ_RECEIVE_REQUIRE_SUPABASE`, `HQ_RECEIVE_TRANSPORT_GROUP_ID`.
 
 ## Firewall
 

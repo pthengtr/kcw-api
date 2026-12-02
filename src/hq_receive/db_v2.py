@@ -1,0 +1,616 @@
+# ---------------------------------------------------------------------------
+# v0.4 additions: atomic confirm (with memory fallback), PO ledger, tax docs,
+# follow_ups, putaway, prefs, transport rounds.
+# Kept in this module so existing imports keep working.
+# ---------------------------------------------------------------------------
+from __future__ import annotations
+
+import uuid as _uuid
+from typing import Any
+
+from src.hq_receive.config import get_hq_receive_settings
+from src.hq_receive.db import (
+    _MEMORY,
+    _first,
+    _now,
+    _rows,
+    _table,
+    _use_memory,
+    get_hq_receive_supabase_client,
+)
+from src.hq_receive.guards import HqReceiveError
+
+
+def _require_supabase_active() -> bool:
+    settings = get_hq_receive_settings()
+    if getattr(settings, "hq_receive_require_supabase", False):
+        if _use_memory():
+            raise HqReceiveError(
+                "supabase_required",
+                "Supabase ไม่พร้อมใช้งาน — ยกเลิกการยืนยันเพื่อกันข้อมูลหาย",
+            )
+        return True
+    return False
+
+
+def claim_confirm(receipt_id: str, *, actor: str, token: str | None = None) -> dict[str, Any]:
+    """Atomically claim a draft for confirmation. Raises already_confirmed if taken.
+
+    Production: UPDATE ... WHERE status='draft' (optimistic lock).
+    Memory: in-process dict guarded by status check (best-effort).
+    """
+    _require_supabase_active()
+    rid = str(receipt_id or "").strip()
+    if rid in _MEMORY or _use_memory():
+        row = _MEMORY.get(rid)
+        if not row:
+            raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
+        if row.get("status") != "draft":
+            raise HqReceiveError("already_confirmed", "ใบรับนี้ยืนยันแล้วหรือกำลังยืนยัน")
+        row["status"] = "confirming"
+        row["updated_by"] = actor
+        row["updated_at"] = _now()
+        _MEMORY[rid] = row
+        return dict(row)
+    client = get_hq_receive_supabase_client()
+    # Optimistic claim: only drafts transition.
+    updated = _first(
+        _table(client, "receipts")
+        .update({"status": "confirming", "updated_by": actor, "updated_at": _now()})
+        .eq("receipt_id", rid)
+        .eq("status", "draft")
+        .execute()
+    )
+    if not updated:
+        existing = _first(
+            _table(client, "receipts").select("*").eq("receipt_id", rid).limit(1).execute()
+        )
+        if not existing:
+            raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
+        raise HqReceiveError("already_confirmed", "ใบรับนี้ยืนยันแล้วหรือกำลังยืนยัน")
+    updated["lines"] = _rows(
+        _table(client, "lines").select("*").eq("receipt_id", rid).order("line_no").execute()
+    )
+    return updated
+
+
+def release_claim(receipt_id: str, *, actor: str) -> None:
+    """Return a 'confirming' receipt to 'draft' (after failed post)."""
+    rid = str(receipt_id or "").strip()
+    if rid in _MEMORY:
+        row = _MEMORY[rid]
+        if row.get("status") == "confirming":
+            row["status"] = "draft"
+            row["updated_by"] = actor
+            row["updated_at"] = _now()
+            _MEMORY[rid] = row
+        return
+    try:
+        client = get_hq_receive_supabase_client()
+        _table(client, "receipts").update(
+            {"status": "draft", "updated_by": actor, "updated_at": _now()}
+        ).eq("receipt_id", rid).eq("status", "confirming").execute()
+    except Exception:
+        pass
+
+
+def find_duplicate_vendor_bill(vendor_acctno: str, vendor_billno: str) -> dict[str, Any] | None:
+    """Return an already-confirmed receipt for the same vendor doc, if any."""
+    acct = (vendor_acctno or "").strip()
+    doc = (vendor_billno or "").strip()
+    if not acct or not doc:
+        return None
+    for row in _MEMORY.values():
+        if (
+            str(row.get("vendor_acctno") or "").strip() == acct
+            and str(row.get("vendor_billno") or "").strip() == doc
+            and str(row.get("status") or "") in {"confirmed", "confirming"}
+        ):
+            return dict(row)
+    if _use_memory():
+        return None
+    try:
+        client = get_hq_receive_supabase_client()
+        rows = _rows(
+            _table(client, "receipts")
+            .select("receipt_id,short_id,status,vendor_billno,pimas_billno")
+            .eq("vendor_acctno", acct)
+            .eq("vendor_billno", doc)
+            .limit(5)
+            .execute()
+        )
+        for r in rows:
+            if str(r.get("status") or "") in {"confirmed", "confirming"}:
+                return r
+    except Exception:
+        pass
+    return None
+
+
+# ---- PO line ledger (ordered orig qty preserved) ----
+_MEMORY_PO_LEDGER: dict[int, dict[str, Any]] = {}
+
+
+def get_po_ledger(iclow_id: int) -> dict[str, Any] | None:
+    if _use_memory():
+        row = _MEMORY_PO_LEDGER.get(iclow_id)
+        return dict(row) if row else None
+    try:
+        client = get_hq_receive_supabase_client()
+        row = _first(_table(client, "po_line_ledger").select("*").eq("iclow_id", iclow_id).limit(1).execute())
+        if row:
+            _MEMORY_PO_LEDGER[iclow_id] = row
+            return dict(row)
+        return None
+    except Exception:
+        row = _MEMORY_PO_LEDGER.get(iclow_id)
+        return dict(row) if row else None
+
+
+def upsert_po_ledger(payload: dict[str, Any]) -> dict[str, Any]:
+    iclow_id = int(payload.get("iclow_id"))
+    row = {
+        "iclow_id": iclow_id,
+        "po_docno": payload.get("po_docno"),
+        "bcode": payload.get("bcode"),
+        "vendor_acctno": payload.get("vendor_acctno"),
+        "ordered_orig_qty": float(payload.get("ordered_orig_qty") or 0),
+        "received_cum_qty": float(payload.get("received_cum_qty") or 0),
+        "canceled_qty": float(payload.get("canceled_qty") or 0),
+        "closed_reason": payload.get("closed_reason"),
+        "closed_by": payload.get("closed_by"),
+        "closed_at": payload.get("closed_at") or _now(),
+        "updated_at": _now(),
+    }
+    _MEMORY_PO_LEDGER[iclow_id] = row
+    if _use_memory():
+        return dict(row)
+    try:
+        client = get_hq_receive_supabase_client()
+        inserted = _first(_table(client, "po_line_ledger").upsert(row).execute())
+        if inserted:
+            _MEMORY_PO_LEDGER[iclow_id] = inserted
+            return dict(inserted)
+    except Exception:
+        pass
+    return dict(row)
+
+
+def list_po_ledger_open() -> list[dict[str, Any]]:
+    if _use_memory():
+        return [dict(v) for v in _MEMORY_PO_LEDGER.values()]
+    try:
+        client = get_hq_receive_supabase_client()
+        return _rows(_table(client, "po_line_ledger").select("*").order("updated_at", desc=True).limit(200).execute())
+    except Exception:
+        return [dict(v) for v in _MEMORY_PO_LEDGER.values()]
+
+
+# ---- Vendor + sticker prefs ----
+_MEMORY_VENDOR_PREFS: dict[str, dict[str, Any]] = {}
+_MEMORY_STICKER_PREFS: dict[str, dict[str, Any]] = {}
+
+
+def get_vendor_pref(acctno: str) -> dict[str, Any] | None:
+    key = (acctno or "").strip()
+    if _use_memory():
+        row = _MEMORY_VENDOR_PREFS.get(key)
+        return dict(row) if row else None
+    try:
+        client = get_hq_receive_supabase_client()
+        row = _first(_table(client, "vendor_prefs").select("*").eq("vendor_acctno", key).limit(1).execute())
+        if row:
+            _MEMORY_VENDOR_PREFS[key] = row
+            return dict(row)
+        return None
+    except Exception:
+        row = _MEMORY_VENDOR_PREFS.get(key)
+        return dict(row) if row else None
+
+
+def save_vendor_pref(payload: dict[str, Any]) -> dict[str, Any]:
+    acct = str(payload.get("vendor_acctno") or "").strip()
+    if not acct:
+        raise HqReceiveError("missing_vendor", "ยังไม่ได้เลือกเจ้าหนี้")
+    row = {
+        "vendor_acctno": acct,
+        "default_vat_mode": payload.get("default_vat_mode") or "inclusive",
+        "default_credit_days": payload.get("default_credit_days"),
+        "updated_by": payload.get("updated_by"),
+        "updated_at": _now(),
+    }
+    _MEMORY_VENDOR_PREFS[acct] = row
+    if _use_memory():
+        return dict(row)
+    try:
+        client = get_hq_receive_supabase_client()
+        inserted = _first(_table(client, "vendor_prefs").upsert(row).execute())
+        if inserted:
+            _MEMORY_VENDOR_PREFS[acct] = inserted
+            return dict(inserted)
+    except Exception:
+        pass
+    return dict(row)
+
+
+def get_sticker_pref(bcode: str) -> dict[str, Any] | None:
+    key = (bcode or "").strip()
+    if _use_memory():
+        row = _MEMORY_STICKER_PREFS.get(key)
+        return dict(row) if row else None
+    try:
+        client = get_hq_receive_supabase_client()
+        row = _first(_table(client, "sticker_prefs").select("*").eq("bcode", key).limit(1).execute())
+        if row:
+            _MEMORY_STICKER_PREFS[key] = row
+            return dict(row)
+        return None
+    except Exception:
+        row = _MEMORY_STICKER_PREFS.get(key)
+        return dict(row) if row else None
+
+
+def save_sticker_pref(payload: dict[str, Any]) -> dict[str, Any]:
+    bcode = str(payload.get("bcode") or "").strip()
+    if not bcode:
+        raise HqReceiveError("missing_bcode", "ไม่มีรหัสสินค้า")
+    size = str(payload.get("label_size") or payload.get("size") or "").lower()
+    if size not in {"small", "large", "none"}:
+        raise HqReceiveError("bad_size", "เลือกขนาดสติ๊กเกอร์: small | large | none")
+    row = {
+        "bcode": bcode,
+        "label_size": size,
+        "updated_by": payload.get("updated_by"),
+        "updated_at": _now(),
+    }
+    _MEMORY_STICKER_PREFS[bcode] = row
+    if _use_memory():
+        return dict(row)
+    try:
+        client = get_hq_receive_supabase_client()
+        inserted = _first(_table(client, "sticker_prefs").upsert(row).execute())
+        if inserted:
+            _MEMORY_STICKER_PREFS[bcode] = inserted
+            return dict(inserted)
+    except Exception:
+        pass
+    return dict(row)
+
+
+def list_sticker_prefs() -> list[dict[str, Any]]:
+    if _use_memory():
+        return [dict(v) for v in _MEMORY_STICKER_PREFS.values()]
+    try:
+        client = get_hq_receive_supabase_client()
+        return _rows(_table(client, "sticker_prefs").select("*").order("updated_at", desc=True).limit(500).execute())
+    except Exception:
+        return [dict(v) for v in _MEMORY_STICKER_PREFS.values()]
+
+
+# ---- Tax invoice docs (DO -> TI matching) ----
+_MEMORY_TAX_DOCS: dict[str, dict[str, Any]] = {}
+_MEMORY_TAX_ALLOC: list[dict[str, Any]] = []
+
+
+def save_tax_invoice_doc(payload: dict[str, Any]) -> dict[str, Any]:
+    for r in _MEMORY_TAX_DOCS.values():
+        if (
+            str(r.get("vendor_acctno") or "") == str(payload.get("vendor_acctno") or "")
+            and str(r.get("tax_inv_no") or "") == str(payload.get("tax_inv_no") or "")
+            and str(r.get("status") or "") != "canceled"
+        ):
+            raise HqReceiveError("tax_doc_duplicate", f"ใบกำกับภาษี {payload.get('tax_inv_no')} มีในระบบแล้ว")
+    tid = str(payload.get("tax_doc_id") or _uuid.uuid4())
+    row = {
+        "tax_doc_id": tid,
+        "vendor_acctno": payload.get("vendor_acctno") or "",
+        "tax_inv_no": payload.get("tax_inv_no") or "",
+        "tax_inv_date": payload.get("tax_inv_date"),
+        "received_date": payload.get("received_date"),
+        "tax_month": payload.get("tax_month"),
+        "doc_base": float(payload.get("doc_base") or 0),
+        "doc_vat": float(payload.get("doc_vat") or 0),
+        "doc_net": float(payload.get("doc_net") or 0),
+        "proof_paths": payload.get("proof_paths") or [],
+        "status": payload.get("status") or "matched",
+        "created_by": payload.get("created_by"),
+        "created_at": payload.get("created_at") or _now(),
+        "updated_at": _now(),
+    }
+    if _use_memory():
+        _MEMORY_TAX_DOCS[tid] = row
+        return dict(row)
+    try:
+        client = get_hq_receive_supabase_client()
+        inserted = _first(_table(client, "tax_invoice_docs").insert(row).execute())
+        if inserted:
+            _MEMORY_TAX_DOCS[tid] = inserted
+            return dict(inserted)
+    except Exception as exc:
+        if "duplicate" in str(exc).lower() or "unique" in str(exc).lower():
+            raise HqReceiveError("tax_doc_duplicate", f"ใบกำกับภาษี {row.get('tax_inv_no')} มีในระบบแล้ว") from exc
+    _MEMORY_TAX_DOCS[tid] = row
+    return dict(row)
+
+
+def list_tax_invoice_docs(*, vendor_acctno: str = "", limit: int = 80) -> list[dict[str, Any]]:
+    rows = sorted(_MEMORY_TAX_DOCS.values(), key=lambda r: r.get("created_at") or "", reverse=True)
+    if vendor_acctno:
+        rows = [r for r in rows if str(r.get("vendor_acctno") or "") == vendor_acctno]
+    if _use_memory():
+        return [dict(r) for r in rows[:limit]]
+    try:
+        client = get_hq_receive_supabase_client()
+        q = _table(client, "tax_invoice_docs").select("*").order("created_at", desc=True).limit(limit)
+        if vendor_acctno:
+            q = q.eq("vendor_acctno", vendor_acctno)
+        return _rows(q.execute())
+    except Exception:
+        return [dict(r) for r in rows[:limit]]
+
+
+def save_tax_allocation(payload: dict[str, Any]) -> dict[str, Any]:
+    row = {
+        "alloc_id": str(payload.get("alloc_id") or _uuid.uuid4()),
+        "tax_doc_id": payload.get("tax_doc_id"),
+        "receipt_id": payload.get("receipt_id"),
+        "allocated_base": float(payload.get("allocated_base") or 0),
+        "allocated_vat": float(payload.get("allocated_vat") or 0),
+        "allocated_net": float(payload.get("allocated_net") or 0),
+        "created_by": payload.get("created_by"),
+        "created_at": _now(),
+    }
+    _MEMORY_TAX_ALLOC.append(row)
+    if _use_memory():
+        return dict(row)
+    try:
+        client = get_hq_receive_supabase_client()
+        inserted = _first(_table(client, "tax_invoice_allocations").insert(row).execute())
+        if inserted:
+            return dict(inserted)
+    except Exception:
+        pass
+    return dict(row)
+
+
+def list_tax_allocations(*, tax_doc_id: str = "", receipt_id: str = "") -> list[dict[str, Any]]:
+    rows = list(_MEMORY_TAX_ALLOC)
+    if tax_doc_id:
+        rows = [r for r in rows if str(r.get("tax_doc_id") or "") == tax_doc_id]
+    if receipt_id:
+        rows = [r for r in rows if str(r.get("receipt_id") or "") == receipt_id]
+    if _use_memory():
+        return [dict(r) for r in rows]
+    try:
+        client = get_hq_receive_supabase_client()
+        q = _table(client, "tax_invoice_allocations").select("*").order("created_at", desc=True)
+        if tax_doc_id:
+            q = q.eq("tax_doc_id", tax_doc_id)
+        if receipt_id:
+            q = q.eq("receipt_id", receipt_id)
+        return _rows(q.execute())
+    except Exception:
+        return [dict(r) for r in rows]
+
+
+# ---- Follow-ups (unified รอจัดการ queue) ----
+_MEMORY_FOLLOWUPS: dict[str, dict[str, Any]] = {}
+
+
+def save_follow_up(payload: dict[str, Any]) -> dict[str, Any]:
+    fid = str(payload.get("id") or _uuid.uuid4())
+    row = {
+        "id": fid,
+        "kind": payload.get("kind") or "other",
+        "receipt_id": payload.get("receipt_id"),
+        "line_no": payload.get("line_no"),
+        "credit_note_id": payload.get("credit_note_id"),
+        "status": payload.get("status") or "open",
+        "payload": payload.get("payload") or {},
+        "resolved_by": payload.get("resolved_by"),
+        "resolved_at": payload.get("resolved_at"),
+        "created_by": payload.get("created_by"),
+        "created_at": payload.get("created_at") or _now(),
+        "updated_at": _now(),
+    }
+    _MEMORY_FOLLOWUPS[fid] = row
+    if _use_memory():
+        return dict(row)
+    try:
+        client = get_hq_receive_supabase_client()
+        inserted = _first(_table(client, "follow_ups").insert(row).execute())
+        if inserted:
+            _MEMORY_FOLLOWUPS[fid] = inserted
+            return dict(inserted)
+    except Exception:
+        pass
+    return dict(row)
+
+
+def list_follow_ups(*, status: str = "", kind: str = "", limit: int = 100) -> list[dict[str, Any]]:
+    rows = sorted(_MEMORY_FOLLOWUPS.values(), key=lambda r: r.get("created_at") or "", reverse=True)
+    if status:
+        rows = [r for r in rows if str(r.get("status") or "") == status]
+    if kind:
+        rows = [r for r in rows if str(r.get("kind") or "") == kind]
+    if _use_memory():
+        return [dict(r) for r in rows[:limit]]
+    try:
+        client = get_hq_receive_supabase_client()
+        q = _table(client, "follow_ups").select("*").order("created_at", desc=True).limit(limit)
+        if status:
+            q = q.eq("status", status)
+        if kind:
+            q = q.eq("kind", kind)
+        return _rows(q.execute())
+    except Exception:
+        return [dict(r) for r in rows[:limit]]
+
+
+def resolve_follow_up(fid: str, *, actor: str) -> dict[str, Any]:
+    key = str(fid or "").strip()
+    if _use_memory():
+        row = _MEMORY_FOLLOWUPS.get(key)
+        if not row:
+            raise HqReceiveError("not_found", "ไม่พบรายการรอจัดการ")
+        if str(row.get("status") or "") == "resolved":
+            return dict(row)
+        row.update({"status": "resolved", "resolved_by": actor, "resolved_at": _now(), "updated_at": _now()})
+        return dict(row)
+
+    client = get_hq_receive_supabase_client()
+    existing = _first(_table(client, "follow_ups").select("*").eq("id", key).limit(1).execute())
+    if not existing:
+        row = _MEMORY_FOLLOWUPS.get(key)
+        if not row:
+            raise HqReceiveError("not_found", "ไม่พบรายการรอจัดการ")
+        existing = row
+    if str(existing.get("status") or "") == "resolved":
+        return dict(existing)
+    patch = {"status": "resolved", "resolved_by": actor, "resolved_at": _now(), "updated_at": _now()}
+    updated = _first(_table(client, "follow_ups").update(patch).eq("id", key).execute())
+    if updated:
+        _MEMORY_FOLLOWUPS[key] = updated
+        return dict(updated)
+    existing.update(patch)
+    _MEMORY_FOLLOWUPS[key] = existing
+    return dict(existing)
+
+
+# ---- Putaway ----
+_MEMORY_PUTAWAY: list[dict[str, Any]] = []
+
+
+def save_putaway(payload: dict[str, Any]) -> dict[str, Any]:
+    row = {
+        "log_id": str(payload.get("log_id") or _uuid.uuid4()),
+        "receipt_id": payload.get("receipt_id"),
+        "line_no": payload.get("line_no"),
+        "bcode": payload.get("bcode"),
+        "qty_stored": float(payload.get("qty_stored") or 0),
+        "location1": payload.get("location1"),
+        "stored_by": payload.get("stored_by"),
+        "stored_at": payload.get("stored_at") or _now(),
+        "note": payload.get("note"),
+        "created_at": _now(),
+    }
+    _MEMORY_PUTAWAY.insert(0, row)
+    if _use_memory():
+        return dict(row)
+    try:
+        client = get_hq_receive_supabase_client()
+        inserted = _first(_table(client, "putaway_logs").insert(row).execute())
+        if inserted:
+            return dict(inserted)
+    except Exception:
+        pass
+    return dict(row)
+
+
+def list_putaway(*, receipt_id: str = "") -> list[dict[str, Any]]:
+    rows = list(_MEMORY_PUTAWAY)
+    if receipt_id:
+        rows = [r for r in rows if str(r.get("receipt_id") or "") == receipt_id]
+    if _use_memory():
+        return [dict(r) for r in rows]
+    try:
+        client = get_hq_receive_supabase_client()
+        q = _table(client, "putaway_logs").select("*").order("stored_at", desc=True).limit(500)
+        if receipt_id:
+            q = q.eq("receipt_id", receipt_id)
+        return _rows(q.execute())
+    except Exception:
+        return [dict(r) for r in rows]
+
+
+# ---- Transport rounds (Service 1) ----
+_MEMORY_ROUNDS: dict[str, dict[str, Any]] = {}
+_MEMORY_ROUND_PHOTOS: list[dict[str, Any]] = []
+
+
+def create_transport_round(payload: dict[str, Any]) -> dict[str, Any]:
+    rid = str(payload.get("round_id") or _uuid.uuid4())
+    row = {
+        "round_id": rid,
+        "branch": payload.get("branch") or "HQ",
+        "box_count": payload.get("box_count"),
+        "note": payload.get("note"),
+        "received_by": payload.get("received_by"),
+        "received_by_id": payload.get("received_by_id"),
+        "received_at": payload.get("received_at") or _now(),
+        "status": payload.get("status") or "open",
+        "created_at": _now(),
+        "updated_at": _now(),
+    }
+    _MEMORY_ROUNDS[rid] = row
+    if _use_memory():
+        return dict(row)
+    try:
+        client = get_hq_receive_supabase_client()
+        inserted = _first(_table(client, "transport_rounds").insert(row).execute())
+        if inserted:
+            _MEMORY_ROUNDS[rid] = inserted
+            return dict(inserted)
+    except Exception:
+        pass
+    return dict(row)
+
+
+def get_transport_round(round_id: str) -> dict[str, Any]:
+    rid = str(round_id or "").strip()
+    if _use_memory():
+        row = _MEMORY_ROUNDS.get(rid)
+        if not row:
+            raise HqReceiveError("not_found", "ไม่พบรอบรับของ")
+        photos = [dict(p) for p in _MEMORY_ROUND_PHOTOS if str(p.get("round_id") or "") == rid]
+        out = dict(row)
+        out["photos"] = photos
+        return out
+    client = get_hq_receive_supabase_client()
+    row = _first(_table(client, "transport_rounds").select("*").eq("round_id", rid).limit(1).execute())
+    if not row:
+        raise HqReceiveError("not_found", "ไม่พบรอบรับของ")
+    row["photos"] = _rows(_table(client, "transport_round_photos").select("*").eq("round_id", rid).order("created_at").execute())
+    _MEMORY_ROUNDS[rid] = row
+    return dict(row)
+
+
+def list_transport_rounds(*, search: str = "", limit: int = 50) -> list[dict[str, Any]]:
+    rows = sorted(_MEMORY_ROUNDS.values(), key=lambda r: r.get("received_at") or "", reverse=True)
+    needle = (search or "").strip().lower()
+    if needle:
+        rows = [r for r in rows if needle in str(r.get("round_id") or "").lower() or needle in str(r.get("received_by") or "").lower()]
+    if _use_memory():
+        return [dict(r) for r in rows[:limit]]
+    try:
+        client = get_hq_receive_supabase_client()
+        q = _table(client, "transport_rounds").select("*").order("received_at", desc=True).limit(limit)
+        db_rows = _rows(q.execute())
+        if needle and db_rows:
+            db_rows = [r for r in db_rows if needle in str(r) or needle in str(r.get("received_by") or "").lower()]
+        return db_rows
+    except Exception:
+        return [dict(r) for r in rows[:limit]]
+
+
+def add_transport_photo(payload: dict[str, Any]) -> dict[str, Any]:
+    row = {
+        "photo_id": str(payload.get("photo_id") or _uuid.uuid4()),
+        "round_id": payload.get("round_id"),
+        "storage_path": payload.get("storage_path"),
+        "mime": payload.get("mime"),
+        "sha256": payload.get("sha256"),
+        "size_bytes": payload.get("size_bytes"),
+        "created_at": _now(),
+    }
+    _MEMORY_ROUND_PHOTOS.append(row)
+    if _use_memory():
+        return dict(row)
+    try:
+        client = get_hq_receive_supabase_client()
+        inserted = _first(_table(client, "transport_round_photos").insert(row).execute())
+        if inserted:
+            return dict(inserted)
+    except Exception:
+        pass
+    return dict(row)
