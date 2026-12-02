@@ -477,6 +477,17 @@ def handle_expense_cash_postback(
     if not row:
         return {"type": "text", "text": copy.not_found(code="?")}
     short = int(row["short_code"])
+    # Stale Flex cards live forever in LINE history. A late tap on a settled
+    # request must not open a fresh admin-note session or re-approve.
+    if str(row.get("status") or "") not in repos.OPEN_STATUSES:
+        # Use Thai label via STATUS_TH in already_done
+        return {
+            "type": "text",
+            "text": copy.already_done(
+                short_code=short,
+                status=str(row.get("status") or ""),
+            ),
+        }
     name = _display_name(access, line_user_id)
 
     if action == "approve":

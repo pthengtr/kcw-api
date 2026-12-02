@@ -323,6 +323,81 @@ def test_postback_prefix():
     assert not is_expense_cash_postback("kb_select:1")
 
 
+def test_stale_postback_on_settled_request_does_not_open_session():
+    from src.handlers.expense_cash import handle_expense_cash_postback
+
+    engine = MagicMock()
+    approver_access = {
+        "line_user_id": PHU_LINE_USER_ID,
+        "access_group": "exec",
+        "is_allowed": True,
+        "display_name": "PHU Nattapon W.",
+    }
+    settled_row = {
+        "id": "11111111-1111-1111-1111-111111111111",
+        "short_code": 7,
+        "status": "paid",
+    }
+    with (
+        patch(
+            "src.handlers.expense_cash.repos.get_by_id",
+            return_value=settled_row,
+        ),
+        patch(
+            "src.handlers.expense_cash.sessions.start_admin_note_session"
+        ) as start_note,
+        patch(
+            "src.handlers.expense_cash.approve_request"
+        ) as approve,
+    ):
+        for action in ("reject", "needs_info"):
+            out = handle_expense_cash_postback(
+                engine,
+                f"expense_cash:{action}:{settled_row['id']}",
+                line_user_id=PHU_LINE_USER_ID,
+                access=approver_access,
+            )
+            assert "#7" in out["text"]
+            assert "ถอนแล้ว" in out["text"]
+        start_note.assert_not_called()
+        approve.assert_not_called()
+
+
+def test_stale_postback_approve_on_settled_returns_settled():
+    from src.handlers.expense_cash import handle_expense_cash_postback
+
+    engine = MagicMock()
+    approver_access = {
+        "line_user_id": PHU_LINE_USER_ID,
+        "access_group": "exec",
+        "is_allowed": True,
+        "display_name": "PHU Nattapon W.",
+    }
+    settled_row = {
+        "id": "22222222-2222-2222-2222-222222222222",
+        "short_code": 9,
+        "status": "rejected",
+    }
+    with (
+        patch(
+            "src.handlers.expense_cash.repos.get_by_id",
+            return_value=settled_row,
+        ),
+        patch(
+            "src.handlers.expense_cash.approve_request"
+        ) as approve,
+    ):
+        out = handle_expense_cash_postback(
+            engine,
+            f"expense_cash:approve:{settled_row['id']}",
+            line_user_id=PHU_LINE_USER_ID,
+            access=approver_access,
+        )
+        assert "#9" in out["text"]
+        assert "ปฏิเสธ" in out["text"]
+        approve.assert_not_called()
+
+
 def test_synthetic_pos_bill_id():
     from src.expense_cash.tiger import is_expense_cash_pos_bill_id
 

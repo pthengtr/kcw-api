@@ -173,6 +173,11 @@ def bad_state(*, short_code: int, status: str) -> str:
     return f"คำขอ #{short_code} สถานะ {status} ทำรายการนี้ไม่ได้ครับ"
 
 
+def already_done(*, short_code: int, status: str) -> str:
+    label = STATUS_TH.get(str(status), str(status))
+    return f"คำขอ #{short_code} {label}แล้วครับ — ไม่ต้องดำเนินการอะไร 🙏"
+
+
 def voucher_failed(*, short_code: int, err: str) -> str:
     return (
         f"อนุมัติ #{short_code} แล้ว แต่สร้าง voucher ไม่สำเร็จครับ\n"
