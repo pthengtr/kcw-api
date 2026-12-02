@@ -32,6 +32,12 @@ Search / detail UI on `:8788` (`kcw-parts9-explorer`). Product discovery is read
 | Edit waiting qty | `PATCH /parts9/api/waiting/{iclow_id}` | ICLOW.QTY (รอสั่ง only) | stamp |
 | Upload / delete photos | `POST` / `DELETE .../images` | LINE image helpers (Supabase `pictures`) | Supabase creds |
 
+**จัดการสินค้า form** (compact, 2 columns): ยี่ห้อ|รุ่น, เบอร์แท้|เบอร์โรงงาน, ทุน|ราคา 1. Extras:
+
+- **ราคาอื่น** — `ICMAS.PRICE2..PRICE5` (slot order kept). `จัดการราคาอื่น (n)` expands only slots with a value; hidden slots can be added; `ล้าง` sends `null` → column set `NULL`. Absent keys are never touched. Cost (`COSTLAST/COSTNET`) is only written when `cost` is sent.
+- **หมายเหตุ** — `ICMAS.REMARKS` (ntext). Loaded via `remarks_text` in `GET /api/product/{bcode}`; the UI sends `remarks` only when edited.
+- **เบอร์เพิ่มเติม** — untyped extra part numbers in Supabase `catalog.product_extra_numbers` (migration `20261202090000`), sent as `extra_numbers: [...]` on `PUT`. Duplicates (case/dash/space-insensitive) within one BCODE, or equal to its PCODE/MCODE, are rejected. Search matches them like PCODE/MCODE. Search degrades to normal behaviour when Supabase is unreachable.
+
 **ใส่รอสั่งซื้อ** inserts a waiting ICLOW row immediately (even if on-hand is still above L). It does **not** stamp `ORDERED='Y'` — confirming an order stays on hq-po. If an unreceived ICLOW row already exists, the API returns `409 already_open` with `iclow_id`.
 
 Default waiting qty: body `qty` → else `QTYGET` if set (> 0) → else `max(L − QTYOH2, 1)` → else `1`.

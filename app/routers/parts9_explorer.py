@@ -82,6 +82,13 @@ class ProductUpdateBody(BaseModel):
     code1: str | None = None
     cost: float | None = None
     price1: float | None = None
+    # Explicit null clears the slot; omit the key to leave it unchanged.
+    price2: float | None = None
+    price3: float | None = None
+    price4: float | None = None
+    price5: float | None = None
+    remarks: str | None = None
+    extra_numbers: list[str] | None = None
 
 
 class QtyminBody(BaseModel):
