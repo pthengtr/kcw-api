@@ -1586,3 +1586,59 @@ def test_manage_form_is_compact_with_price_remarks_extras():
     assert "id='eRemarks'" in html and "rows='2'" in html
     assert "data-price-add" in html and "data-price-clear" in html
     assert "body.extra_numbers" in html and "body.remarks" in html
+
+
+def test_new_product_form_layout_copy_and_collapsed_extras():
+    html = page(user_name="t", site="hq", probes={}, can_see_cost=True)
+    # Reusable form + copy entry points.
+    assert "function productFormHtml(px)" in html
+    assert "คัดลอกข้อมูลจากสินค้าเดิม" in html
+    assert "คัดลอกเพื่อสร้างสินค้าใหม่" in html
+    # Field order (2 columns): code|unit, name, model|brand, pcode|mcode, vendor|code1, cost|price1, loc|L.
+    order = [
+        '"Bcode", "รหัสสินค้า *"', '"Ui", "หน่วย"', '"Descr", "ชื่อสินค้า *"',
+        '"Model", "รุ่น"', '"Brand", "ยี่ห้อ"', '"Pcode", "เบอร์แท้"', '"Mcode", "เบอร์โรงงาน"',
+        '"Vendor", "เจ้าหนี้"', '"Code1", "CODE1"', '"Cost", "ทุน"', '"Price1", "ราคาขาย 1"',
+        '"Loc", "ที่เก็บ"', '"L", "จุดสั่ง L"',
+    ]
+    pos = [html.index(o) for o in order]
+    assert pos == sorted(pos)
+    assert '"Cost", "ต้นทุน"' not in html
+    # Extras live in a collapsed <details>; auto-open when copied data fills them.
+    assert "<details class='pf-more'" in html and "more.open = hasMore" in html
+    # Copy never carries code / cost, L restarts at 0, duplicate code is checked first.
+    assert 'bcode: "", ui: p.ui1' in html and "qtymin: 0, remarks" in html
+    assert "/parts9/api/products/exists" in html
+
+
+def test_create_product_from_explorer_saves_extra_numbers(monkeypatch):
+    from src.parts9_explorer import writes
+
+    seen = {}
+
+    def fake_create(payload, actor=""):
+        seen["payload"] = payload
+        return {"bcode": "NEW1"}
+
+    monkeypatch.setattr(writes, "create_product", fake_create)
+    monkeypatch.setattr(
+        "src.parts9_explorer.extra_numbers.replace_extra_numbers",
+        lambda code, nums, actor="", client=None: nums,
+    )
+    out = writes.create_product_from_explorer(
+        {"bcode": "NEW1", "pcode": "P1", "extra_numbers": ["A1", " a2 "], "remarks": "x"}
+    )
+    assert out["extra_numbers"] == ["A1", "a2"]
+    assert "extra_numbers" not in seen["payload"]
+    assert seen["payload"]["remarks"] == "x"
+
+
+def test_create_product_from_explorer_rejects_extra_equal_to_pcode(monkeypatch):
+    from src.parts9_explorer import writes
+
+    monkeypatch.setattr(writes, "create_product", lambda *a, **k: pytest.fail("must not create"))
+    with pytest.raises(writes.ExplorerWriteError) as exc:
+        writes.create_product_from_explorer(
+            {"bcode": "NEW1", "pcode": "AB-1", "extra_numbers": ["ab 1"]}
+        )
+    assert exc.value.code == "duplicate_part_no"
