@@ -376,3 +376,15 @@ def test_draft_ui_has_delete_button():
     assert "deleteDraftBtn" in html
     assert "ลบฉบับร่าง" in html
     assert "/to-bill/api/invoices/${id}/delete" in html
+
+
+def test_invoice_list_is_sortable_table():
+    from src.to_bill.ui import page
+
+    html = page(user_name="tester")
+    assert 'class="inv-table"' in html
+    for label in ("เลขเอกสาร", "ประเภทเอกสาร", "วันที่เอกสาร", "ชื่อผู้ซื้อ", "เลข TAD อ้างอิง", "ยอดเงิน", "วิธีชำระ", "สถานะ"):
+        assert label in html
+    assert 'issued: "ออกแล้ว"' in html
+    assert 'listSort = {key: "date", dir: "desc"}' in html
+    assert "<article class=\"inv\">" not in html
