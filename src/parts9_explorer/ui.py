@@ -417,12 +417,12 @@ label.chk input { margin:0; flex-shrink:0; }
 .detail-main-row {
   display:grid; gap:.45rem .65rem; grid-template-columns:1fr; align-items:start;
 }
+/* Top: info + prices left, photos right (max 40%). No photos -> single full-width column. */
 @media (min-width:520px) {
-  .detail-main-row { grid-template-columns:minmax(0,1fr) auto; }
-  .detail-main-row > .photos-view {
-    grid-column:2; grid-row:1; justify-self:end; margin:0;
-  }
+  .detail-main-row.has-photos { grid-template-columns:minmax(0,1fr) minmax(0,40%); }
+  .detail-main-row.has-photos > .photos-view { grid-column:2; grid-row:1; }
 }
+.detail-main-full { min-width:0; }
 .detail-main-body { min-width:0; }
 .detail-main-body .prices { margin:.05rem 0 .3rem; }
 .detail-head {
@@ -439,8 +439,9 @@ label.chk input { margin:0; flex-shrink:0; }
 .detail-sec-lbl {
   margin:.3rem 0 .15rem; font-size:.7rem; font-weight:700; color:var(--muted);
 }
-.stock-kpis { display:grid; grid-template-columns:1fr 1fr; gap:.45rem; margin:.1rem 0 0; }
-@media (min-width:520px) { .stock-kpis { grid-template-columns:repeat(3,1fr); } }
+.stock-kpis { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.45rem; margin:.1rem 0 0; width:100%; }
+.stock-kpis > .stock-kpi:only-child { grid-column:1 / -1; }
+@media (max-width:519px) { .stock-kpi { padding:.45rem .4rem; } }
 .stock-kpi {
   background:var(--inset); border:1px solid var(--line); border-radius:.6rem;
   padding:.55rem .6rem; min-width:0;
@@ -455,8 +456,10 @@ label.chk input { margin:0; flex-shrink:0; }
 .stock-kpi.flag { border-color:var(--pend); }
 .badge.oem-y { background:var(--st-ok-bg); color:var(--ok); }
 .badge.oem-n { background:var(--st-wait-bg); color:var(--muted); }
-.photos-view { display:flex; gap:.3rem; overflow-x:auto; margin:0; }
-.photos-view img { height:76px; border-radius:.35rem; background:var(--inset); display:block; }
+.photos-view { display:flex; flex-wrap:nowrap; gap:.3rem; overflow-x:auto; margin:0; min-width:0; max-width:100%; padding-bottom:.15rem; }
+.photos-view img {
+  width:96px; height:96px; object-fit:cover; border-radius:.35rem; background:var(--inset); display:block;
+}
 .photo-thumb-btn {
   padding:0; border:0; background:transparent; border-radius:.35rem;
   cursor:zoom-in; line-height:0; flex:none;
@@ -2305,9 +2308,10 @@ function showP(i, opts) {
   };
   // Reorder/lot live under Tab การสั่งซื้อ — omit from main detail.
   // Right pane = 3 cards: main product / substitutes / insight+history.
+  const photosHtml = renderPhotosView(p);
   $("detail").innerHTML = "<div class='detail-stack'>"
     +"<div class='detail-card detail-card-main'>"
-    +"<div class='detail-main-row'>"
+    +"<div class='detail-main-row"+(photosHtml ? " has-photos" : "")+"'>"
     +"<div class='detail-main-body'>"
     +"<div class='detail-head'><h2>"+esc(p.bcode)+"</h2>"+waitBadge+oemBadge(p)
     +(p.do_not_restock?" <span class='badge'>ไม่สั่งเพิ่ม</span>":"")
@@ -2315,12 +2319,15 @@ function showP(i, opts) {
     +"<div class='detail-title'>"+esc(p.descr||"—")+"</div>"
     +(inlineFacts.length ? "<div class='detail-facts-inline'>"+inlineFacts.join("")+"</div>" : "")
     +"<div class='prices'>"+(fmtPrices(p.prices) || "<span class='meta'>—</span>")+"</div>"
+    +"</div>"
+    +photosHtml
+    +"</div>"
+    +"<div class='detail-main-full'>"
     +stockHtml
     +(moreFacts ? "<div class='detail-more'><div class='detail-sec-lbl'>รายละเอียดสินค้าอื่น ๆ</div>"+moreFacts+"</div>" : "")
     +"<div class='edit-bar'><button type='button' class='primary' id='manageProductBtn'>จัดการสินค้า</button></div>"
     +"</div>"
-    +renderPhotosView(p)
-    +"</div></div>"
+    +"</div>"
     +"<div class='detail-card detail-card-sub'>"
     +"<div class='detail-card-title'>สินค้าทดแทน</div>"
     +"<div id='subPanel'></div>"
