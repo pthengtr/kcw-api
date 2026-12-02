@@ -112,10 +112,22 @@ def queue_payload(*, status: str = "open") -> dict[str, Any]:
     """Unified รอจัดการ: follow_ups + CN awaiting + tx-invoice variance + anomalies."""
     items = db_v2.list_follow_ups(status=status)
     # Surface CN awaiting vendor doc as queue items too.
+    cn_ids: set[str] = set()
     for cn in db.list_credit_notes(status="awaiting_vendor_doc", limit=50):
+        cn_ids.add(str(cn.get("credit_note_id") or ""))
         items.append({"kind": "credit_note", "id": cn.get("credit_note_id"), "status": "open",
                       "payload": {"cn_billno": cn.get("cn_billno"), "is_vat": cn.get("is_vat"),
-                                  "aftertax": cn.get("aftertax")}, "created_at": cn.get("created_at")})
+                                  "aftertax": cn.get("aftertax"),
+                                  "source_pimas_billno": cn.get("source_pimas_billno"),
+                                  "vendor": cn.get("vendor_name") or cn.get("vendor_acctno")},
+                      "created_at": cn.get("created_at")})
+    # A follow-up already linked to a listed credit note is the same job — show once.
+    items = [
+        it for it in items
+        if it.get("kind") == "credit_note"
+        or not it.get("credit_note_id")
+        or str(it.get("credit_note_id")) not in cn_ids
+    ]
     for d in db.list_discrepancies(status="open", limit=50):
         items.append({"kind": "discrepancy", "id": d.get("discrepancy_id"), "status": "open",
                       "payload": {"bcode": d.get("bcode"), "kind": d.get("kind"), "detail": d.get("detail")},
@@ -132,9 +144,21 @@ def queue_payload(*, status: str = "open") -> dict[str, Any]:
             remaining = _remaining_for_receipt(str(r.get("receipt_id")))
             if remaining > 0.005:
                 items.append({"kind": "pending_tax_inv", "id": str(r.get("receipt_id")), "status": "open",
-                              "payload": {"short_id": r.get("short_id"), "remaining_net": remaining},
+                              "payload": {"short_id": r.get("short_id"), "remaining_net": remaining,
+                                          "vendor_acctno": full.get("vendor_acctno") or r.get("vendor_acctno"),
+                                          "vendor_name": r.get("vendor_name"),
+                                          "pimas_billno": r.get("pimas_billno")},
                               "created_at": full.get("updated_at")})
-    return {"queue": items, "count": len(items)}
+    # Never list the same job twice (same kind + id).
+    seen: set[tuple[str, str]] = set()
+    unique: list[dict[str, Any]] = []
+    for it in items:
+        key = (str(it.get("kind") or ""), str(it.get("id") or ""))
+        if key[1] and key in seen:
+            continue
+        seen.add(key)
+        unique.append(it)
+    return {"queue": unique, "count": len(unique)}
 
 
 def resolve_follow_up(fid: str, *, actor: str) -> dict[str, Any]:

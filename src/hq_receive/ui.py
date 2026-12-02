@@ -88,9 +88,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
   <div class="tabs">
     <button type="button" class="on" data-tab="receive">คีย์สินค้า</button>
     <button type="button" data-tab="queue">รอจัดการ</button>
-    <button type="button" data-tab="creditnotes">ใบลดหนี้</button>
     <button type="button" data-tab="stickers">บาร์โค้ด</button>
-    <button type="button" data-tab="issues">ผิดปกติ</button>
     <button type="button" data-tab="history">ประวัติ</button>
   </div>
   <div id="statusBar" class="panel" style="margin:10px 0 0;padding:10px 12px">กำลังสรุปงาน: รอพิมพ์ / รอเก็บ / เก็บบางส่วน / เสร็จแล้ว…</div>
@@ -224,27 +222,20 @@ dialog h3{margin:0 0 10px;font-size:16px}
   <section id="tab-queue" hidden>
     <div class="panel">
       <div class="bar">
-        <strong style="flex:1">รอจัดการ (คิวรวม)</strong>
+        <strong style="flex:1">รอจัดการ</strong>
+        <select id="queueKind">
+          <option value="">ทุกประเภทงาน</option>
+          <option value="credit_note">ใบลดหนี้รอเอกสาร</option>
+          <option value="pending_tax_inv">รอใบกำกับภาษี</option>
+          <option value="discrepancy">รายการผิดปกติ</option>
+          <option value="amount_variance">ส่วนต่างยอด</option>
+          <option value="other">อื่น ๆ</option>
+          <option value="credit_note_done">ใบลดหนี้ที่ครบแล้ว</option>
+        </select>
         <button type="button" class="ghost" id="btnQueue">รีเฟรช</button>
       </div>
-      <p class="meta">ใบลดหนี้รอเอกสาร · ส่วนต่างยอด (รอใบกำกับ) · ของเกิน/ผิด · ส่วนต่างยอด — จบในคิวเดียว</p>
+      <p class="meta">ใบลดหนี้ · รอใบกำกับภาษี · รายการผิดปกติ · ส่วนต่างยอด — รวมที่เดียว กรองตามประเภทงาน</p>
       <div id="queueList" class="list"></div>
-    </div>
-  </section>
-
-  <section id="tab-creditnotes" hidden>
-    <div class="panel">
-      <div class="bar">
-        <strong style="flex:1">ใบลดหนี้รอเอกสารจากเจ้าหนี้ (7KCCN)</strong>
-        <select id="cnStatusFilter">
-          <option value="awaiting_vendor_doc">รอเอกสาร</option>
-          <option value="completed">ครบแล้ว</option>
-          <option value="">ทั้งหมด</option>
-        </select>
-        <button type="button" class="ghost" id="btnCreditNotes">รีเฟรช</button>
-      </div>
-      <p class="meta">ลิงก์กับบิลซื้อ BN… · กรอกเลขที่และวันที่จริงเมื่อได้เอกสาร VAT จากเจ้าหนี้</p>
-      <div id="creditNoteList" class="list"></div>
     </div>
   </section>
 
@@ -261,13 +252,6 @@ dialog h3{margin:0 0 10px;font-size:16px}
       </div>
       <img id="stickerPreview" class="preview" hidden alt="preview"/>
       <div id="stickerJobs" class="list" style="margin-top:10px"></div>
-    </div>
-  </section>
-
-  <section id="tab-issues" hidden>
-    <div class="panel">
-      <div class="bar"><button type="button" class="ghost" id="btnIssues">รีเฟรช</button></div>
-      <div id="issueList" class="list"></div>
     </div>
   </section>
 
@@ -350,11 +334,9 @@ async function api(path, opts={}){
 
 function setTab(name){
   document.querySelectorAll('.tabs button').forEach(btn=> btn.classList.toggle('on', btn.dataset.tab === name));
-  ['receive','queue','creditnotes','stickers','issues','history'].forEach(t=> el('tab-'+t).hidden = t !== name);
+  ['receive','queue','stickers','history'].forEach(t=> el('tab-'+t).hidden = t !== name);
   if(name==='history') loadHistory();
-  if(name==='issues') loadIssues();
   if(name==='queue') loadQueue();
-  if(name==='creditnotes') loadCreditNotes();
   if(name==='stickers'){ renderStickerLines(); loadStickerJobs(); }
 }
 document.querySelectorAll('.tabs button').forEach(btn=> btn.addEventListener('click', ()=> setTab(btn.dataset.tab)));
@@ -368,24 +350,116 @@ async function loadStatusBar(){
     el('statusBar').textContent = `สรุปงาน: รอพิมพ์ ${c.waiting_print||0} · รอเก็บ ${c.waiting_store||0} · เก็บบางส่วน ${c.partial||0} · เสร็จแล้ว ${c.done||0}`;
   }catch(e){ /* status bar is advisory */ }
 }
+const KIND_LABEL = {
+  credit_note: 'ใบลดหนี้รอเอกสาร', pending_tax_inv: 'รอใบกำกับภาษี',
+  discrepancy: 'รายการผิดปกติ', amount_variance: 'ส่วนต่างยอด', other: 'อื่น ๆ'
+};
+function queueActionRow(row, it, kind){
+  const p = it.payload || {};
+  const done = ()=> loadQueue();
+  const fail = e=> showBanner(e.message||String(e), true);
+  if(kind === 'credit_note'){
+    row.querySelector('.act').innerHTML = `<div class="bar" style="margin-top:8px">
+        <input data-cnno placeholder="เลขที่ใบลดหนี้เจ้าหนี้" style="flex:1"/>
+        <input data-cndate type="date"/>
+        <button type="button" data-save>บันทึกเลขที่และวันที่</button></div>`;
+    row.querySelector('[data-save]').onclick = async ()=>{
+      const no = row.querySelector('[data-cnno]').value.trim();
+      const dt = row.querySelector('[data-cndate]').value || null;
+      try{
+        await api('/credit-notes/' + encodeURIComponent(it.id) + '/vendor-doc', {
+          method:'POST', body: JSON.stringify({vendor_cn_no: no, vendor_cn_date: dt})});
+        showBanner('บันทึกเลขใบลดหนี้เจ้าหนี้แล้ว · ' + no);
+        done();
+      }catch(e){ fail(e); }
+    };
+  }else if(kind === 'pending_tax_inv'){
+    const rem = Number(p.remaining_net||0);
+    row.querySelector('.act').innerHTML = `<div class="bar" style="margin-top:8px">
+        <input data-tno placeholder="เลขที่ใบกำกับภาษี" style="flex:1"/>
+        <input data-tdate type="date" title="วันที่ใบกำกับ"/>
+        <input data-tnet type="number" step="0.01" value="${rem.toFixed(2)}" style="width:7rem" title="ยอดสุทธิ"/>
+        <button type="button" data-save>รับใบกำกับภาษี</button></div>`;
+    row.querySelector('[data-save]').onclick = async ()=>{
+      const no = row.querySelector('[data-tno]').value.trim();
+      const net = Number(row.querySelector('[data-tnet]').value||0);
+      const vat = Math.round((net - net/1.07)*100)/100;
+      try{
+        await api('/tax-invoices', {method:'POST', body: JSON.stringify({
+          vendor_acctno: p.vendor_acctno || '', tax_inv_no: no,
+          tax_inv_date: row.querySelector('[data-tdate]').value || null,
+          received_date: new Date().toISOString().slice(0,10),
+          doc_base: Math.round((net-vat)*100)/100, doc_vat: vat, doc_net: net,
+          receipt_ids: [String(it.id)]})});
+        showBanner('รับใบกำกับภาษีแล้ว · ' + no);
+        done();
+      }catch(e){ fail(e); }
+    };
+  }else if(kind === 'discrepancy'){
+    row.querySelector('.act').innerHTML = `<div class="bar" style="margin-top:8px">
+        <button type="button" class="ghost" data-review>ตรวจสอบรายการ</button></div>
+        <div class="meta" data-detail hidden></div>`;
+    row.querySelector('[data-review]').onclick = ()=>{
+      const d = row.querySelector('[data-detail]');
+      d.textContent = JSON.stringify(p.detail||{});
+      d.hidden = !d.hidden;
+    };
+  }else{
+    const label = kind === 'amount_variance' ? 'ตรวจส่วนต่างยอดแล้ว' : 'ดำเนินการแล้ว';
+    row.querySelector('.act').innerHTML = `<div class="bar" style="margin-top:8px"><button type="button" class="ghost" data-resolve>${label}</button></div>`;
+    row.querySelector('[data-resolve]').onclick = async ()=>{
+      try{ await api('/queue/' + encodeURIComponent(it.id) + '/resolve', {method:'POST', body:'{}'}); done(); }
+      catch(e){ fail(e); }
+    };
+  }
+}
+function queueSummary(it, kind){
+  const p = it.payload || {};
+  if(kind === 'credit_note')
+    return `${esc(p.cn_billno||'-')}${p.is_vat?' · VAT':''}${p.source_pimas_billno?' · บิลซื้อ '+esc(p.source_pimas_billno):''}${p.vendor?' · '+esc(p.vendor):''} · สุทธิ ${money(p.aftertax)}`;
+  if(kind === 'pending_tax_inv')
+    return `ใบส่งของ ${esc(p.short_id||it.id)}${p.vendor_name?' · '+esc(p.vendor_name):''} · ค้างใบกำกับ ${money(p.remaining_net)}`;
+  if(kind === 'discrepancy')
+    return `${esc(p.kind||'')} · ${esc(p.bcode||'-')}`;
+  return esc(JSON.stringify(p));
+}
 async function loadQueue(){
   try{
-    const data = await api('/queue?status=open');
+    const kind = el('queueKind').value;
     const box = el('queueList');
     box.innerHTML = '';
-    (data.queue||[]).forEach(it=>{
-      const row = document.createElement('div');
-      row.className = 'row';
-      row.innerHTML = `<div style="flex:1"><span class="chip mismatch">${esc(it.kind||'')}</span> <span class="meta">${esc(it.status||'')}</span>
-        <div class="meta">${esc(JSON.stringify(it.payload||{}))}</div></div>
-        <button type="button" class="ghost">จบงาน</button>`;
-      row.querySelector('button').onclick = async ()=>{
-        try{ await api('/queue/' + encodeURIComponent(it.id) + '/resolve', {method:'POST', body:'{}'}); loadQueue(); }
-        catch(e){ showBanner(e.message||String(e), true); }
-      };
-      box.appendChild(row);
-    });
-    if(!(data.queue||[]).length) box.innerHTML = '<div class="meta">ไม่มีงานค้างในคิว</div>';
+    let n = 0;
+    if(kind === 'credit_note_done'){
+      const data = await api('/credit-notes?status=completed');
+      (data.credit_notes||[]).forEach(cn=>{
+        n++;
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.innerHTML = `<div style="flex:1"><span class="chip ok">ครบแล้ว</span> <strong>${esc(cn.cn_billno||'-')}</strong>
+          <div class="meta">บิลซื้อ ${esc(cn.source_pimas_billno||'-')} · ${esc(cn.vendor_name||cn.vendor_acctno||'')} · สุทธิ ${money(cn.aftertax)}
+          ${cn.vendor_cn_no?(' · เลขเจ้าหนี้ '+esc(cn.vendor_cn_no)+(cn.vendor_cn_date?' · '+esc(cn.vendor_cn_date):'')):''}</div></div>`;
+        box.appendChild(row);
+      });
+    }else{
+      const data = await api('/queue?status=open');
+      const seen = new Set();
+      (data.queue||[]).forEach(it=>{
+        const k = it.kind || 'other';
+        const group = KIND_LABEL[k] ? k : 'other';
+        if(kind && kind !== group) return;
+        const key = k + ':' + (it.id||'');
+        if(it.id && seen.has(key)) return;
+        seen.add(key);
+        n++;
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.innerHTML = `<div style="flex:1"><span class="chip mismatch">${esc(KIND_LABEL[group])}</span>
+          <span class="meta">${queueSummary(it, group)}</span><div class="act"></div></div>`;
+        queueActionRow(row, it, group);
+        box.appendChild(row);
+      });
+    }
+    if(!n) box.innerHTML = '<div class="meta">ไม่มีงานค้างตามตัวกรองนี้</div>';
   }catch(e){ showBanner(e.message||String(e), true); }
 }
 
@@ -836,52 +910,9 @@ async function confirmDraft(){
       .map(ln => ({...ln, selected: true, qty: Math.max(0, Math.round(Number(ln.qty)||0))}));
     el('btnToStickers').disabled = state.stickerSource.length === 0;
     if(cn && (cn.status === 'awaiting_vendor_doc' || (w.credit_note||{}).is_vat)){
-      /* keep receive panel; operator can open credit-notes tab */
+      /* keep receive panel; operator handles it in the รอจัดการ tab */
     }
   }catch(e){ el('draftErr').hidden=false; el('draftErr').textContent=e.message||String(e); }
-}
-
-async function loadCreditNotes(){
-  const st = el('cnStatusFilter').value;
-  const q = st ? ('?status=' + encodeURIComponent(st)) : '';
-  const data = await api('/credit-notes' + q);
-  const box = el('creditNoteList');
-  box.innerHTML = '';
-  (data.credit_notes||[]).forEach(cn=>{
-    const row = document.createElement('div');
-    row.className = 'row';
-    const awaiting = cn.status === 'awaiting_vendor_doc';
-    row.innerHTML = `<div style="flex:1">
-        <div><strong>${cn.cn_billno||'-'}</strong>
-          <span class="chip ${awaiting?'mismatch':'ok'}">${awaiting?'รอเอกสาร':'ครบแล้ว'}</span>
-          ${cn.is_vat?'<span class="chip">VAT</span>':''}
-        </div>
-        <div class="meta">บิลซื้อ ${cn.source_pimas_billno||'-'} · ${cn.vendor_name||cn.vendor_acctno||''}
-          · สุทธิ ${money(cn.aftertax)} · รายการ ${(cn.lines||[]).length}</div>
-        ${cn.vendor_cn_no?('<div class="meta">เลขเจ้าหนี้ '+cn.vendor_cn_no+(cn.vendor_cn_date?' · '+cn.vendor_cn_date:'')+'</div>'):''}
-        ${awaiting?`<div class="bar" style="margin-top:8px">
-          <input data-cnno placeholder="เลขที่ใบลดหนี้เจ้าหนี้" style="flex:1"/>
-          <input data-cndate type="date"/>
-          <button type="button" data-save>บันทึก</button>
-        </div>`:''}
-      </div>`;
-    const saveBtn = row.querySelector('button[data-save]');
-    if(saveBtn){
-      saveBtn.onclick = async ()=>{
-        const no = row.querySelector('[data-cnno]').value.trim();
-        const dt = row.querySelector('[data-cndate]').value || null;
-        try{
-          await api('/credit-notes/' + cn.credit_note_id + '/vendor-doc', {
-            method:'POST', body: JSON.stringify({vendor_cn_no: no, vendor_cn_date: dt})
-          });
-          showBanner('บันทึกเลขใบลดหนี้เจ้าหนี้แล้ว · ' + no);
-          loadCreditNotes();
-        }catch(e){ showBanner(e.message||String(e), true); }
-      };
-    }
-    box.appendChild(row);
-  });
-  if(!(data.credit_notes||[]).length) box.innerHTML = '<div class="meta">ไม่มีใบลดหนี้ตามตัวกรองนี้</div>';
 }
 
 async function runExtract(){
@@ -1009,20 +1040,6 @@ async function loadHistory(){
   if(!(data.receipts||[]).length) box.innerHTML = '<div class="meta">ยังไม่มีประวัติ</div>';
 }
 
-async function loadIssues(){
-  const data = await api('/discrepancies?status=open');
-  const box = el('issueList');
-  box.innerHTML = '';
-  (data.discrepancies||[]).forEach(d=>{
-    const row = document.createElement('div');
-    row.className = 'row';
-    row.innerHTML = `<div style="flex:1"><div><span class="chip mismatch">${d.kind}</span> <strong>${d.bcode||'-'}</strong></div>
-      <div class="meta">${JSON.stringify(d.detail||{})}</div></div>`;
-    box.appendChild(row);
-  });
-  if(!(data.discrepancies||[]).length) box.innerHTML = '<div class="meta">ไม่มีรายการผิดปกติค้างอยู่</div>';
-}
-
 el('btnVendors').onclick = ()=> loadVendors().catch(e=> showBanner(e.message, true));
 el('vendorQ').addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); el('btnVendors').click(); }});
 el('btnReloadPos').onclick = ()=> loadOpenPos().catch(e=> showBanner(e.message, true));
@@ -1039,9 +1056,7 @@ el('btnSaveDraft').onclick = ()=> saveDraft();
 el('btnConfirm').onclick = ()=> confirmDraft();
 el('btnToStickers').onclick = ()=> setTab('stickers');
 el('btnHistory').onclick = ()=> loadHistory().catch(e=> showBanner(e.message, true));
-el('btnIssues').onclick = ()=> loadIssues().catch(e=> showBanner(e.message, true));
-el('btnCreditNotes').onclick = ()=> loadCreditNotes().catch(e=> showBanner(e.message, true));
-el('cnStatusFilter').onchange = ()=> loadCreditNotes().catch(e=> showBanner(e.message, true));
+el('queueKind').onchange = ()=> loadQueue().catch(e=> showBanner(e.message, true));
 el('btnPreview').onclick = ()=> previewStickers().catch(e=> showBanner(e.message, true));
 el('btnPrintDl').onclick = ()=> printStickers('download').catch(e=> showBanner(e.message, true));
 el('btnPrintLan').onclick = ()=> printStickers('print').catch(e=> showBanner(e.message, true));

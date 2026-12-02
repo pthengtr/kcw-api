@@ -206,3 +206,23 @@ def test_routers_auth_cookies_and_v2_receipt_fields(monkeypatch):
     assert body["calc_mode"] == "reverse"
     assert abs(body["net"] - 1661.75) < 0.02
     assert body["lines"][0]["free_qty"] == 1
+
+
+def test_queue_payload_dedupes_and_ui_has_four_tabs():
+    cn = {"credit_note_id": "cn1", "cn_billno": "7KCCN1", "aftertax": 10}
+    with patch.object(doctax.db_v2, "list_follow_ups", return_value=[
+        {"kind": "other", "id": "f1", "credit_note_id": "cn1"},
+        {"kind": "amount_variance", "id": "f2", "credit_note_id": None},
+        {"kind": "amount_variance", "id": "f2", "credit_note_id": None},
+    ]), patch.object(doctax.db, "list_credit_notes", return_value=[cn, cn]), \
+            patch.object(doctax.db, "list_discrepancies", return_value=[]), \
+            patch.object(doctax.db, "list_history", return_value=[]):
+        out = doctax.queue_payload()
+    assert [(i["kind"], i["id"]) for i in out["queue"]] == [
+        ("amount_variance", "f2"), ("credit_note", "cn1")]
+
+    from src.hq_receive.ui import _HTML
+
+    assert _HTML.count('data-tab="') == 4
+    for label in ("คีย์สินค้า", "รอจัดการ", "บาร์โค้ด", "ประวัติ"):
+        assert label in _HTML.split('<div class="tabs">')[1].split("</div>")[0]
