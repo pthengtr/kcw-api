@@ -212,6 +212,10 @@ main { max-width:1120px; margin:0 auto; padding:var(--space-page-y) var(--space-
 table { width:100%; border-collapse:collapse; min-width:40rem; }
 th, td { padding:.85rem .75rem; text-align:left; border-bottom:1px solid var(--line); font-size:.9rem; }
 th { font-size:.75rem; color:var(--muted); font-weight:600; letter-spacing:.02em; }
+th.sortable { cursor:pointer; user-select:none; white-space:nowrap; }
+th.sortable:hover { color:var(--text, inherit); }
+th.sortable .sort-ico { display:inline-block; margin-left:.3rem; opacity:.35; font-size:.7rem; }
+th.sortable.sorted .sort-ico { opacity:1; }
 td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
 .linkish {
   background:none; border:0; color:var(--acc); font-weight:600; padding:0; width:auto;
@@ -1082,10 +1086,10 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
         <table>
           <thead>
             <tr>
-              <th>เลขใบเสร็จรับเงิน</th>
+              <th class="sortable" data-vsort="voucno" tabindex="0" role="button" title="คลิกเพื่อเรียงลำดับ">เลขใบเสร็จรับเงิน<span class="sort-ico"></span></th>
               <th>รหัสลูกหนี้</th>
               <th>เลขใบวางบิล</th>
-              <th>วันที่รับเงิน</th>
+              <th class="sortable" data-vsort="date" tabindex="0" role="button" title="คลิกเพื่อเรียงลำดับ">วันที่รับเงิน<span class="sort-ico"></span></th>
               <th>หมายเหตุ</th>
               <th class="num">ยอดรับ (บาท)</th>
               <th>วิธีรับชำระ</th>
@@ -1380,6 +1384,7 @@ let byApPage = 1;
 let voucherPageSize = 10;
 let pendingBucket = 'all';
 let voucherProofBucket = 'all';
+let voucherSort = {key: 'voucno', dir: 'desc'};
 let detailRow = null;
 let detailPayload = null;
 let proofVerifyResult = null;
@@ -1947,7 +1952,15 @@ function filteredVouchers() {
     }
     return true;
   });
-  rows.sort((a, b) => String(voucDate(b)).localeCompare(String(voucDate(a))) || String(b.voucno||'').localeCompare(String(a.voucno||'')));
+  const dirMul = voucherSort.dir === 'asc' ? 1 : -1;
+  const cmpVouc = (a, b) => String(a.voucno || '').localeCompare(String(b.voucno || ''), undefined, {numeric: true});
+  const cmpDate = (a, b) => String(voucDate(a)).localeCompare(String(voucDate(b)));
+  rows.sort((a, b) => {
+    const primary = voucherSort.key === 'date' ? cmpDate(a, b) : cmpVouc(a, b);
+    if (primary) return primary * dirMul;
+    const second = voucherSort.key === 'date' ? cmpVouc(a, b) : cmpDate(a, b);
+    return second * dirMul;
+  });
   return rows;
 }
 function voucherRowActions(r) {
@@ -1965,8 +1978,30 @@ function voucherRowActions(r) {
       <button type="button" class="btn sm outline" data-print="${esc(keyOf(r))}">พิมพ์</button>
     </div>`;
 }
+function renderVoucherSortIcons() {
+  document.querySelectorAll('th[data-vsort]').forEach(th => {
+    const on = th.dataset.vsort === voucherSort.key;
+    th.classList.toggle('sorted', on);
+    th.setAttribute('aria-sort', on ? (voucherSort.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+    const ico = th.querySelector('.sort-ico');
+    if (ico) ico.textContent = on ? (voucherSort.dir === 'asc' ? '▲' : '▼') : '↕';
+  });
+}
+function toggleVoucherSort(key) {
+  if (voucherSort.key === key) voucherSort.dir = voucherSort.dir === 'asc' ? 'desc' : 'asc';
+  else voucherSort = {key, dir: 'desc'};
+  voucherPage = 1;
+  renderVouchers();
+}
+document.querySelectorAll('th[data-vsort]').forEach(th => {
+  th.addEventListener('click', () => toggleVoucherSort(th.dataset.vsort));
+  th.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleVoucherSort(th.dataset.vsort); }
+  });
+});
 function renderVouchers() {
   renderVoucherProofKpis();
+  renderVoucherSortIcons();
   const all = filteredVouchers();
   const pg = slicePage(all, voucherPage, voucherPageSize);
   voucherPage = pg.page;
