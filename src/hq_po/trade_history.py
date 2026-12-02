@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -15,6 +17,13 @@ from src.hq_po.guards import HqPoError
 _BANGKOK = ZoneInfo("Asia/Bangkok")
 _ALLOWED_MONTHS = {0, 3, 6, 12, 24}
 _ROW_LIMIT = 80
+_log = logging.getLogger(__name__)
+# The Supabase warehouse only keeps a rolling window of bills (HQ ~2 years, SYP sales
+# less). Older lines are read live from PARTS9 so history is not cut off.
+_FLOOR_TTL_SEC = 3600
+_floor_cache: dict[str, tuple[float, str | None]] = {}
+# Sales docs that are not real sales (match curated BILLTYPE_STD / SA filter).
+_NON_SALE_PREFIXES = ("TF", "3TF", "TFV", "3TFV", "DN", "3DN", "TAR", "3TAR", "SA", "3SA")
 
 
 def _num(value: Any) -> float | None:
@@ -140,6 +149,13 @@ def _purchase_warehouse(bcode: str, *, months: int) -> dict[str, Any]:
         rows = [_clean_row(dict(r)) for r in conn.execute(
             sql, {"bcode": bcode, "since": since or "", "lim": _ROW_LIMIT}
         ).mappings()]
+    rows = _backfill_live(
+        rows,
+        floor_key="hq_purchase",
+        floor_sql=text('select min(trim("BILLDATE")) from raw_kcw.raw_hq_pidet_purchase_lines'),
+        since=since,
+        fetch=lambda before, lim: _purchase_live(bcode, "hq", since, before, lim),
+    )
     return {
         "kind": "purchase",
         "site": "hq",
@@ -202,6 +218,18 @@ def _sales_warehouse(bcode: str, *, branch: str, months: int) -> dict[str, Any]:
             sql,
             {"bcode": bcode, "branch": branch, "since": since or "", "lim": _ROW_LIMIT},
         ).mappings()]
+    site_l = "syp" if branch == "SYP" else "hq"
+    rows = _backfill_live(
+        rows,
+        floor_key=f"{site_l}_sales",
+        floor_sql=text(
+            'select min(trim("BILLDATE")) from curated_kcw.fact_sales_all '
+            'where upper(trim(coalesce("BRANCH", \'\'))) = :branch'
+        ),
+        floor_params={"branch": branch},
+        since=since,
+        fetch=lambda before, lim: _sales_live(bcode, site_l, since, before, lim),
+    )
     return {
         "kind": "sales",
         "site": "syp" if branch == "SYP" else "hq",
@@ -304,35 +332,9 @@ def _sales_bill_warehouse(billno: str, *, branch: str, bcode: str = "") -> dict[
 
 
 def _purchase_parts9(bcode: str, *, site: str, months: int) -> dict[str, Any]:
-    from src.parts9_explorer.db import get_site_engine
-
     since = _since(months)
-    sql = text(
-        """
-        SELECT TOP 80
-          LTRIM(RTRIM(CONVERT(nvarchar(40), d.BILLDATE))) AS billdate,
-          LTRIM(RTRIM(CONVERT(nvarchar(40), d.BILLNO))) AS billno,
-          LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(h.ACCTNO, '')))) AS acctno,
-          LTRIM(RTRIM(CONVERT(nvarchar(120), COALESCE(h.ACCTNAME, '')))) AS acctname,
-          CONVERT(float, d.QTY) AS qty,
-          CONVERT(float, d.PRICE) AS price,
-          CONVERT(float, d.AMOUNT) AS amount
-        FROM dbo.PIDET d
-        LEFT JOIN dbo.PIMAS h
-          ON LTRIM(RTRIM(h.BILLNO)) = LTRIM(RTRIM(d.BILLNO))
-        WHERE LTRIM(RTRIM(d.BCODE)) = :bcode
-          AND (
-                :since = ''
-                OR LTRIM(RTRIM(CONVERT(nvarchar(40), d.BILLDATE))) >= :since
-              )
-        ORDER BY d.BILLDATE DESC, d.BILLNO DESC
-        """
-    )
     try:
-        with get_site_engine(site).connect() as conn:
-            rows = [_clean_row(dict(r)) for r in conn.execute(
-                sql, {"bcode": bcode, "since": since or ""}
-            ).mappings()]
+        rows = _purchase_live(bcode, site, since, None, _ROW_LIMIT)
     except Exception as exc:
         raise HqPoError("vendor_mismatch", "อ่านประวัติซื้อไม่ได้") from exc
     return {
@@ -343,6 +345,145 @@ def _purchase_parts9(bcode: str, *, site: str, months: int) -> dict[str, Any]:
         "rows": rows,
         "total": len(rows),
     }
+
+
+def _day(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+def _live_where(
+    col: str, since: str | None, before: datetime | None
+) -> tuple[str, dict[str, Any]]:
+    clause, params = "", {}
+    since_dt = _day(since)
+    if since_dt is not None:
+        clause += f" AND {col} >= :since"
+        params["since"] = since_dt
+    if before is not None:
+        clause += f" AND {col} < :before"
+        params["before"] = before
+    return clause, params
+
+
+def _purchase_live(
+    bcode: str, site: str, since: str | None, before: datetime | None, lim: int
+) -> list[dict[str, Any]]:
+    """Purchase lines (PIDET) read live from PARTS9; newest first."""
+    from src.parts9_explorer.db import get_site_engine
+
+    extra, params = _live_where("d.BILLDATE", since, before)
+    sql = text(
+        f"""
+        SELECT TOP {int(lim)}
+          d.BILLDATE AS billdate,
+          LTRIM(RTRIM(CONVERT(nvarchar(40), d.BILLNO))) AS billno,
+          LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(h.ACCTNO, '')))) AS acctno,
+          LTRIM(RTRIM(CONVERT(nvarchar(120), COALESCE(h.ACCTNAME, '')))) AS acctname,
+          CONVERT(float, d.QTY) AS qty,
+          CONVERT(float, d.PRICE) AS price,
+          CONVERT(float, d.AMOUNT) AS amount
+        FROM dbo.PIDET d WITH (NOLOCK)
+        LEFT JOIN dbo.PIMAS h WITH (NOLOCK)
+          ON d.BILLNO = h.BILLNO
+         AND d.BILLDATE = h.BILLDATE
+         AND d.BILLTYPE = h.BILLTYPE
+         AND d.JOURMODE = h.JOURMODE
+        WHERE LTRIM(RTRIM(d.BCODE)) = :bcode
+          AND UPPER(LTRIM(RTRIM(COALESCE(d.CANCELED, '')))) <> 'Y'
+          AND LTRIM(RTRIM(COALESCE(d.JOURMODE, ''))) <> '0'{extra}
+        ORDER BY d.BILLDATE DESC, d.BILLNO DESC
+        """
+    )
+    with get_site_engine(site).connect() as conn:
+        return [_clean_row(dict(r)) for r in conn.execute(
+            sql, {"bcode": bcode, **params}
+        ).mappings()]
+
+
+def _sales_live(
+    bcode: str, site: str, since: str | None, before: datetime | None, lim: int
+) -> list[dict[str, Any]]:
+    """Sales lines (SIDET) read live from PARTS9; no cost, newest first."""
+    from src.parts9_explorer.db import get_site_engine
+
+    extra, params = _live_where("m.BILLDATE", since, before)
+    skip = "".join(
+        f" AND LTRIM(RTRIM(m.BILLNO)) NOT LIKE '{p}%'" for p in _NON_SALE_PREFIXES
+    )
+    sql = text(
+        f"""
+        SELECT TOP {int(lim)}
+          m.BILLDATE AS billdate,
+          LTRIM(RTRIM(CONVERT(nvarchar(40), m.BILLNO))) AS billno,
+          LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(m.ACCTNO, '')))) AS acctno,
+          LTRIM(RTRIM(CONVERT(nvarchar(120), COALESCE(m.ACCTNAME, '')))) AS acctname,
+          CONVERT(float, d.QTY) AS qty,
+          CONVERT(float, d.PRICE) AS price,
+          CONVERT(float, d.AMOUNT) AS amount
+        FROM dbo.SIDET d WITH (NOLOCK)
+        INNER JOIN dbo.SIMAS m WITH (NOLOCK)
+          ON d.BILLNO = m.BILLNO
+         AND d.BILLDATE = m.BILLDATE
+         AND d.BILLTYPE = m.BILLTYPE
+         AND d.JOURMODE = m.JOURMODE
+        WHERE LTRIM(RTRIM(d.BCODE)) = :bcode
+          AND UPPER(LTRIM(RTRIM(COALESCE(m.CANCELED, '')))) <> 'Y'
+          AND LTRIM(RTRIM(COALESCE(m.JOURMODE, ''))) <> '0'{skip}{extra}
+        ORDER BY m.BILLDATE DESC, m.BILLNO DESC
+        """
+    )
+    with get_site_engine(site).connect() as conn:
+        return [_clean_row(dict(r)) for r in conn.execute(
+            sql, {"bcode": bcode, **params}
+        ).mappings()]
+
+
+def _warehouse_floor(key: str, floor_sql: Any, params: dict[str, Any] | None) -> str | None:
+    """Oldest BILLDATE the warehouse holds for this feed (cached)."""
+    now = time.monotonic()
+    hit = _floor_cache.get(key)
+    if hit and now - hit[0] < _FLOOR_TTL_SEC:
+        return hit[1]
+    with get_engine().connect() as conn:
+        value = conn.execute(floor_sql, params or {}).scalar()
+    floor = str(value or "").strip()[:10] or None
+    _floor_cache[key] = (now, floor)
+    return floor
+
+
+def _backfill_live(
+    rows: list[dict[str, Any]],
+    *,
+    floor_key: str,
+    floor_sql: Any,
+    since: str | None,
+    fetch: Any,
+    floor_params: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Append lines older than the warehouse window from live PARTS9.
+
+    Only runs when the warehouse did not already fill the row limit; a failing or
+    unreachable PARTS9 leaves the warehouse rows untouched.
+    """
+    if len(rows) >= _ROW_LIMIT:
+        return rows
+    try:
+        floor = _warehouse_floor(floor_key, floor_sql, floor_params)
+        before = _day(floor)
+        if before is None:
+            return rows
+        if since and since >= floor:
+            return rows
+        older = fetch(before, _ROW_LIMIT - len(rows))
+    except Exception:
+        _log.warning("live history backfill failed (%s)", floor_key, exc_info=True)
+        return rows
+    return rows + older
 
 
 def _purchase_bill_parts9(billno: str, *, site: str, bcode: str = "") -> dict[str, Any]:
