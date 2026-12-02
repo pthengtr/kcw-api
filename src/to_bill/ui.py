@@ -17,7 +17,7 @@ button, .btn, input, select, textarea { font: inherit; color: inherit; }
 header { display:flex; justify-content:space-between; gap:12px; align-items:center; padding:14px 16px; background:#fff; border-bottom:3px solid #9b1c2c; }
 h1 { margin:0; font-size:20px; }
 header p { margin:2px 0 0; color:#667085; font-size:13px; }
-main { max-width:1100px; margin:0 auto; padding:16px; display:grid; gap:14px; }
+main { max-width:1280px; margin:0 auto; padding:16px; display:grid; gap:14px; }
 .panel { background:#fff; border:1px solid #e4e7ec; border-radius:12px; padding:14px; }
 .row { display:flex; gap:8px; flex-wrap:wrap; }
 input, select, textarea, button { font:inherit; }
@@ -36,6 +36,18 @@ button:disabled { opacity:.55; cursor:default; }
 .lines { width:100%; border-collapse:collapse; font-size:13px; }
 .lines th, .lines td { border-bottom:1px solid #eaecf0; padding:6px 4px; text-align:left; vertical-align:top; }
 .num { text-align:right; white-space:nowrap; }
+.table-wrap { overflow-x:auto; -webkit-overflow-scrolling:touch; margin-top:8px; }
+.inv-table { width:100%; border-collapse:collapse; font-size:13px; min-width:46rem; }
+.inv-table th, .inv-table td { border-bottom:1px solid #eaecf0; padding:7px 8px; text-align:left; vertical-align:middle; }
+.inv-table th { background:#f9fafb; color:#475467; font-weight:600; white-space:nowrap; }
+.inv-table th.num, .inv-table td.num { text-align:right; font-variant-numeric:tabular-nums; }
+.inv-table th.sortable { cursor:pointer; user-select:none; }
+.inv-table th.sortable:hover { color:#111; }
+.inv-table .sort-ico { display:inline-block; margin-left:.3rem; opacity:.35; font-size:.7rem; }
+.inv-table th.sorted .sort-ico { opacity:1; }
+.inv-table td .chip { margin-right:0; white-space:nowrap; }
+.inv-table a.doc-link { white-space:nowrap; }
+.inv-table tbody tr:hover { background:#fafafa; }
 .banner { background:#fef0c7; border-radius:8px; padding:8px 10px; margin-bottom:10px; }
 .err { color:#b42318; }
 .field { display:grid; gap:4px; margin-bottom:8px; font-size:14px; }
@@ -392,6 +404,82 @@ function kindLabel(kind) {
   if (kind === "to") return "ใบกำกับ";
   return "เอกสาร";
 }
+const STATUS_LABELS = {draft: "ฉบับร่าง", issued: "ออกแล้ว", void: "ยกเลิก"};
+const STATUS_CLASSES = {draft: "warn", issued: "ok", void: "bad"};
+function statusLabel(status) { return STATUS_LABELS[status] || status || ""; }
+function payLabel(row) {
+  if (row.pay_via === "platform") return "ชำระผ่านแพลตฟอร์ม";
+  if (row.pay_via === "cod") return "เก็บเงินปลายทาง (COD)";
+  return "—";
+}
+function docDate(row) { return String(row.issued_at || row.created_at || row.bill_date || "").slice(0, 10); }
+function docSortStamp(row) { return String(row.issued_at || row.created_at || row.bill_date || ""); }
+const LIST_COLUMNS = [
+  {key: "docno", label: "เลขเอกสาร", sortable: true},
+  {key: "kind", label: "ประเภทเอกสาร"},
+  {key: "date", label: "วันที่เอกสาร", sortable: true},
+  {key: "buyer", label: "ชื่อผู้ซื้อ", sortable: true},
+  {key: "tad", label: "เลข TAD อ้างอิง", sortable: true},
+  {key: "amount", label: "ยอดเงิน", sortable: true, num: true},
+  {key: "pay", label: "วิธีชำระ"},
+  {key: "status", label: "สถานะ"}
+];
+let listRows = [];
+let listHeading = "";
+let listEmpty = "";
+let listSort = {key: "date", dir: "desc"};
+function listSortValue(row, key) {
+  if (key === "docno") return String(row.docno || row.tad_billno || "");
+  if (key === "date") return docSortStamp(row);
+  if (key === "buyer") return String(row.customer_name || "");
+  if (key === "tad") return String(row.tad_billno || "");
+  if (key === "amount") return Number(row.aftertax || 0);
+  return "";
+}
+function compareListRows(a, b) {
+  const key = listSort.key;
+  const x = listSortValue(a, key);
+  const y = listSortValue(b, key);
+  let cmp = typeof x === "number" ? x - y : String(x).localeCompare(String(y), "th", {numeric: true});
+  if (cmp === 0 && key !== "date") cmp = docSortStamp(b).localeCompare(docSortStamp(a));
+  return listSort.dir === "asc" ? cmp : -cmp;
+}
+function renderList() {
+  if (!listRows.length) { list.innerHTML = listHeading + listEmpty; return; }
+  const rows = listRows.slice().sort(compareListRows);
+  const head = LIST_COLUMNS.map(col => {
+    const cls = [col.num ? "num" : "", col.sortable ? "sortable" : "", listSort.key === col.key ? "sorted" : ""].filter(Boolean).join(" ");
+    if (!col.sortable) return `<th class="${cls}">${esc(col.label)}</th>`;
+    const on = listSort.key === col.key;
+    const icon = on ? (listSort.dir === "asc" ? "▲" : "▼") : "↕";
+    const aria = on ? (listSort.dir === "asc" ? "ascending" : "descending") : "none";
+    return `<th class="${cls}" data-sort="${col.key}" tabindex="0" role="button" aria-sort="${aria}" title="คลิกเพื่อเรียงลำดับ">${esc(col.label)}<span class="sort-ico">${icon}</span></th>`;
+  }).join("");
+  const body = rows.map(row => `<tr>
+      <td><a href="#" class="doc-link" data-id="${esc(row.invoice_id)}">${esc(row.docno || row.tad_billno)}</a></td>
+      <td>${esc(row.doc_kind === "rvo" ? "ใบเสร็จ" : "ใบกำกับ")}</td>
+      <td>${esc(docDate(row))}</td>
+      <td>${esc(row.customer_name || "ยังไม่ระบุผู้ซื้อ")}</td>
+      <td>${esc(row.tad_billno)}</td>
+      <td class="num">${money(row.aftertax)}</td>
+      <td>${esc(payLabel(row))}</td>
+      <td><span class="chip ${STATUS_CLASSES[row.status] || ""}">${esc(statusLabel(row.status))}</span></td>
+    </tr>`).join("");
+  list.innerHTML = `${listHeading}<div class="table-wrap"><table class="inv-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+function toggleListSort(key) {
+  if (listSort.key === key) listSort.dir = listSort.dir === "asc" ? "desc" : "asc";
+  else listSort = {key, dir: key === "date" || key === "amount" ? "desc" : "asc"};
+  renderList();
+}
+list.addEventListener("click", (event) => {
+  const th = event.target.closest("th[data-sort]");
+  if (th) toggleListSort(th.dataset.sort);
+});
+list.addEventListener("keydown", (event) => {
+  const th = event.target.closest("th[data-sort]");
+  if (th && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); toggleListSort(th.dataset.sort); }
+});
 document.getElementById("listForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const kind = document.getElementById("kind").value;
@@ -407,13 +495,10 @@ document.getElementById("listForm").addEventListener("submit", async (event) => 
     fillMonths(data.months || [], data.yymm || "");
     const rows = data.rows || [];
     const month = (data.months || []).find(item => item.yymm === data.yymm);
-    const heading = `<p class="meta">${esc(month ? month.label : (data.yymm || ""))} · ${esc(kindLabel(data.kind || kind))}</p>`;
-    list.innerHTML = heading + (rows.length ? rows.map(row => `
-      <article class="inv">
-        <button type="button" class="ghost" data-id="${esc(row.invoice_id)}">${esc(row.doc_kind === "rvo" ? "ใบเสร็จ" : "ใบกำกับ")} ${esc(row.docno || row.tad_billno)}</button>
-        <span class="chip">${esc(row.status)}</span>
-        <div class="meta">${esc(row.customer_name || "ยังไม่ระบุผู้ซื้อ")} · ${esc(row.tad_billno)} · ${money(row.aftertax)}${row.pay_via === "platform" ? " · ชำระผ่านแพลตฟอร์ม" : row.pay_via === "cod" ? " · เก็บเงินปลายทาง (COD)" : ""}</div>
-      </article>`).join("") : `<p class='meta'>ไม่มี${esc(kindLabel(data.kind || kind))}ในเดือนนี้</p>`);
+    listHeading = `<p class="meta">${esc(month ? month.label : (data.yymm || ""))} · ${esc(kindLabel(data.kind || kind))}</p>`;
+    listEmpty = `<p class='meta'>ไม่มี${esc(kindLabel(data.kind || kind))}ในเดือนนี้</p>`;
+    listRows = rows;
+    renderList();
   } catch (err) {
     list.innerHTML = `<p class="err">${esc(err.message)}</p>`;
   }
@@ -425,7 +510,7 @@ for (const id of ["yymm", "kind", "status"]) {
 }
 list.addEventListener("click", (event) => {
   const btn = event.target.closest("[data-id]");
-  if (btn) openId(btn.dataset.id);
+  if (btn) { event.preventDefault(); openId(btn.dataset.id); }
 });
 editor.addEventListener("click", async (event) => {
   const id = current && current.invoice_id;
