@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from sqlalchemy import text
 
 from src.parts9_explorer.db import get_site_engine
+
+logger = logging.getLogger(__name__)
 
 _PAGE = 400
 
@@ -505,8 +508,46 @@ def fetch_sheet_products(bcodes: list[str]) -> dict[str, dict[str, Any]]:
     return out
 
 
+_LOC1 = "LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(LOCATION1,''))))"
+_LOC2 = "LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(LOCATION2,''))))"
+
+
+def _syp_location_codes(safe: str, *, contains_ok: bool, limit: int) -> list[str]:
+    """SYP ICMAS codes whose ที่เก็บ matches the query (full code or part of it)."""
+    conds = []
+    for col in (_LOC1, _LOC2):
+        conds.append(f"{col} = :q")
+        conds.append(f"{col} LIKE :prefix")
+        if contains_ok:
+            conds.append(f"{col} LIKE :contains")
+    where = " OR ".join(conds)
+    sql = text(
+        f"""
+        SELECT TOP (:lim) LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) AS BCODE
+        FROM dbo.ICMAS WITH (NOLOCK)
+        WHERE {where}
+        ORDER BY LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE)))
+        """
+    )
+    try:
+        with get_site_engine("syp").connect() as conn:
+            rows = conn.execute(
+                sql,
+                {
+                    "lim": int(limit),
+                    "q": safe,
+                    "prefix": safe + "%",
+                    "contains": f"%{safe}%",
+                },
+            ).mappings().all()
+    except Exception:
+        logger.warning("hq po syp location search failed", exc_info=True)
+        return []
+    return [str(r.get("BCODE") or "").strip() for r in rows if str(r.get("BCODE") or "").strip()]
+
+
 def search_products(query: str, *, limit: int = 12) -> list[dict[str, Any]]:
-    """HQ ICMAS rows matching a code, genuine number, factory number, name, or location."""
+    """ICMAS rows matching a code, genuine number, factory number, name, or ที่เก็บ (HQ or SYP)."""
     q = str(query or "").strip()
     if len(q) < 2:
         return []
@@ -515,8 +556,17 @@ def search_products(query: str, *, limit: int = 12) -> list[dict[str, Any]]:
         return []
     engine = get_site_engine("hq")
     name_ok = 1 if len(safe) >= 3 else 0
+    syp_codes = _syp_location_codes(safe, contains_ok=bool(name_ok), limit=limit)
+    syp_params = {f"sc{n}": code for n, code in enumerate(syp_codes)}
+    syp_in = ", ".join(f":{key}" for key in syp_params)
+    syp_match = (
+        f"OR LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) IN ({syp_in})" if syp_in else ""
+    )
+    syp_rank = (
+        f"WHEN LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) IN ({syp_in}) THEN 4" if syp_in else ""
+    )
     sql = text(
-        """
+        f"""
         SELECT TOP (:lim)
           LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) AS BCODE,
           LTRIM(RTRIM(CONVERT(nvarchar(400), COALESCE(DESCR,'')))) AS DESCR,
@@ -526,7 +576,8 @@ def search_products(query: str, *, limit: int = 12) -> list[dict[str, Any]]:
           LTRIM(RTRIM(CONVERT(nvarchar(80), COALESCE(MCODE,'')))) AS MCODE,
           LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(UI1,'')))) AS UI1,
           LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(UI2,'')))) AS UI2,
-          LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(LOCATION1,'')))) AS LOCATION1,
+          {_LOC1} AS LOCATION1,
+          {_LOC2} AS LOCATION2,
           MTP2,
           PRICE1, COSTLAST, COSTNET,
           LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(VENDOR,'')))) AS VENDOR,
@@ -539,8 +590,11 @@ def search_products(query: str, *, limit: int = 12) -> list[dict[str, Any]]:
             OR LTRIM(RTRIM(CONVERT(nvarchar(80), COALESCE(PCODE,'')))) LIKE :prefix
             OR LTRIM(RTRIM(CONVERT(nvarchar(80), COALESCE(MCODE,'')))) = :q
             OR LTRIM(RTRIM(CONVERT(nvarchar(80), COALESCE(MCODE,'')))) LIKE :prefix
-            OR LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(LOCATION1,'')))) = :q
-            OR LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(LOCATION1,'')))) LIKE :prefix
+            OR {_LOC1} = :q
+            OR {_LOC1} LIKE :prefix
+            OR {_LOC2} = :q
+            OR {_LOC2} LIKE :prefix
+            {syp_match}
             OR (
               :name_ok = 1 AND (
                 LTRIM(RTRIM(CONVERT(nvarchar(400), COALESCE(DESCR,'')))) LIKE :contains
@@ -548,18 +602,20 @@ def search_products(query: str, *, limit: int = 12) -> list[dict[str, Any]]:
                 OR LTRIM(RTRIM(CONVERT(nvarchar(200), COALESCE(BRAND,'')))) LIKE :contains
                 OR LTRIM(RTRIM(CONVERT(nvarchar(80), COALESCE(PCODE,'')))) LIKE :contains
                 OR LTRIM(RTRIM(CONVERT(nvarchar(80), COALESCE(MCODE,'')))) LIKE :contains
-                OR LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(LOCATION1,'')))) LIKE :contains
+                OR {_LOC1} LIKE :contains
+                OR {_LOC2} LIKE :contains
               )
             )
           )
         ORDER BY
           CASE
             WHEN LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) = :q THEN 0
-            WHEN LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(LOCATION1,'')))) = :q THEN 1
+            WHEN {_LOC1} = :q OR {_LOC2} = :q THEN 1
             WHEN LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) LIKE :prefix THEN 2
             WHEN LTRIM(RTRIM(CONVERT(nvarchar(80), COALESCE(PCODE,'')))) = :q
               OR LTRIM(RTRIM(CONVERT(nvarchar(80), COALESCE(MCODE,'')))) = :q THEN 3
-            WHEN LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(LOCATION1,'')))) LIKE :prefix THEN 4
+            WHEN {_LOC1} LIKE :prefix OR {_LOC2} LIKE :prefix THEN 4
+            {syp_rank}
             ELSE 5
           END,
           LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE)))
@@ -575,6 +631,7 @@ def search_products(query: str, *, limit: int = 12) -> list[dict[str, Any]]:
                 "prefix": safe + "%",
                 "name_ok": name_ok,
                 "contains": f"%{safe}%",
+                **syp_params,
             },
         ).mappings().all()
     for row in rows:
@@ -592,6 +649,7 @@ def search_products(query: str, *, limit: int = 12) -> list[dict[str, Any]]:
                 "ui": str(row.get("UI1") or "").strip(),
                 "ui2": str(row.get("UI2") or "").strip(),
                 "location1": str(row.get("LOCATION1") or "").strip(),
+                "location2": str(row.get("LOCATION2") or "").strip(),
                 "mtp2": row.get("MTP2"),
                 "price1": row.get("PRICE1"),
                 "costlast": row.get("COSTLAST"),

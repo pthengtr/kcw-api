@@ -456,8 +456,10 @@ def test_page_defaults_vendor_view():
     assert "เบอร์แท้" in html
     assert "เบอร์โรงงาน" in html
     assert "ยี่ห้อ" in html
-    assert "ราคา " in html
+    assert 'bits.push("ราคา " + price)' not in html
     assert "ทุน " in html
+    assert "ที่เก็บ" in html
+    assert "#64748B" in html
     assert "bits.push(\"ค่า \"" not in html
     assert "function orderAdviceHtml" in html
     assert "line-rec" in html
@@ -476,7 +478,8 @@ def test_page_defaults_vendor_view():
     assert 'id="addProduct"' in html
     assert "เพิ่มสินค้าจากรหัสนี้" in html
     assert "เพิ่มสินค้าที่ไม่อยู่ในรายการ" in html
-    assert "หรือ Location" in html
+    assert "หรือที่เก็บ" in html
+    assert "ที่เก็บ หรือเจ้าหนี้" in html
     assert "Location เดียวกัน" in html
     assert "อาจไม่ได้ใช้ทดแทนกันทุกตัว" in html
     assert 'data-peer-catalog="1"' in html
@@ -545,7 +548,7 @@ def test_page_defaults_vendor_view():
     assert "ยอดรวมก่อนภาษี" in html
     assert "function renderToday" in html
     assert 'id="doneQ"' in html
-    assert "ค้นรหัส ชื่อสินค้า หรือเจ้าหนี้" in html
+    assert "ค้นรหัส ชื่อสินค้า ที่เก็บ หรือเจ้าหนี้" in html
     assert 'id="orderVendor"' not in html
     assert 'id="orderBcode"' not in html
     assert "กรองเจ้าหนี้" not in html
@@ -588,7 +591,7 @@ def test_page_defaults_vendor_view():
     assert "name · ${code}" not in vendor_title_fn
     assert "return code;" in vendor_title_fn
     line_fn = html.split("function lineHtml", 1)[1].split("function selectAllHtml", 1)[0]
-    assert "productCellHtml(row)" in line_fn
+    assert "productCellHtml(row, \"\", {locations:false})" in line_fn
     assert "companyStatusCellHtml(row" in line_fn
     assert "stockCellHtml(row)" in line_fn
     assert "stockCellHtml(row, {recs:true})" not in line_fn
@@ -2575,3 +2578,44 @@ def test_page_has_copy_bcode_button():
     assert "คัดลอกรหัสแล้ว" in html
     assert 'id="copyToast"' in html
     assert "${copyBtnHtml(row.bcode)}" in html
+
+
+def test_location_text_joins_both_locations_with_commas():
+    from src.hq_po.stock import location_text
+
+    assert location_text({"location1": "A02-1", "location2": "B3"}) == "A02-1, B3"
+    assert location_text({"location1": " A02-1 ", "location2": "A02-1"}) == "A02-1"
+    assert location_text({"location1": "", "location2": ""}) == ""
+    assert location_text(None) == ""
+
+
+def test_attach_stock_carries_each_branch_location():
+    from src.hq_po.suggest import _attach_stock
+
+    item = {"bcode": "A1"}
+    _attach_stock(
+        item,
+        {"qtyoh2": 1, "location1": "A02-1", "location2": ""},
+        {"qtyoh2": 2, "location1": "C1", "location2": "C2"},
+    )
+    assert item["hq_location"] == "A02-1"
+    assert item["syp_location"] == "C1, C2"
+
+
+def test_attach_catalog_fills_locations_for_ordered_lines(monkeypatch):
+    from src.hq_po import suggest
+
+    monkeypatch.setattr(
+        suggest,
+        "fetch_dual_stock",
+        lambda codes, refresh=False: (
+            {"A1": {"qtyoh2": 1, "location1": "A02-1"}},
+            {"A1": {"qtyoh2": 0, "location1": "S9"}},
+            True,
+        ),
+    )
+    lines = [{"bcode": "A1"}, {"bcode": "A2", "hq_location": "", "syp_location": ""}]
+    suggest.attach_catalog(lines, {})
+    assert lines[0]["hq_location"] == "A02-1"
+    assert lines[0]["syp_location"] == "S9"
+    assert lines[1]["hq_location"] == ""
