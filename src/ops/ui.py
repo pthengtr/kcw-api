@@ -214,6 +214,7 @@ tr.hl { background:var(--hl); }
         <option value="prepared">จัดแล้ว</option>
       </select>
       <button type="button" id="dlgPrint" style="display:none">พิมพ์ตาราง</button>
+      <button type="button" id="dlgSharePdf" style="display:none">เปิด PDF (7 วัน)</button>
       <button type="button" class="dlg-close" id="dlgPoClose">ปิด</button>
     </div>
   </div>
@@ -514,6 +515,27 @@ $("dlgPrepare").onchange = () => renderPoDetail();
 $("dlgPrint").onclick = () => {
   window.print();
 };
+$("dlgSharePdf").onclick = async () => {
+  const doc = (poDetailCache && (poDetailCache.docno || poDetailCache.header && poDetailCache.header.docno)) || "";
+  if(!doc){ alert("กำลังโหลดรายการ…"); return; }
+  try {
+    const res = await fetch("/ops/api/po/" + encodeURIComponent(doc) + "/share-pdf?site=" + encodeURIComponent(site), {
+      method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({ variant: "simple" }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if(!res.ok || !(data.share_url || data.url)) throw new Error(data.message || "สร้าง PDF ไม่สำเร็จ");
+    const url = data.share_url || data.url;
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      await navigator.clipboard.writeText(url).then(() => {
+        alert("คัดลอกลิงก์แชร์แล้ว — ลิงก์ใช้ได้ 7 วัน\n" + url);
+      }).catch(() => window.open(url, "_blank", "noopener"));
+    } else {
+      window.open(url, "_blank", "noopener");
+    }
+  } catch (e) {
+    alert(String(e && e.message ? e.message : e || "สร้าง PDF ไม่สำเร็จ"));
+  }
+};
 function renderPoDetail() {
   const data = poDetailCache;
   if (!data) return;
@@ -525,6 +547,7 @@ function renderPoDetail() {
   const isSyp = (data.site || site.toUpperCase()) === "SYP";
   $("dlgPrepare").style.display = isSyp ? "" : "none";
   $("dlgPrint").style.display = isSyp ? "" : "none";
+  $("dlgSharePdf").style.display = isSyp ? "" : "none";
 
   let html = "<div class='meta'>" + esc(h.docdate||"") + " · " + esc(h.acctname||"") + " · " + billedLabel(h.billed);
   if (isSyp) {

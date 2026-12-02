@@ -41,7 +41,13 @@ from src.hq_po.service import (
     vendor_ordered_payload,
     vendor_search_payload,
 )
-from src.hq_po.pdf import build_sheet_pdf, content_disposition, stash_sheet_pdf, take_sheet_pdf
+from src.hq_po.pdf import (
+    build_sheet_pdf,
+    content_disposition,
+    revoke_sheet_pdf,
+    stash_sheet_pdf,
+    take_sheet_pdf,
+)
 from src.hq_po.sheet import build_sheet_forms
 from src.hq_po.ui import APP, SESSION_COOKIE, page
 from src.staff_shell.auth import STAFF_COOKIE, identity_from_staff_cookie_for_app
@@ -412,7 +418,7 @@ def api_sheet(body: SheetBody, request: Request):
 
 @router.post("/api/sheet/pdf")
 def api_sheet_pdf(body: SheetPdfBody, request: Request):
-    """Build PDF and return a short-lived real URL (LINE cannot download blob:)."""
+    """Build PDF and return a Railway share URL (LINE cannot download blob:)."""
     _, err = _require_api(request)
     if err:
         return err
@@ -424,8 +430,33 @@ def api_sheet_pdf(body: SheetPdfBody, request: Request):
     except HqPoError as exc:
         status = 400 if exc.code in {"empty", "pdf_unavailable"} else 502
         return _error(exc, status)
-    token = stash_sheet_pdf(pdf, filename)
-    return {"url": f"/hq-po/api/sheet/pdf/{token}", "filename": filename}
+    docno = ""
+    for group in body.groups:
+        if group.docno:
+            docno = group.docno
+            break
+    token = stash_sheet_pdf(
+        pdf,
+        filename,
+        doc_kind="hq_po",
+        site="HQ",
+        variant=body.variant,
+        docno=docno,
+    )
+    base = (request.headers.get("host") or "").strip()
+    # Public share host is Railway (not this box); KCW_API_PUBLIC_URL wins.
+    import os
+
+    public_base = (
+        os.getenv("KCW_API_PUBLIC_URL", "").strip()
+        or "https://kcw-api-production.up.railway.app"
+    ).rstrip("/")
+    return {
+        "url": f"{public_base}/share/hq-po/{token}",
+        "filename": filename,
+        "share_url": f"{public_base}/share/hq-po/{token}",
+        "expires_in_seconds": 604800,
+    }
 
 
 @router.get("/api/sheet/pdf/{token}")
@@ -449,6 +480,16 @@ def api_sheet_pdf_get(token: str):
             "Cache-Control": "no-store",
         },
     )
+
+
+@router.post("/api/sheet/pdf/{token}/revoke")
+def api_sheet_pdf_revoke(token: str, request: Request):
+    """Revoke a share link (idempotent). Session-required."""
+    _, err = _require_api(request)
+    if err:
+        return err
+    ok = revoke_sheet_pdf(token)
+    return {"ok": ok, "message": "ลิงก์ถูกยกเลิกแล้ว"}
 
 
 @router.get("/api/incoming")

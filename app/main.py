@@ -18,6 +18,7 @@ logging.basicConfig(
 from app.routers.companion import router as companion_router
 from app.routers.expense_cash import router as expense_cash_router
 from app.routers.health import router as health_router
+from app.routers.hq_po_share import router as hq_po_share_router
 from app.routers.tiger_pay import router as tiger_pay_router
 from app.routers.windows_remote import router as windows_remote_router
 from src.tiger_pay.config import get_tiger_pay_settings
@@ -110,6 +111,7 @@ app.include_router(tiger_pay_router)
 app.include_router(companion_router)
 app.include_router(windows_remote_router)
 app.include_router(expense_cash_router)
+app.include_router(hq_po_share_router)
 
 
 @app.get("/")

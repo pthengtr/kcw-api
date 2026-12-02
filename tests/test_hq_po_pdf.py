@@ -21,7 +21,57 @@ def test_content_disposition_inline_ascii():
     assert content_disposition("HP6911-CD8B.pdf") == 'inline; filename="HP6911-CD8B.pdf"'
 
 
-def test_stash_sheet_pdf_roundtrip():
+def test_stash_sheet_pdf_roundtrip(monkeypatch):
+    import hashlib
+
+    store = {}
+
+    def fake_hash(token):
+        return hashlib.sha256((token or "").encode("utf-8")).hexdigest()
+
+    def fake_save(client, *, doc_kind, site, filename, pdf, variant="simple", docno="", created_by=None, ttl_s=604800.0):
+        import secrets
+        from datetime import datetime, timezone, timedelta
+
+        token = secrets.token_urlsafe(32)
+        store[fake_hash(token)] = {
+            "pdf": pdf,
+            "filename": filename,
+            "doc_kind": doc_kind,
+            "site": site,
+            "docno": docno,
+            "variant": variant,
+            "created_by": created_by,
+            "expires_at": (datetime.now(timezone.utc) + timedelta(seconds=ttl_s)).isoformat(),
+            "revoked_at": None,
+        }
+        return token, store[fake_hash(token)]["expires_at"]
+
+    def fake_get(client, token):
+        row = store.get(fake_hash((token or "").strip()))
+        if not row or row.get("revoked_at"):
+            return None
+        from datetime import datetime, timezone
+
+        if datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00")) <= datetime.now(timezone.utc):
+            return None
+        return row
+
+    def fake_revoke(client, token):
+        row = store.get(fake_hash((token or "").strip()))
+        if not row:
+            return False
+        row["revoked_at"] = "2026-01-01T00:00:00+00:00"
+        return True
+
+    monkeypatch.setattr("src.hq_po.db.get_hq_po_supabase_client", lambda: object())
+    monkeypatch.setattr("src.hq_po.db.save_share_link", fake_save)
+    monkeypatch.setattr("src.hq_po.db.get_share_link", fake_get)
+    monkeypatch.setattr(
+        "src.hq_po.db.revoke_share_link",
+        lambda client, token: fake_revoke(client, token),
+    )
+
     token = stash_sheet_pdf(b"%PDF-1.4 x", "HP6911-CD8B.pdf")
     assert token
     assert take_sheet_pdf("missing") is None
@@ -29,6 +79,11 @@ def test_stash_sheet_pdf_roundtrip():
     assert got == (b"%PDF-1.4 x", "HP6911-CD8B.pdf")
     # Multi-read within TTL — external browser / share may reload the URL.
     assert take_sheet_pdf(token) == got
+    # Revoked rows stop serving.
+    from src.hq_po.pdf import revoke_sheet_pdf
+
+    assert revoke_sheet_pdf(token) is True
+    assert take_sheet_pdf(token) is None
 
 
 def test_wrap_sheet_document_is_printable_html():
