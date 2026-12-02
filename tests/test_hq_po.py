@@ -2677,3 +2677,38 @@ def test_waiting_draft_upsert_retries_without_missing_qtymin_column():
     assert len(calls) == 2
     assert "qtymin" not in calls[1]
     assert stored["qty"] == 3
+
+
+def test_history_backfills_live_rows_older_than_warehouse(monkeypatch):
+    from datetime import datetime
+
+    from src.hq_po import trade_history as th
+
+    th._floor_cache.clear()
+    monkeypatch.setattr(th, "_warehouse_floor", lambda *a, **k: "2023-12-01")
+    seen = {}
+
+    def fetch(before, lim):
+        seen.update(before=before, lim=lim)
+        return [{"billno": "OLD"}]
+
+    kw = dict(floor_key="k", floor_sql=None, since=None, fetch=fetch)
+    out = th._backfill_live([{"billno": "NEW"}], **kw)
+    assert [r["billno"] for r in out] == ["NEW", "OLD"]
+    assert seen == {"before": datetime(2023, 12, 1), "lim": th._ROW_LIMIT - 1}
+
+    # Lookback starting after the warehouse floor needs no live read.
+    seen.clear()
+    assert th._backfill_live([], **{**kw, "since": "2025-01-01"}) == []
+    assert not seen
+
+    # Full page, or a failing PARTS9, keeps the warehouse rows as-is.
+    full = [{"billno": str(i)} for i in range(th._ROW_LIMIT)]
+    assert th._backfill_live(full, **kw) == full
+
+    def boom(before, lim):
+        raise RuntimeError("down")
+
+    assert th._backfill_live([{"billno": "NEW"}], **{**kw, "fetch": boom}) == [
+        {"billno": "NEW"}
+    ]
