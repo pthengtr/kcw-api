@@ -1730,3 +1730,54 @@ def test_allocate_bcode_uses_hq_and_syp_and_category_prefix(monkeypatch):
     with pytest.raises(HqReceiveError) as exc:
         mod.allocate_bcode(hq, "99")
     assert exc.value.code == "bad_category"
+
+
+def test_create_product_sets_kacc_jourmode_defaults(monkeypatch):
+    from src.hq_receive import icmas_create
+
+    captured: dict = {}
+
+    class EmptyResult:
+        def mappings(self):
+            return self
+
+        def first(self):
+            return None
+
+    class FakeConn:
+        def execute(self, sql, params=None):
+            stmt = str(sql)
+            if "INSERT INTO dbo.ICMAS" in stmt:
+                captured["sql"] = stmt
+                captured["params"] = dict(params or {})
+            return EmptyResult()
+
+    class FakeBegin:
+        def __enter__(self):
+            return FakeConn()
+
+        def __exit__(self, *a):
+            return False
+
+    class FakeEngine:
+        def begin(self):
+            return FakeBegin()
+
+    class Settings:
+        write_enabled = True
+
+    monkeypatch.setattr(icmas_create, "get_hq_receive_settings", lambda: Settings())
+    monkeypatch.setattr(icmas_create, "writer_engine_for_branch", lambda b: FakeEngine())
+
+    out = icmas_create.create_product(
+        {"category": "12", "descr": "ทดสอบสินค้า", "price1": 100},
+        allocate_bcode=lambda conn, cat: "12054246",
+    )
+    assert out["bcode"] == "12054246"
+    assert "JOURMODE" in captured["sql"]
+    assert "'1', :bcode" in captured["sql"]
+    assert "DATEUPDATE" in captured["sql"]
+    assert captured["params"]["pcode"] == ""
+    assert captured["params"]["mcode"] == ""
+    assert captured["params"]["code1"] == ""
+

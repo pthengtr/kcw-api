@@ -132,17 +132,21 @@ def create_product(
                 text(
                     """
                     INSERT INTO dbo.ICMAS (
-                      BCODE, DESCR, UI1, VENDOR, BRAND, MODEL, PCODE, MCODE,
-                      LOCATION1, CODE1, MAIN, COSTLAST, COSTNET, PRICE1,
+                      JOURMODE, BCODE, XCODE, DESCR, UI1, UI2, VENDOR, BRAND, MODEL,
+                      PCODE, MCODE, OEM, LOCATION1, LOCATION2, STOCKNO,
+                      CODE1, CODE2, CODE4, SIZE1, SIZE2, SIZE3,
+                      MAIN, COSTLAST, COSTNET, PRICE1,
                       PRICE2, PRICE3, PRICE4, PRICE5, REMARKS,
-                      QTYOH2, QTYOH1, QTYBEG2, QTYBEG1, QTYMIN, QTYGET, QTYMAX,
-                      MTP2, STATUS, CANCELED, ISVAT, SERIAL, MIX, EXMPT
+                      QTYOH2, QTYOH1, QTYBEG2, QTYBEG1, QTYMIN, QTYGET, QTYMAX, QTYPUT,
+                      MTP2, STATUS, CANCELED, ISVAT, SERIAL, MIX, EXMPT, DATEUPDATE
                     ) VALUES (
-                      :bcode, :descr, :ui1, :vendor, :brand, :model, :pcode, :mcode,
-                      :location1, :code1, :main, :costlast, :costnet, :price1,
+                      '1', :bcode, '', :descr, :ui1, '', :vendor, :brand, :model,
+                      :pcode, :mcode, 'N', :location1, '', '',
+                      :code1, '', 'K', '', '', '',
+                      :main, :costlast, :costnet, :price1,
                       :price2, :price3, :price4, :price5, :remarks,
-                      0, 0, 0, 0, :qtymin, 0, 0,
-                      0, 1, 'N', 'N', 'N', 'N', 'N'
+                      0, 0, 0, 0, :qtymin, 0, 0, 0,
+                      0, 1, 'N', 'N', 'N', 'N', 'N', CAST(CAST(GETDATE() AS date) AS smalldatetime)
                     )
                     """
                 ),
@@ -151,12 +155,12 @@ def create_product(
                     "descr": descr,
                     "ui1": ui[:10],
                     "vendor": (vendor or None) and vendor[:10],
-                    "brand": _clip(brand, 25),
-                    "model": _clip(model, 25),
-                    "pcode": _clip(pcode, 15),
-                    "mcode": _clip(mcode, 15),
-                    "location1": _clip(location1, 10),
-                    "code1": _clip(code1, 1),
+                    "brand": _clip(brand, 25) or "",
+                    "model": _clip(model, 25) or "",
+                    "pcode": _clip(pcode, 15) or "",
+                    "mcode": _clip(mcode, 15) or "",
+                    "location1": _clip(location1, 10) or "",
+                    "code1": _clip(code1, 1) or "",
                     "main": main,
                     "costlast": cost if cost > 0 else None,
                     "costnet": cost if cost > 0 else None,
