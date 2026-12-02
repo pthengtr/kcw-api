@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, ProgrammingError
@@ -48,8 +48,18 @@ def _parse_money(raw: Any) -> float:
         return 0.0
 
 
-def create_product(payload: dict[str, Any], *, actor: str = "") -> dict[str, Any]:
-    """Insert a new HQ ICMAS row. Operator supplies the BCODE (manual numbering)."""
+def create_product(
+    payload: dict[str, Any],
+    *,
+    actor: str = "",
+    allocate_bcode: Callable[[Any, Any], str] | None = None,
+) -> dict[str, Any]:
+    """Insert a new HQ ICMAS row.
+
+    By default the operator supplies the BCODE (manual numbering, hq-receive). With
+    ``allocate_bcode(conn, category)`` the code is generated inside the insert transaction
+    from ``payload["category"]`` and MAIN is set to that category.
+    """
     _require_write(action="สร้างรหัสสินค้า")
 
     bcode = str(payload.get("bcode") or "").strip().upper()
@@ -72,10 +82,11 @@ def create_product(payload: dict[str, Any], *, actor: str = "") -> dict[str, Any
         extra_prices[f"price{slot}"] = value if value > 0 else None
     remarks = str(payload.get("remarks") or "").strip()[:4000] or None
 
-    if not bcode:
-        raise HqReceiveError("missing_bcode", "กรอกรหัสสินค้า")
-    if len(bcode) > 20:
-        raise HqReceiveError("bcode_too_long", "รหัสสินค้ายาวเกิน 20 ตัวอักษร")
+    if allocate_bcode is None:
+        if not bcode:
+            raise HqReceiveError("missing_bcode", "กรอกรหัสสินค้า")
+        if len(bcode) > 20:
+            raise HqReceiveError("bcode_too_long", "รหัสสินค้ายาวเกิน 20 ตัวอักษร")
     if not descr:
         raise HqReceiveError("missing_descr", "กรอกชื่อสินค้า")
     if len(descr) > 60:
@@ -84,8 +95,14 @@ def create_product(payload: dict[str, Any], *, actor: str = "") -> dict[str, Any
         # CODE1 is a single-letter control code (I/C/O/…).
         code1 = code1[:1]
 
+    category = payload.get("category")
     main = payload.get("main")
-    if main is None or main == "":
+    if allocate_bcode is not None:
+        try:
+            main = int(str(category).strip())
+        except (TypeError, ValueError) as exc:
+            raise HqReceiveError("missing_category", "เลือกหมวดสินค้าก่อนสร้างสินค้า") from exc
+    elif main is None or main == "":
         main = _main_from_bcode(bcode)
     else:
         try:
@@ -96,6 +113,8 @@ def create_product(payload: dict[str, Any], *, actor: str = "") -> dict[str, Any
     engine = writer_engine_for_branch("hq")
     try:
         with engine.begin() as conn:
+            if allocate_bcode is not None:
+                bcode = allocate_bcode(conn, category)
             exists = conn.execute(
                 text(
                     """

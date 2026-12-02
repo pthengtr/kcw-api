@@ -1596,7 +1596,7 @@ def test_new_product_form_layout_copy_and_collapsed_extras():
     assert "คัดลอกเพื่อสร้างสินค้าใหม่" in html
     # Field order (2 columns): code|unit, name, model|brand, pcode|mcode, vendor|code1, cost|price1, loc|L.
     order = [
-        '"Bcode", "รหัสสินค้า *"', '"Ui", "หน่วย"', '"Descr", "ชื่อสินค้า *"',
+        'หมวดสินค้า *', '"Bcode", "รหัสสินค้า (ระบบสร้างให้อัตโนมัติ)"', '"Ui", "หน่วย"', '"Descr", "ชื่อสินค้า *"',
         '"Model", "รุ่น"', '"Brand", "ยี่ห้อ"', '"Pcode", "เบอร์แท้"', '"Mcode", "เบอร์โรงงาน"',
         '"Vendor", "เจ้าหนี้"', '"Code1", "CODE1"', '"Cost", "ทุน"', '"Price1", "ราคาขาย 1"',
         '"Loc", "ที่เก็บ"', '"L", "จุดสั่ง L"',
@@ -1607,8 +1607,11 @@ def test_new_product_form_layout_copy_and_collapsed_extras():
     # Extras live in a collapsed <details>; auto-open when copied data fills them.
     assert "<details class='pf-more'" in html and "more.open = hasMore" in html
     # Copy never carries code / cost, L restarts at 0, duplicate code is checked first.
-    assert 'bcode: "", ui: p.ui1' in html and "qtymin: 0, remarks" in html
-    assert "/parts9/api/products/exists" in html
+    assert 'bcode: "", category:' in html and "qtymin: 0, remarks" in html
+    assert "readonly tabindex='-1'" in html
+    assert "/parts9/api/categories" in html
+    assert 'category: (String(p.bcode || "").match(' in html
+    assert "pfBcodeExists" not in html  # code is generated + checked on the backend
 
 
 def test_create_product_from_explorer_saves_extra_numbers(monkeypatch):
@@ -1616,9 +1619,10 @@ def test_create_product_from_explorer_saves_extra_numbers(monkeypatch):
 
     seen = {}
 
-    def fake_create(payload, actor=""):
+    def fake_create(payload, actor="", allocate_bcode=None):
         seen["payload"] = payload
-        return {"bcode": "NEW1"}
+        seen["alloc"] = allocate_bcode
+        return {"bcode": "15000001"}
 
     monkeypatch.setattr(writes, "create_product", fake_create)
     monkeypatch.setattr(
@@ -1626,8 +1630,10 @@ def test_create_product_from_explorer_saves_extra_numbers(monkeypatch):
         lambda code, nums, actor="", client=None: nums,
     )
     out = writes.create_product_from_explorer(
-        {"bcode": "NEW1", "pcode": "P1", "extra_numbers": ["A1", " a2 "], "remarks": "x"}
+        {"bcode": "HAND1", "category": "15", "pcode": "P1", "extra_numbers": ["A1", " a2 "], "remarks": "x"}
     )
+    assert "bcode" not in seen["payload"]  # client-typed code is ignored
+    assert seen["payload"]["category"] == "15" and seen["alloc"] is not None
     assert out["extra_numbers"] == ["A1", "a2"]
     assert "extra_numbers" not in seen["payload"]
     assert seen["payload"]["remarks"] == "x"
@@ -1639,6 +1645,80 @@ def test_create_product_from_explorer_rejects_extra_equal_to_pcode(monkeypatch):
     monkeypatch.setattr(writes, "create_product", lambda *a, **k: pytest.fail("must not create"))
     with pytest.raises(writes.ExplorerWriteError) as exc:
         writes.create_product_from_explorer(
-            {"bcode": "NEW1", "pcode": "AB-1", "extra_numbers": ["ab 1"]}
+            {"category": "15", "pcode": "AB-1", "extra_numbers": ["ab 1"]}
         )
     assert exc.value.code == "duplicate_part_no"
+
+
+def test_create_product_requires_category(monkeypatch):
+    from src.parts9_explorer import writes
+
+    monkeypatch.setattr(writes, "create_product", lambda *a, **k: pytest.fail("must not create"))
+    with pytest.raises(writes.ExplorerWriteError) as exc:
+        writes.create_product_from_explorer({"descr": "x", "bcode": "15000001"})
+    assert exc.value.code == "missing_category"
+
+
+def test_pick_next_bcode_skips_outlier_and_starts_empty_category():
+    from src.parts9_explorer.bcode import normalize_category, pick_next
+
+    assert normalize_category("8") == "08" and normalize_category("x1") == ""
+    assert pick_next([15055285, 15055284, 15051990], "15") == 15055286
+    # stray 24240000 far above the real sequence must not drag it up
+    assert pick_next([24240000, 24050048, 24050047], "24") == 24050049
+    assert pick_next([], "13") == 13000001
+
+
+def test_allocate_bcode_uses_hq_and_syp_and_category_prefix(monkeypatch):
+    from contextlib import contextmanager
+
+    from src.hq_receive.guards import HqReceiveError
+    from src.parts9_explorer import bcode as mod
+
+    monkeypatch.setattr(mod, "list_categories", lambda: [{"code": "15", "name": "ลูกปืน"}])
+
+    class Res:
+        def __init__(self, rows=None, scalar=None):
+            self._rows, self._scalar = rows or [], scalar
+
+        def mappings(self):
+            return self
+
+        def all(self):
+            return self._rows
+
+        def first(self):
+            return self._rows[0] if self._rows else None
+
+        def scalar(self):
+            return self._scalar
+
+    class Conn:
+        def __init__(self, codes):
+            self.codes = codes
+
+        def execute(self, sql, params=None):
+            s = str(sql)
+            if "sp_getapplock" in s:
+                return Res(scalar=0)
+            if "SELECT TOP 1 1" in s:
+                return Res([{"X": 1}] if params["bcode"] in self.codes else [])
+            top = sorted((c for c in self.codes if c.startswith(params["pat"][:2])), reverse=True)
+            return Res([{"BCODE": c} for c in top])
+
+    hq = Conn({"15055285"})
+    syp = Conn({"15055285", "15055286"})  # SYP is ahead of HQ
+
+    @contextmanager
+    def peer():
+        yield syp
+
+    monkeypatch.setattr(mod, "_peer_conn_ctx", peer)
+    assert mod.allocate_bcode(hq, "15") == "15055287"
+    assert mod.allocate_bcode(hq, 15).startswith("15")
+    with pytest.raises(HqReceiveError) as exc:
+        mod.allocate_bcode(hq, "")
+    assert exc.value.code == "missing_category"
+    with pytest.raises(HqReceiveError) as exc:
+        mod.allocate_bcode(hq, "99")
+    assert exc.value.code == "bad_category"

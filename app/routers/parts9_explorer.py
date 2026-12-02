@@ -18,6 +18,7 @@ from src.parts9_explorer.search import (
     search_products,
 )
 from src.parts9_explorer.ap_reorder import ap_detail, search_ap
+from src.parts9_explorer.bcode import list_categories
 from src.parts9_explorer.cost_access import (
     can_see_explorer_cost,
     redact_ap,
@@ -56,7 +57,8 @@ router = APIRouter(prefix="/parts9", tags=["parts9-explorer"])
 
 
 class ProductCreateBody(BaseModel):
-    bcode: str = ""
+    bcode: str = ""  # ignored: the backend allocates BCODE from ``category``
+    category: str = ""
     descr: str = ""
     ui: str = "ชิ้น"
     vendor: str = ""
@@ -217,6 +219,7 @@ def _write_err(exc: Exception) -> JSONResponse:
             "already_ordered",
             "already_received",
             "bcode_exists",
+            "bcode_busy",
         ) else 400
         body: dict[str, Any] = {
             "error": exc.code,
@@ -439,6 +442,15 @@ def api_product_exists(request: Request, bcode: str = ""):
         return {"bcode": code, "exists": bcode_exists(code)}
     except Exception as exc:
         return _write_err(exc)
+
+
+@router.get("/api/categories")
+def api_categories(request: Request):
+    ident, err = _require(request)
+    if err:
+        return JSONResponse({"detail": "unauthorized"}, status_code=401)
+    _ = ident
+    return {"categories": list_categories()}
 
 
 @router.post("/api/products")
