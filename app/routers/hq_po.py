@@ -479,7 +479,7 @@ def api_history(bcode: str, request: Request, site: str = "hq"):
 
 @router.get("/api/history/{bcode}/purchases")
 def api_purchase_history(
-    bcode: str, request: Request, site: str = "hq", months: int = 12
+    bcode: str, request: Request, site: str = "hq", months: int = 0
 ):
     _, err = _require_api(request)
     if err:
@@ -494,7 +494,7 @@ def api_purchase_history(
 
 @router.get("/api/history/{bcode}/sales")
 def api_sales_history(
-    bcode: str, request: Request, site: str = "hq", months: int = 12
+    bcode: str, request: Request, site: str = "hq", months: int = 0
 ):
     _, err = _require_api(request)
     if err:

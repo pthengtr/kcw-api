@@ -547,7 +547,7 @@ def _history_err(exc: Exception, *, fallback: str) -> JSONResponse:
 
 @router.get("/api/history/{bcode}/purchases")
 def api_purchase_history(
-    request: Request, bcode: str, site: str = "hq", months: int = 12
+    request: Request, bcode: str, site: str = "hq", months: int = 0
 ):
     ident, err = _require(request)
     if err:
@@ -563,7 +563,7 @@ def api_purchase_history(
 
 @router.get("/api/history/{bcode}/sales")
 def api_sales_history(
-    request: Request, bcode: str, site: str = "hq", months: int = 12
+    request: Request, bcode: str, site: str = "hq", months: int = 0
 ):
     ident, err = _require(request)
     if err:

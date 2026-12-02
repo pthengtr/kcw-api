@@ -2619,3 +2619,13 @@ def test_attach_catalog_fills_locations_for_ordered_lines(monkeypatch):
     assert lines[0]["hq_location"] == "A02-1"
     assert lines[0]["syp_location"] == "S9"
     assert lines[1]["hq_location"] == ""
+
+
+def test_trade_history_lists_default_to_all_time():
+    from src.hq_po import trade_history
+
+    assert trade_history._months(None) == 0
+    assert trade_history._months("bogus") == 0
+    assert trade_history._months(0) == 0
+    assert trade_history._since(0) is None
+    assert trade_history._months(12) == 12

@@ -155,7 +155,7 @@ def product_insight_payload(bcode: str, site: str = "hq") -> dict[str, Any]:
 
 
 def product_purchase_history_payload(
-    bcode: str, *, site: str = "hq", months: int = 12
+    bcode: str, *, site: str = "hq", months: int = 0
 ) -> dict[str, Any]:
     from src.hq_po.trade_history import purchase_history
 
@@ -163,7 +163,7 @@ def product_purchase_history_payload(
 
 
 def product_sales_history_payload(
-    bcode: str, *, site: str = "hq", months: int = 12
+    bcode: str, *, site: str = "hq", months: int = 0
 ) -> dict[str, Any]:
     from src.hq_po.trade_history import sales_history
 
