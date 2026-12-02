@@ -2361,7 +2361,7 @@ async function loadHistTab(){
   const gen = ++histGen;
   const code = histCode;
   const site = histSite;
-  const months = HIST_MONTHS;
+  const months = 0; // purchase/sales lists: all time (Insight chart only uses HIST_MONTHS)
   const tab = histTab;
   histCache.bill = null;
   syncHistChrome();

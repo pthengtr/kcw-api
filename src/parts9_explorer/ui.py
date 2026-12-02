@@ -2721,7 +2721,7 @@ async function loadHistTab() {
       }
     } else if (tab === "purchase") {
       if (!histCache.purchase) {
-        const res = await fetch("/parts9/api/history/"+encodeURIComponent(code)+"/purchases?site="+encodeURIComponent(site)+"&months="+HIST_MONTHS);
+        const res = await fetch("/parts9/api/history/"+encodeURIComponent(code)+"/purchases?site="+encodeURIComponent(site)+"&months=0");
         const data = await res.json().catch(() => ({}));
         if (gen !== histGen) return;
         if (!res.ok) throw new Error(data.message || data.detail || "โหลดประวัติซื้อไม่ได้");
@@ -2729,7 +2729,7 @@ async function loadHistTab() {
       }
     } else if (tab === "sales") {
       if (!histCache.sales) {
-        const res = await fetch("/parts9/api/history/"+encodeURIComponent(code)+"/sales?site="+encodeURIComponent(site)+"&months="+HIST_MONTHS);
+        const res = await fetch("/parts9/api/history/"+encodeURIComponent(code)+"/sales?site="+encodeURIComponent(site)+"&months=0");
         const data = await res.json().catch(() => ({}));
         if (gen !== histGen) return;
         if (!res.ok) throw new Error(data.message || data.detail || "โหลดประวัติขายไม่ได้");

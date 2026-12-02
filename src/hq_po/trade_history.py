@@ -34,8 +34,8 @@ def _months(raw: Any) -> int:
     try:
         n = int(raw)
     except (TypeError, ValueError):
-        n = 12
-    return n if n in _ALLOWED_MONTHS else 12
+        n = 0
+    return n if n in _ALLOWED_MONTHS else 0
 
 
 def _since(months: int) -> str | None:
@@ -65,7 +65,7 @@ def _clean_row(row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def purchase_history(bcode: str, *, site: str = "hq", months: int = 12) -> dict[str, Any]:
+def purchase_history(bcode: str, *, site: str = "hq", months: int = 0) -> dict[str, Any]:
     code = str(bcode or "").strip()
     if not code:
         raise HqPoError("missing", "ไม่มีรหัสสินค้า")
@@ -76,7 +76,7 @@ def purchase_history(bcode: str, *, site: str = "hq", months: int = 12) -> dict[
     return _purchase_warehouse(code, months=months_n)
 
 
-def sales_history(bcode: str, *, site: str = "hq", months: int = 12) -> dict[str, Any]:
+def sales_history(bcode: str, *, site: str = "hq", months: int = 0) -> dict[str, Any]:
     code = str(bcode or "").strip()
     if not code:
         raise HqPoError("missing", "ไม่มีรหัสสินค้า")
