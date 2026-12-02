@@ -43,6 +43,8 @@ def test_catalog_has_web_services_and_line_extras():
         "transfer",
         "hq-po",
         "hq-receive",
+        "hq-transport",
+        "hq-putaway",
         "online-sale",
         "pay-notes",
     } <= ids
@@ -72,7 +74,7 @@ def test_line_menu_sections_cover_catalog():
         "transfer",
     ]
     assert by_title["ขาย"] == ["companion", "online-sale"]
-    assert by_title["จัดซื้อ"] == ["hq-po", "hq-receive"]
+    assert by_title["จัดซื้อ"] == ["hq-po", "hq-receive", "hq-transport", "hq-putaway"]
     assert by_title["บัญชี"] == ["pay-notes", "receive-notes"]
     ids = {svc.id for _t, svcs in sections for svc in svcs}
     assert "transfer" in ids and "product-image" in ids

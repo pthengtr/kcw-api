@@ -23,7 +23,7 @@ MENU_CATEGORIES: tuple[tuple[str, str], ...] = (
 _CATEGORY_SERVICE_ORDER: dict[str, tuple[str, ...]] = {
     "products": ("stock-check", "parts9-explorer", "product-image", "transfer"),
     "sales": ("companion", "online-sale"),
-    "procurement": ("hq-po", "hq-receive"),
+    "procurement": ("hq-po", "hq-receive", "hq-transport", "hq-putaway"),
     "accounting": ("pay-notes", "receive-notes"),
 }
 
@@ -117,6 +117,28 @@ WEB_SERVICES: tuple[ServiceDef, ...] = (
         line_command="รับสินค้า",
         app="kcw-hq-receive",
         path="/hq-receive/",
+        port=_port("HQ_RECEIVE_LISTEN_PORT", 8795),
+        hosts=frozenset({"HQ"}),
+        icon="receive",
+        category="procurement",
+    ),
+    ServiceDef(
+        id="hq-transport",
+        label="รับของขนส่ง",
+        line_command="รับของจากขนส่ง",
+        app="kcw-hq-receive",
+        path="/hq-transport/",
+        port=_port("HQ_RECEIVE_LISTEN_PORT", 8795),
+        hosts=frozenset({"HQ"}),
+        icon="receive",
+        category="procurement",
+    ),
+    ServiceDef(
+        id="hq-putaway",
+        label="จัดเก็บสินค้า",
+        line_command="จัดเก็บสินค้า",
+        app="kcw-hq-receive",
+        path="/hq-putaway/",
         port=_port("HQ_RECEIVE_LISTEN_PORT", 8795),
         hosts=frozenset({"HQ"}),
         icon="receive",

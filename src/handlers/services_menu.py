@@ -10,7 +10,11 @@ from src.handlers.pay_notes_entry import is_pay_notes_command
 from src.handlers.receive_notes_entry import is_receive_notes_command
 from src.handlers.stock_check_entry import is_stock_check_command
 from src.handlers.hq_po_entry import is_hq_po_command
-from src.handlers.hq_receive_entry import is_hq_receive_command
+from src.handlers.hq_receive_entry import (
+    is_hq_putaway_command,
+    is_hq_receive_command,
+    is_hq_transport_command,
+)
 from src.handlers.online_sale_entry import is_online_sale_command
 from src.handlers.transfer_entry import is_transfer_command
 from src.staff_shell.catalog import (
@@ -256,6 +260,8 @@ def services_menu_handlers_match() -> dict[str, bool]:
         "transfer": is_transfer_command(by_id["transfer"]),
         "hq_po": is_hq_po_command(by_id["hq-po"]),
         "hq_receive": is_hq_receive_command(by_id["hq-receive"]),
+        "hq_transport": is_hq_transport_command(by_id["hq-transport"]),
+        "hq_putaway": is_hq_putaway_command(by_id["hq-putaway"]),
         "online_sale": is_online_sale_command(by_id["online-sale"]),
         "pay_notes": is_pay_notes_command(by_id["pay-notes"]),
         "receive_notes": is_receive_notes_command(by_id["receive-notes"]),

@@ -1,4 +1,8 @@
-"""Standalone HQ vendor goods-receipt HTTP app (:8795)."""
+"""Standalone HQ vendor goods-receipt HTTP app (:8795).
+
+Includes Service 1 (transport rounds) and Service 3 (putaway) routers
+on the same process — HQ-only, same LINE-link auth.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +12,8 @@ from fastapi import FastAPI
 from fastapi.responses import RedirectResponse
 
 from app.routers.hq_receive import router as hq_receive_router
+from app.routers.hq_transport import router as hq_transport_router
+from app.routers.hq_putaway import router as hq_putaway_router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -16,6 +22,8 @@ logging.basicConfig(
 
 app = FastAPI(title="KCW HQ Receive", docs_url="/docs", redoc_url=None)
 app.include_router(hq_receive_router)
+app.include_router(hq_transport_router)
+app.include_router(hq_putaway_router)
 
 
 @app.get("/")

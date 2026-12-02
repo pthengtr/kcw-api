@@ -86,12 +86,14 @@ dialog h3{margin:0 0 10px;font-size:16px}
   <h1>รับสินค้าเข้า HQ</h1>
   <p>ผู้ใช้: __USER__ · เลือก PO → ตรวจจำนวน/ต้นทุน · ยืนยันก่อนตัดสต็อก</p>
   <div class="tabs">
-    <button type="button" class="on" data-tab="receive">รับเข้า</button>
+    <button type="button" class="on" data-tab="receive">คีย์สินค้า</button>
+    <button type="button" data-tab="queue">รอจัดการ</button>
     <button type="button" data-tab="creditnotes">ใบลดหนี้</button>
     <button type="button" data-tab="stickers">บาร์โค้ด</button>
     <button type="button" data-tab="issues">ผิดปกติ</button>
     <button type="button" data-tab="history">ประวัติ</button>
   </div>
+  <div id="statusBar" class="panel" style="margin:10px 0 0;padding:10px 12px">กำลังสรุปงาน: รอพิมพ์ / รอเก็บ / เก็บบางส่วน / เสร็จแล้ว…</div>
 </header>
 <main>
   <div id="banner" class="note" hidden></div>
@@ -219,6 +221,17 @@ dialog h3{margin:0 0 10px;font-size:16px}
     </div>
   </section>
 
+  <section id="tab-queue" hidden>
+    <div class="panel">
+      <div class="bar">
+        <strong style="flex:1">รอจัดการ (คิวรวม)</strong>
+        <button type="button" class="ghost" id="btnQueue">รีเฟรช</button>
+      </div>
+      <p class="meta">ใบลดหนี้รอเอกสาร · ส่วนต่างยอด (รอใบกำกับ) · ของเกิน/ผิด · ส่วนต่างยอด — จบในคิวเดียว</p>
+      <div id="queueList" class="list"></div>
+    </div>
+  </section>
+
   <section id="tab-creditnotes" hidden>
     <div class="panel">
       <div class="bar">
@@ -337,13 +350,44 @@ async function api(path, opts={}){
 
 function setTab(name){
   document.querySelectorAll('.tabs button').forEach(btn=> btn.classList.toggle('on', btn.dataset.tab === name));
-  ['receive','creditnotes','stickers','issues','history'].forEach(t=> el('tab-'+t).hidden = t !== name);
+  ['receive','queue','creditnotes','stickers','issues','history'].forEach(t=> el('tab-'+t).hidden = t !== name);
   if(name==='history') loadHistory();
   if(name==='issues') loadIssues();
+  if(name==='queue') loadQueue();
   if(name==='creditnotes') loadCreditNotes();
   if(name==='stickers'){ renderStickerLines(); loadStickerJobs(); }
 }
 document.querySelectorAll('.tabs button').forEach(btn=> btn.addEventListener('click', ()=> setTab(btn.dataset.tab)));
+
+async function loadStatusBar(){
+  try{
+    const r = await fetch('/hq-putaway/api/queue', {credentials:'same-origin'});
+    if(!r.ok) return;
+    const d = await r.json();
+    const c = d.counts || {};
+    el('statusBar').textContent = `สรุปงาน: รอพิมพ์ ${c.waiting_print||0} · รอเก็บ ${c.waiting_store||0} · เก็บบางส่วน ${c.partial||0} · เสร็จแล้ว ${c.done||0}`;
+  }catch(e){ /* status bar is advisory */ }
+}
+async function loadQueue(){
+  try{
+    const data = await api('/queue?status=open');
+    const box = el('queueList');
+    box.innerHTML = '';
+    (data.queue||[]).forEach(it=>{
+      const row = document.createElement('div');
+      row.className = 'row';
+      row.innerHTML = `<div style="flex:1"><span class="chip mismatch">${esc(it.kind||'')}</span> <span class="meta">${esc(it.status||'')}</span>
+        <div class="meta">${esc(JSON.stringify(it.payload||{}))}</div></div>
+        <button type="button" class="ghost">จบงาน</button>`;
+      row.querySelector('button').onclick = async ()=>{
+        try{ await api('/queue/' + encodeURIComponent(it.id) + '/resolve', {method:'POST', body:'{}'}); loadQueue(); }
+        catch(e){ showBanner(e.message||String(e), true); }
+      };
+      box.appendChild(row);
+    });
+    if(!(data.queue||[]).length) box.innerHTML = '<div class="meta">ไม่มีงานค้างในคิว</div>';
+  }catch(e){ showBanner(e.message||String(e), true); }
+}
 
 async function loadVendors(){
   const q = el('vendorQ').value.trim();
@@ -782,14 +826,14 @@ async function confirmDraft(){
     showBanner(msg, !!w.dry_run);
     state.pimasBillno = w.pimas_billno || null;
     const stickers = data.sticker_lines || state.draftLines
-      .filter(ln => ln.status !== 'hold')
+      .filter(ln => ln.status !== 'hold' && Number(ln.received_qty != null ? ln.received_qty : ln.qty) > 0)
       .map(ln => ({
         bcode: ln.bcode,
-        qty: Math.max(1, Math.round(Number(ln.received_qty != null ? ln.received_qty : ln.qty)||1)),
+        qty: Math.max(0, Math.round(Number(ln.received_qty != null ? ln.received_qty : ln.qty)||0)),
         descr: ln.descr||'', selected:true
       }));
     state.stickerSource = (stickers||[]).filter(ln => Number(ln.qty)>0)
-      .map(ln => ({...ln, selected: true, qty: Math.max(1, Math.round(Number(ln.qty)||1))}));
+      .map(ln => ({...ln, selected: true, qty: Math.max(0, Math.round(Number(ln.qty)||0))}));
     el('btnToStickers').disabled = state.stickerSource.length === 0;
     if(cn && (cn.status === 'awaiting_vendor_doc' || (w.credit_note||{}).is_vat)){
       /* keep receive panel; operator can open credit-notes tab */
@@ -951,10 +995,10 @@ async function loadHistory(){
         const full = await api('/receipts/' + r.receipt_id);
         state.receiptId = r.receipt_id;
         state.pimasBillno = r.pimas_billno;
-        state.stickerSource = (full.lines||[]).filter(ln => ln.status !== 'hold')
+        state.stickerSource = (full.lines||[]).filter(ln => ln.status !== 'hold' && Number(ln.received_qty != null ? ln.received_qty : ln.qty || 0) > 0)
           .map(ln => {
             const q = Number(ln.received_qty != null ? ln.received_qty : ln.qty || 0);
-            return {bcode: ln.bcode, qty: Math.max(1, Math.round(q||1)), descr: ln.descr||'', selected:true};
+            return {bcode: ln.bcode, qty: Math.max(0, Math.round(q)), descr: ln.descr||'', selected:true};
           })
           .filter(ln => Number(ln.qty)>0);
         setTab('stickers');
@@ -1003,6 +1047,9 @@ el('btnPrintDl').onclick = ()=> printStickers('download').catch(e=> showBanner(e
 el('btnPrintLan').onclick = ()=> printStickers('print').catch(e=> showBanner(e.message, true));
 el('billDiscount').addEventListener('input', recompute);
 el('vatOn').addEventListener('change', recompute);
+if (el('btnQueue')) el('btnQueue').onclick = ()=> loadQueue().catch(e=> showBanner(e.message, true));
+loadStatusBar();
+el('btnConfirm').addEventListener('click', ()=> setTimeout(loadStatusBar, 800));
 
 (async function init(){
   try{

@@ -106,12 +106,42 @@ def line_received_qty(line: dict[str, Any]) -> float:
     return line_bill_qty(line)
 
 
+def line_free_qty(line: dict[str, Any]) -> float:
+    """Same-SKU free qty (not counted toward PO, adds stock only)."""
+    try:
+        return float(line.get("free_qty") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def line_stock_qty(line: dict[str, Any]) -> float:
+    """Physical stock qty posted = received (which already includes same-SKU free).
+
+    `free_qty` is the same-SKU free portion *of* `received_qty`
+    (23 buy + 1 free → received 24, free 1, stock 24 — not 25).
+    Fall back to bill + free when received was not yet bumped for the free.
+    """
+    received = line_received_qty(line)
+    if received <= 0:
+        return 0.0
+    return max(received, line_bill_qty(line) + line_free_qty(line))
+
+
 def line_has_qty_variance(line: dict[str, Any]) -> bool:
-    return qty_mismatch(line_bill_qty(line), line_received_qty(line))
+    expected = line_bill_qty(line) + line_free_qty(line)
+    return qty_mismatch(expected, line_received_qty(line))
 
 
 def line_pi_qty(line: dict[str, Any]) -> float:
-    """Qty written to the purchase invoice (PIMAS BILLTYPE=1)."""
+    """Qty written to the purchase invoice (PIMAS BILLTYPE=1).
+
+    Historic behaviour kept for BI correctness:
+    - credit_note: PI = bill, CN = shortfall (negative), net stock = received.
+    - wait_rest: PI = received only. The unbilled remainder (bill - received)
+      is AP-provisional in the overlay (follow_ups), NOT in PIMAS, so PIDET/BI
+      stock movement stays exact. See Phase 0 Q2 for the alternate design.
+    Free qty is NOT in PI qty — it is added via line_stock_qty/sticker qty.
+    """
     action = str(line.get("variance_action") or "").strip().lower()
     bill = line_bill_qty(line)
     received = line_received_qty(line)
@@ -119,8 +149,6 @@ def line_pi_qty(line: dict[str, Any]) -> float:
         return bill
     if line_has_qty_variance(line) and action == VARIANCE_WAIT_REST:
         return received
-    # No variance (or change_product held elsewhere): prefer bill qty for money,
-    # falling back to received when bill is blank.
     return bill if bill > 0 else received
 
 
@@ -138,11 +166,19 @@ def line_cn_qty(line: dict[str, Any]) -> float:
 
 
 def line_sticker_qty(line: dict[str, Any]) -> float:
-    """Physical stickers follow goods actually received."""
+    """Physical stickers follow goods actually received (+ same-SKU free).
+
+    Strict v0.4 rule: received 0, held, or quarantined → 0 stickers.
+    Never falls back to PI/bill qty (that printed on short/held goods).
+    """
+    if str(line.get("status") or "ok").lower() == "hold":
+        return 0.0
+    if line.get("quarantine_qty") and float(line.get("quarantine_qty") or 0) > 0:
+        received = line_received_qty(line)
+        quarantine = float(line.get("quarantine_qty") or 0)
+        return max(0.0, received - quarantine)
     received = line_received_qty(line)
-    if received > 0:
-        return received
-    return line_pi_qty(line)
+    return received if received > 0 else 0.0
 
 
 def assert_variance_resolved(receipt: dict[str, Any]) -> None:
@@ -155,8 +191,9 @@ def assert_variance_resolved(receipt: dict[str, Any]) -> None:
             continue
         action = str(line.get("variance_action") or "").strip().lower()
         bill = line_bill_qty(line)
+        expected = bill + line_free_qty(line)
         received = line_received_qty(line)
-        if received > bill + qty_tolerance():
+        if received > expected + qty_tolerance():
             raise HqReceiveError(
                 "qty_over_bill",
                 f"รายการ {line.get('bcode')} รับจริงมากกว่าบิล — แก้จำนวนหรือพักรายการ",

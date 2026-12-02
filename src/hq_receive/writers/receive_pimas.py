@@ -14,7 +14,14 @@ from sqlalchemy.exc import DBAPIError, ProgrammingError
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.docno import bn_prefix, format_bn
 from src.hq_receive.guards import HqReceiveError
-from src.hq_receive.rules import VARIANCE_WAIT_REST, assert_confirmable, line_received_qty, qty_tolerance
+from src.hq_receive.rules import (
+    VARIANCE_CREDIT_NOTE,
+    VARIANCE_WAIT_REST,
+    assert_confirmable,
+    line_free_qty,
+    line_received_qty,
+    qty_tolerance,
+)
 from src.hq_receive.writers.credit_note_pimas import insert_credit_note, plan_credit_note
 from src.transfer.writers._engine import (
     _fetch_icmas_row,
@@ -22,9 +29,21 @@ from src.transfer.writers._engine import (
     writer_engine_for_branch,
 )
 
-BOOKNO = "1"
-JOURMODE = "2"
+BOOKNO_CREDIT = "1"
+BOOKNO_CASH = "2"
 BILLTYPE = "1"  # purchase invoice style used by live BN bills
+
+
+def _is_vat(receipt_tax: float, receipt: dict[str, Any]) -> bool:
+    if float(receipt_tax or 0) > 0:
+        return True
+    vat_mode = str(receipt.get("vat_mode") or "").lower()
+    if vat_mode in {"non_vat", "nonvat", "none"}:
+        return False
+    if vat_mode in {"inclusive", "exclusive"}:
+        return True
+    vat = receipt.get("vat")
+    return vat in (7, "7", 7.0, True, "Y", "y")
 
 
 def _next_bn(conn, when: datetime) -> str:
@@ -94,11 +113,21 @@ def _apply_iclow_receive(
 
     open_qty = float(row.get("QTY") or 0)
     received = line_received_qty(line)
+    po_consumed = max(0.0, received - line_free_qty(line))
     action = str(line.get("variance_action") or "").strip().lower()
-    # Only wait_rest keeps a remainder on the same ICLOW row.
-    keep_remainder = action == VARIANCE_WAIT_REST and received + qty_tolerance() < open_qty
+    # v0.4: any partial receive (bill == received < open) must reduce ICLOW.QTY,
+    # not stamp RECEIVED. Same-SKU free qty does not consume PO open qty.
+    # Credit-note and explicit close_remaining stamp RECEIVED='Y'.
+    close_remaining = bool(line.get("po_close_remaining"))
+    keep_remainder = (
+        not close_remaining
+        and action != VARIANCE_CREDIT_NOTE
+        and po_consumed + qty_tolerance() < open_qty
+    )
     if keep_remainder:
-        remaining = round(max(0.0, open_qty - received), 4)
+        if po_consumed <= qty_tolerance():
+            return "kept"
+        remaining = round(max(0.0, open_qty - po_consumed), 4)
         if remaining <= qty_tolerance():
             keep_remainder = False
         else:
@@ -156,18 +185,55 @@ def plan_receive(receipt: dict[str, Any]) -> dict[str, Any]:
     if not acctno:
         raise HqReceiveError("missing_vendor", "ยังไม่ได้เลือกเจ้าหนี้")
 
+    from src.hq_receive.calc import compute_totals as _compute_totals
+
+    calc_input: list[dict[str, Any]] = []
+    has_wait_rest = False
+    for ln in lines:
+        item = dict(ln)
+        if str(item.get("variance_action") or "").strip().lower() == VARIANCE_WAIT_REST:
+            orig_bill = float(item.get("bill_qty") or item.get("qty") or 0)
+            pi_qty = float(item.get("qty") or 0)
+            if orig_bill > 0 and abs(pi_qty - orig_bill) > qty_tolerance():
+                has_wait_rest = True
+                ratio = pi_qty / orig_bill
+                if item.get("entry_total_inc_vat") is not None:
+                    item["entry_total_inc_vat"] = round(float(item["entry_total_inc_vat"]) * ratio, 2)
+                if item.get("entry_total_ex_vat") is not None:
+                    item["entry_total_ex_vat"] = round(float(item["entry_total_ex_vat"]) * ratio, 2)
+                if float(item.get("amount") or 0) > 0:
+                    item["amount"] = round(float(item["amount"]) * ratio, 2)
+                item["bill_qty"] = pi_qty
+        calc_input.append(item)
+
+    calc = _compute_totals(
+        calc_input,
+        {
+            **receipt,
+            "vat_mode": receipt.get("vat_mode")
+            or ("non_vat" if not _is_vat(float(receipt.get("tax") or 0), receipt) else "inclusive"),
+        },
+    )
+    calc_lines = calc.get("lines") or []
+    for i, cl in enumerate(calc_lines):
+        if i < len(lines):
+            lines[i]["amount"] = cl.get("amount", lines[i].get("amount", 0))
+            if cl.get("unit_cost_4dp"):
+                lines[i]["cost"] = float(cl["unit_cost_4dp"])
+    # Prefer calc engine totals; fall back to legacy when payload lacks calc fields.
     subtotal = 0.0
     for ln in lines:
         _, _, amount = _money(ln)
         subtotal += amount
     discount = float(receipt.get("discount") or 0)
-    before = max(0.0, subtotal - discount)
-    vat_flag = int(receipt.get("vat") or 0)
-    # UI stores VAT amount in vat when > 1, or 0/7 flag; prefer explicit tax fields.
-    tax = float(receipt.get("tax") or 0)
-    if tax <= 0 and vat_flag == 7:
-        tax = round(before * 0.07, 2)
-    net = float(receipt.get("net") or 0) or round(before + tax, 2)
+    before = float(calc.get("beforetax") if calc.get("beforetax") is not None else max(0.0, subtotal - discount))
+    tax = float(calc.get("tax") or 0)
+    if tax <= 0 and not has_wait_rest:
+        tax = float(receipt.get("tax") or 0)
+    net = float(calc.get("net") or 0) or round(before + tax, 2)
+    stored_net = float(receipt.get("net") or 0)
+    if stored_net > 0 and not has_wait_rest and abs(stored_net - net) <= 0.02:
+        net = stored_net
 
     cn_plan = plan_credit_note(receipt, source_billno="(preview)")
     return {
@@ -255,7 +321,20 @@ def post_vendor_receive(
                     raise HqReceiveError("missing_icmas", f"ไม่พบรหัส {bcode} ใน ICMAS")
 
             billno = _next_bn(conn, now)
-            vat_flag = 1 if tax > 0 else 0
+            is_vat_bill = _is_vat(tax, receipt)
+            jourmode = "1" if is_vat_bill else "2"
+            vat_flag = 7.0 if is_vat_bill else 0.0
+            bookno = BOOKNO_CASH if cashed == "Y" else BOOKNO_CREDIT
+            # TAXIC: 'N' because PIDET.AMOUNT holds ex-VAT base (verified on
+            # live PARTS9 purchase bills where PIMAS.VAT=7.0, PIDET.VAT=7.0).
+            taxic = "N"
+            doc_no = vendor_billno or None
+            doc_date = None
+            if receipt.get("vendor_bill_date"):
+                try:
+                    doc_date = datetime.strptime(str(receipt["vendor_bill_date"])[:10], "%Y-%m-%d")
+                except ValueError:
+                    doc_date = None
 
             conn.execute(
                 text(
@@ -269,7 +348,7 @@ def post_vendor_receive(
                       POSTED1, POSTED2, CANCELED, DONE
                     ) VALUES (
                       :jourmode, 'PJ', :billdate, :jourtime, '1', :bookno,
-                      :billtype, :billdate, :billtime, :billno, :lines, 'N',
+                      :billtype, :billdate, :billtime, :billno, :lines, :taxic,
                       :discount, 0, :beforetax, :vat, :tax, :aftertax, 0, 0,
                       'N', :cashed, 0, 0, :dueamt,
                       :acctno, :acctname, :po, :sale, :re, :noteno, :remarks,
@@ -278,14 +357,15 @@ def post_vendor_receive(
                     """
                 ),
                 {
-                    "jourmode": JOURMODE,
-                    "bookno": BOOKNO,
+                    "jourmode": jourmode,
+                    "bookno": bookno,
                     "billdate": billdate,
                     "jourtime": billtime,
                     "billtime": billtime,
                     "billtype": BILLTYPE,
                     "billno": billno,
                     "lines": len(plan["lines"]),
+                    "taxic": taxic,
                     "discount": float(receipt.get("discount") or 0),
                     "beforetax": before,
                     "vat": vat_flag,
@@ -297,11 +377,20 @@ def post_vendor_receive(
                     "acctname": acctname,
                     "po": po_field or None,
                     "sale": (operator or "")[:15],
-                    "re": "ตัด30"[:10],
-                    "noteno": vendor_billno or None,
+                    "re": (operator or "")[:10],
+                    "noteno": doc_no,
                     "remarks": remarks,
                 },
             )
+            # Stamp NOTEDATE when a supplier doc date is known (best-effort).
+            if doc_date is not None:
+                try:
+                    conn.execute(
+                        text("UPDATE dbo.PIMAS SET NOTEDATE = :nd WHERE BILLNO = :bn"),
+                        {"nd": doc_date, "bn": billno},
+                    )
+                except Exception:
+                    pass  # NOTEDATE column may not exist on all KSS builds
 
             pidet_insert = text(
                 """
@@ -322,19 +411,25 @@ def post_vendor_receive(
             )
             qtyoh2_update = text(
                 """
-                UPDATE dbo.ICMAS SET QTYOH2 = :qty
+                UPDATE dbo.ICMAS SET QTYOH2 = :qty, COSTLAST = :cost
                 WHERE LTRIM(RTRIM(BCODE)) = :bcode
                 """
             )
             for i, line in enumerate(plan["lines"], start=1):
                 bcode = str(line.get("bcode") or "").strip()
                 qty, cost, amount = _money(line)
+                # v0.4: stock bumps by received (incl. same-SKU free), not PI bill qty.
+                from src.hq_receive.rules import line_stock_qty as _stock_qty
+
+                stock_qty = _stock_qty(line)
+                if stock_qty <= 0:
+                    stock_qty = qty
                 product = _fetch_icmas_row(conn, bcode) or {}
-                line_vat = round(amount * 0.07, 2) if tax > 0 else 0.0
+                line_vat = 7.0 if is_vat_bill else 0.0
                 conn.execute(
                     pidet_insert,
                     {
-                        "jourmode": JOURMODE,
+                        "jourmode": jourmode,
                         "billdate": billdate,
                         "billtype": BILLTYPE,
                         "billno": billno,
@@ -344,7 +439,7 @@ def post_vendor_receive(
                         "mcode": product.get("MCODE") or None,
                         "detail": (line.get("descr") or "")[:60],
                         "location1": str(product.get("LOCATION1") or "")[:10] or None,
-                        "isvat": "Y" if tax > 0 else "N",
+                        "isvat": "Y" if is_vat_bill else "N",
                         "qty": qty,
                         "ui": (line.get("ui") or product.get("UI1") or "unit")[:10],
                         "mtp": 1.0,
@@ -354,8 +449,18 @@ def post_vendor_receive(
                         "amount": amount,
                     },
                 )
-                new_qty = float(product.get("QTYOH2") or 0) + qty
-                conn.execute(qtyoh2_update, {"qty": new_qty, "bcode": bcode})
+                new_qty = float(product.get("QTYOH2") or 0) + stock_qty
+                # COSTLAST tracks the last blended unit cost; never 0.
+                new_cost = cost if cost > 0 else None
+                try:
+                    conn.execute(qtyoh2_update, {"qty": new_qty, "bcode": bcode, "cost": new_cost})
+                except Exception:
+                    # COSTLAST column precision/name varies across KSS builds.
+                    try:
+                        fallback = text("UPDATE dbo.ICMAS SET QTYOH2 = :qty WHERE LTRIM(RTRIM(BCODE)) = :bcode")
+                        conn.execute(fallback, {"qty": new_qty, "bcode": bcode})
+                    except Exception:
+                        raise
                 iclow_id = line.get("iclow_id")
                 if iclow_id:
                     _apply_iclow_receive(

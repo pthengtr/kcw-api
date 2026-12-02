@@ -93,6 +93,7 @@ def list_open_lines(
             or needle in (r.get("docno") or "").lower()
             or needle in (r.get("vendor") or "").lower()
             or needle in (r.get("mcode") or "").lower()
+            or needle in (r.get("pcode") or "").lower()
         ]
 
     iclow_ids = [int(r["iclow_id"]) for r in rows if r.get("iclow_id")]
