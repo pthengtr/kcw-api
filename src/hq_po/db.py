@@ -392,21 +392,44 @@ def clear_product_vendor_block(client: Client, *, bcode: str, acctno: str) -> No
     ).is_("cleared_at", "null").execute()
 
 
+def _qtymin_column_missing(exc: Exception) -> bool:
+    """True when PostgREST says the optional ``qtymin`` draft column is not deployed yet."""
+    text = str(exc).lower()
+    return "qtymin" in text and (
+        "pgrst204" in text or "schema cache" in text or "does not exist" in text or "42703" in text
+    )
+
+
+_WAITING_DRAFT_COLS = (
+    "iclow_id,bcode,qty,ui,vendor_acctno,vendor_name,{qtymin}"
+    "base_qty,base_vendor,base_descr,updated_by,updated_at"
+)
+_EXTRA_DRAFT_COLS = "bcode,qty,ui,vendor_acctno,vendor_name,{qtymin}source,updated_by,updated_at"
+
+
 def waiting_drafts_for(client: Client, iclow_ids: list[int]) -> dict[int, dict[str, Any]]:
     """Shared waiting-list drafts keyed by ICLOW id."""
     ids = _iclow_ids(iclow_ids)
     found: dict[int, dict[str, Any]] = {}
     for start in range(0, len(ids), 250):
         chunk = ids[start : start + 250]
-        rows = _rows(
-            _table(client, "waiting_drafts")
-            .select(
-                "iclow_id,bcode,qty,ui,vendor_acctno,vendor_name,qtymin,"
-                "base_qty,base_vendor,base_descr,updated_by,updated_at"
+        try:
+            resp = (
+                _table(client, "waiting_drafts")
+                .select(_WAITING_DRAFT_COLS.format(qtymin="qtymin,"))
+                .in_("iclow_id", chunk)
+                .execute()
             )
-            .in_("iclow_id", chunk)
-            .execute()
-        )
+        except Exception as exc:
+            if not _qtymin_column_missing(exc):
+                raise
+            resp = (
+                _table(client, "waiting_drafts")
+                .select(_WAITING_DRAFT_COLS.format(qtymin=""))
+                .in_("iclow_id", chunk)
+                .execute()
+            )
+        rows = _rows(resp)
         for row in rows:
             try:
                 iclow_id = int(row.get("iclow_id"))
@@ -418,12 +441,20 @@ def waiting_drafts_for(client: Client, iclow_ids: list[int]) -> dict[int, dict[s
 
 def list_extra_waiting_drafts(client: Client) -> list[dict[str, Any]]:
     """All shared catalog/peer drafts (no ICLOW id). Newest first."""
-    return _rows(
-        _table(client, "waiting_extra_drafts")
-        .select("bcode,qty,ui,vendor_acctno,vendor_name,qtymin,source,updated_by,updated_at")
-        .order("updated_at", desc=True)
-        .execute()
-    )
+    def _fetch(cols: str):
+        return (
+            _table(client, "waiting_extra_drafts")
+            .select(cols)
+            .order("updated_at", desc=True)
+            .execute()
+        )
+
+    try:
+        return _rows(_fetch(_EXTRA_DRAFT_COLS.format(qtymin="qtymin,")))
+    except Exception as exc:
+        if not _qtymin_column_missing(exc):
+            raise
+        return _rows(_fetch(_EXTRA_DRAFT_COLS.format(qtymin="")))
 
 
 def upsert_waiting_draft(client: Client, row: dict[str, Any]) -> dict[str, Any]:
@@ -431,10 +462,15 @@ def upsert_waiting_draft(client: Client, row: dict[str, Any]) -> dict[str, Any]:
     now = datetime.now(timezone.utc).isoformat()
     payload = dict(row)
     payload["updated_at"] = now
-    stored = _first(
-        _table(client, "waiting_drafts").upsert(payload, on_conflict="iclow_id").execute()
-    )
-    return stored or payload
+    try:
+        resp = _table(client, "waiting_drafts").upsert(payload, on_conflict="iclow_id").execute()
+    except Exception as exc:
+        if "qtymin" not in payload or not _qtymin_column_missing(exc):
+            raise
+        # qtymin migration not applied yet: still save qty / vendor.
+        payload.pop("qtymin", None)
+        resp = _table(client, "waiting_drafts").upsert(payload, on_conflict="iclow_id").execute()
+    return _first(resp) or payload
 
 
 def upsert_extra_waiting_draft(client: Client, row: dict[str, Any]) -> dict[str, Any]:
@@ -442,10 +478,14 @@ def upsert_extra_waiting_draft(client: Client, row: dict[str, Any]) -> dict[str,
     now = datetime.now(timezone.utc).isoformat()
     payload = dict(row)
     payload["updated_at"] = now
-    stored = _first(
-        _table(client, "waiting_extra_drafts").upsert(payload, on_conflict="bcode").execute()
-    )
-    return stored or payload
+    try:
+        resp = _table(client, "waiting_extra_drafts").upsert(payload, on_conflict="bcode").execute()
+    except Exception as exc:
+        if "qtymin" not in payload or not _qtymin_column_missing(exc):
+            raise
+        payload.pop("qtymin", None)
+        resp = _table(client, "waiting_extra_drafts").upsert(payload, on_conflict="bcode").execute()
+    return _first(resp) or payload
 
 
 def delete_waiting_drafts(
