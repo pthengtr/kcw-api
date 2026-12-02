@@ -26,7 +26,12 @@ from src.hq_po.insight import (
     load_insight_policies_for,
     stock_codes_for_insight,
 )
-from src.hq_po.stock import fetch_dual_stock, fetch_parts9_qty, schedule_qtyoh2_refresh
+from src.hq_po.stock import (
+    attach_locations,
+    fetch_dual_stock,
+    fetch_parts9_qty,
+    schedule_qtyoh2_refresh,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +63,7 @@ def _attach_stock(item: dict[str, Any], hq: dict[str, Any] | None, syp: dict[str
     item["hq_qtyoh2"] = hq_qty
     item["syp_qtyoh2"] = syp_qty
     item["company_qtyoh2"] = hq_qty + syp_qty
+    attach_locations(item, hq, syp)
     item["mtp2"] = float(hq.get("mtp2") or syp.get("mtp2") or 1) or 1.0
     item["hq_blocked"] = bool(hq.get("blocked"))
     try:
@@ -92,14 +98,37 @@ def _positive_money(value: Any) -> float | None:
     return round(number, 2)
 
 
+def _attach_missing_locations(items: list[dict[str, Any]]) -> None:
+    """ที่เก็บ HQ / SYP for lines whose stock read did not already carry them."""
+    missing = [
+        str(item.get("bcode") or "").strip()
+        for item in items
+        if item.get("bcode") and "hq_location" not in item
+    ]
+    if not missing:
+        return
+    try:
+        hq, syp, ok = fetch_dual_stock(sorted(set(missing)))
+    except Exception:
+        logger.warning("hq po location lookup failed", exc_info=True)
+        return
+    if not ok:
+        return
+    for item in items:
+        bcode = str(item.get("bcode") or "").strip()
+        if bcode and "hq_location" not in item:
+            attach_locations(item, hq.get(bcode), syp.get(bcode))
+
+
 def attach_catalog(
     items: list[dict[str, Any]],
     products: dict[str, dict[str, Any]] | None = None,
 ) -> None:
-    """Fill ชื่อรุ่น, เบอร์แท้, เบอร์โรงงาน, ยี่ห้อ, ราคา, and ทุน from HQ ICMAS."""
+    """Fill ชื่อรุ่น, เบอร์แท้, เบอร์โรงงาน, ยี่ห้อ, ราคา, ทุน, and ที่เก็บ from ICMAS."""
     codes = [str(item.get("bcode") or "").strip() for item in items if item.get("bcode")]
     if not codes:
         return
+    _attach_missing_locations(items)
     if products is None:
         try:
             products = fetch_sheet_products(codes)

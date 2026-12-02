@@ -18,7 +18,7 @@ from src.hq_po.iclow_read import (
     products_at_location,
     supplier_choices,
 )
-from src.hq_po.stock import fetch_dual_stock
+from src.hq_po.stock import fetch_dual_stock, location_text
 from src.hq_po.suggest import _positive_money
 
 logger = logging.getLogger(__name__)
@@ -268,6 +268,8 @@ def _decorate(
         "hq_qtyoh2": hq_qty,
         "syp_qtyoh2": syp_qty,
         "company_qtyoh2": company,
+        "hq_location": location_text(hq),
+        "syp_location": location_text(syp),
         "hq_qtymin": _qtymin(hq, seed.get("qtymin")),
         "vendor": vendor,
         "vendor_name": vendor_name,

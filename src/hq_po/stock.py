@@ -186,6 +186,26 @@ def fetch_parts9_qty(bcodes: list[str]) -> dict[str, float]:
     return out
 
 
+def location_text(meta: dict[str, Any] | None) -> str:
+    """ที่เก็บ shown in PARTS9 Explorer (ICMAS LOCATION1, LOCATION2), comma separated."""
+    if not meta:
+        return ""
+    parts: list[str] = []
+    for key in ("location1", "location2"):
+        value = str(meta.get(key) or "").strip()
+        if value and value not in parts:
+            parts.append(value)
+    return ", ".join(parts)
+
+
+def attach_locations(
+    item: dict[str, Any], hq: dict[str, Any] | None, syp: dict[str, Any] | None
+) -> None:
+    """Set hq_location / syp_location on a line from the two ICMAS reads."""
+    item["hq_location"] = location_text(hq)
+    item["syp_location"] = location_text(syp)
+
+
 def fetch_dual_stock(
     bcodes: list[str], *, refresh: bool = False
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], bool]:

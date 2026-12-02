@@ -65,6 +65,7 @@ from src.hq_po.insight import (
     load_insight_policies,
     load_insight_policies_for_supplier,
 )
+from src.hq_po.stock import location_text
 from src.hq_po.stamp import (
     cancel_created,
     cancel_incoming,
@@ -715,6 +716,8 @@ def _history_item(
         "hq_qtyoh2": hq_qty,
         "syp_qtyoh2": syp_qty,
         "company_qtyoh2": company,
+        "hq_location": location_text(hq),
+        "syp_location": location_text(syp),
         "last_date": row.get("last_date") or "",
         "bills": row.get("bills") or 0,
         "parts9_qty": parts9,
@@ -975,6 +978,8 @@ def product_search_payload(query: str) -> dict[str, Any]:
                 "hq_qtyoh2": hq_qty,
                 "syp_qtyoh2": syp_qty,
                 "company_qtyoh2": company,
+                "hq_location": location_text(hq_meta) if ok else "",
+                "syp_location": location_text(syp.get(bcode)) if ok else "",
                 "hq_qtymin": hq_qtymin,
                 "waiting": bool((holds.get(bcode) or {}).get("waiting")),
                 "hold_docs": list((holds.get(bcode) or {}).get("docs") or []),

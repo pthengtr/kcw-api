@@ -68,7 +68,7 @@ input[type=search]:focus{outline:2px solid #93c5fd;border-color:var(--blue)}
 .select-all input{margin:0;flex:none}
 .lines-table{width:100%;border-top:1px solid var(--line);overflow-x:auto;-webkit-overflow-scrolling:touch}
 .lines-head,.line{
-  --line-cols:minmax(180px,2.6fr) minmax(96px,1fr) minmax(88px,0.95fr) minmax(118px,0.95fr) minmax(104px,auto);
+  --line-cols:minmax(180px,2.6fr) minmax(96px,1fr) minmax(88px,0.95fr) minmax(132px,1.1fr) minmax(104px,auto);
   display:grid;grid-template-columns:28px var(--line-cols);gap:8px;padding:8px 10px;align-items:start;
 }
 .lines-table.mode-hold,.lines-table.mode-order{
@@ -106,7 +106,9 @@ input[type=search]:focus{outline:2px solid #93c5fd;border-color:var(--blue)}
 .col-stock .meta{margin-top:0}
 .col-stock .meta + .meta,.stock-pair + .meta{margin-top:2px}
 .stock-pair{display:grid;gap:1px;font-size:12px;font-weight:700;color:var(--blue-deep);font-variant-numeric:tabular-nums;line-height:1.25}
+.stock-pair > div{overflow-wrap:anywhere}
 .stock-pair .lbl{color:var(--muted);font-weight:650;margin-right:4px}
+.stock-pair .loc{color:#64748B;font-size:11px;font-weight:400;margin-left:4px}
 .stock-row{display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px}
 .low-edit{display:inline-flex;align-items:center;gap:4px;color:var(--muted);font-size:12px;font-weight:650}
 .low-in{width:64px;min-height:32px;font-size:14px;padding:4px 6px}
@@ -330,7 +332,7 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
   .col-qty .unit-pick{justify-content:flex-end}
   .thumb{width:36px;height:36px}
   .qty-in{width:68px;min-height:34px;font-size:15px}
-  .stock-pair{grid-template-columns:1fr 1fr;max-width:220px}
+  .stock-pair{grid-template-columns:repeat(2,minmax(0,max-content));gap:1px 16px;max-width:none}
 }
 @media (min-width:1000px){
   header{padding-left:24px;padding-right:24px}
@@ -368,7 +370,7 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
         <button type="button" id="sortCount" class="on">จำนวนสินค้า</button>
         <button type="button" id="sortName">ตามชื่อ</button>
       </div>
-      <div class="bar"><input id="q" type="search" placeholder="ค้นรหัส ชื่อสินค้า ชื่อรุ่น เบอร์แท้ เบอร์โรงงาน ยี่ห้อ หรือเจ้าหนี้" enterkeyhint="search" autocomplete="off"/><button type="button" id="addProduct">เพิ่มสินค้า</button></div>
+      <div class="bar"><input id="q" type="search" placeholder="ค้นรหัส ชื่อสินค้า ชื่อรุ่น เบอร์แท้ เบอร์โรงงาน ยี่ห้อ ที่เก็บ หรือเจ้าหนี้" enterkeyhint="search" autocomplete="off"/><button type="button" id="addProduct">เพิ่มสินค้า</button></div>
       <p id="qStatus" class="search-status" role="status"><span class="spin sm" aria-hidden="true"></span><span id="qStatusText">กำลังโหลดรายการรอสั่ง…</span></p>
     </div>
     <div id="insightNote" class="insight" hidden></div>
@@ -384,7 +386,7 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
         <button type="button" id="sortOld">เก่าสุดก่อน</button>
         <button type="button" id="sortNew" class="on">ใหม่สุดก่อน</button>
       </div>
-      <input id="doneQ" type="search" placeholder="ค้นรหัส ชื่อสินค้า หรือเจ้าหนี้" aria-label="ค้นรหัส ชื่อสินค้า หรือเจ้าหนี้" enterkeyhint="search" autocomplete="off"/>
+      <input id="doneQ" type="search" placeholder="ค้นรหัส ชื่อสินค้า ที่เก็บ หรือเจ้าหนี้" aria-label="ค้นรหัส ชื่อสินค้า ที่เก็บ หรือเจ้าหนี้" enterkeyhint="search" autocomplete="off"/>
     </div>
     <div id="todayBox" class="today" hidden></div>
     <div id="orders"></div>
@@ -414,8 +416,8 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
     <button type="button" id="catalogBack" hidden>เลือกสินค้าอื่น</button>
   </div>
   <h2 class="catalog-head">เพิ่มสินค้า</h2>
-  <p class="catalog-sub" id="catalogSub">ค้นจากรหัสสินค้า หรือ Location ใน PARTS9</p>
-  <div class="bar"><input id="catalogQ" type="search" placeholder="รหัส ชื่อ ชื่อรุ่น เบอร์แท้ เบอร์โรงงาน หรือ Location" enterkeyhint="search" autocomplete="off"/></div>
+  <p class="catalog-sub" id="catalogSub">ค้นจากรหัสสินค้า หรือที่เก็บ HQ / SYP ใน PARTS9</p>
+  <div class="bar"><input id="catalogQ" type="search" placeholder="รหัส ชื่อ ชื่อรุ่น เบอร์แท้ เบอร์โรงงาน หรือที่เก็บ" enterkeyhint="search" autocomplete="off"/></div>
   <div id="catalogBody"></div>
 </div>
 <div id="printSheet" aria-hidden="true"></div>
@@ -552,7 +554,7 @@ function vendorTitleTip(row){
   return name || code || "";
 }
 function haystack(row){
-  row._hay = [row.bcode, row.descr, row.model, row.pcode, row.mcode, row.brand, row.vendor, row.vendor_name, row.vendor_raw].join(" ").toLowerCase();
+  row._hay = [row.bcode, row.descr, row.model, row.pcode, row.mcode, row.brand, row.vendor, row.vendor_name, row.vendor_raw, row.hq_location, row.syp_location, row.location1].join(" ").toLowerCase();
   return row._hay;
 }
 function validBcode(row){
@@ -749,30 +751,36 @@ function syncViewHint(){
   const el = document.getElementById("viewHint");
   if(el) el.textContent = viewHintText(state.view);
 }
-function productMeta(row){
+function locationBits(row){
+  const hq = String(row.hq_location != null ? row.hq_location : (row.location1 || "")).trim();
+  const syp = String(row.syp_location || "").trim();
+  const bits = [];
+  if(hq) bits.push("HQ " + esc(hq));
+  if(syp) bits.push("SYP " + esc(syp));
+  return bits;
+}
+function productMeta(row, {locations=true}={}){
   const bits = [];
   const model = String(row.model || "").trim();
   const pcode = String(row.pcode || "").trim();
   const mcode = String(row.mcode || "").trim();
   const brand = String(row.brand || "").trim();
-  const location1 = String(row.location1 || "").trim();
   if(model) bits.push("ชื่อรุ่น " + esc(model));
   if(pcode) bits.push("เบอร์แท้ " + esc(pcode));
   if(mcode) bits.push("เบอร์โรงงาน " + esc(mcode));
   if(brand) bits.push("ยี่ห้อ " + esc(brand));
-  if(location1) bits.push("Location " + esc(location1));
-  const price = moneyText(row.price);
+  const where = locations ? locationBits(row) : [];
+  if(where.length) bits.push("ที่เก็บ " + where.join(" · "));
   const cost = moneyText(row.cost);
-  if(price) bits.push("ราคา " + price);
   if(cost) bits.push("ทุน " + cost);
   return bits.length ? `<div class="meta">${bits.join(" · ")}</div>` : "";
 }
-function productCellHtml(row, extras){
+function productCellHtml(row, extras, {locations=true}={}){
   const last = row.last_date
     ? `<div class="meta">เคยสั่ง ${esc(row.last_date)}${Number(row.bills) > 0 ? " · " + esc(String(row.bills)) + " บิล" : ""}</div>`
     : "";
   const thumb = thumbHtml(row);
-  return `<div class="col-product"><div class="product-main">${thumb}<div class="product-text"><div class="code"><span class="sku">${esc(row.bcode||"—")}</span>${copyBtnHtml(row.bcode)}${esc(row.descr||"")}</div>${productMeta(row)}${last}${extras || ""}</div></div></div>`;
+  return `<div class="col-product"><div class="product-main">${thumb}<div class="product-text"><div class="code"><span class="sku">${esc(row.bcode||"—")}</span>${copyBtnHtml(row.bcode)}${esc(row.descr||"")}</div>${productMeta(row, {locations})}${last}${extras || ""}</div></div></div>`;
 }
 function nameCellHtml(row, extras){
   return productCellHtml(row, extras);
@@ -1138,7 +1146,8 @@ function stockLineHtml(row){
 function stockCellHtml(row){
   const bits = [];
   if(row.hq_qtyoh2 != null || row.syp_qtyoh2 != null || row.company_qtyoh2 != null){
-    bits.push(`<div class="stock-pair"><div><span class="lbl">HQ</span>${esc(qtyText(row.hq_qtyoh2))}</div><div><span class="lbl">SYP</span>${esc(qtyText(row.syp_qtyoh2))}</div></div>`);
+    const loc = text => text ? `<span class="loc">${esc(text)}</span>` : "";
+    bits.push(`<div class="stock-pair"><div><span class="lbl">HQ</span>${esc(qtyText(row.hq_qtyoh2))}${loc(row.hq_location)}</div><div><span class="lbl">SYP</span>${esc(qtyText(row.syp_qtyoh2))}${loc(row.syp_location)}</div></div>`);
     const extra = [];
     if(row.company_qtyoh2 != null) extra.push(`รวม ${esc(qtyText(row.company_qtyoh2))}`);
     const incoming = Number(row.incoming_qty);
@@ -1166,7 +1175,7 @@ function lineHtml(row, mode){
   const checkCol = pick ? `<div class="col-check">${check}</div>` : "";
   return `<div class="line${pick ? "" : " plain"}${pick && row.picked ? " picked" : ""}${recovered}" id="line-${esc(rowKey(row))}">
     ${checkCol}
-    ${productCellHtml(row)}
+    ${productCellHtml(row, "", {locations:false})}
     ${companyStatusCellHtml(row, [orderAdviceHtml(row), flagHtml(row), priorHtml(row)])}
     ${stockCellHtml(row)}
     <div class="col-qty">${qtyCell(row)}${recHtml(row)}</div>
@@ -1723,7 +1732,7 @@ function orderHeaderMatches(order, q){
   return [order.docno, order.vendor_name, order.vendor_acctno].join(" ").toLowerCase().includes(q);
 }
 function lineMatchesDone(line, q){
-  return [line.bcode, line.descr].join(" ").toLowerCase().includes(q);
+  return [line.bcode, line.descr, line.hq_location, line.syp_location].join(" ").toLowerCase().includes(q);
 }
 function orderVisible(order){
   const q = doneQuery();
@@ -2062,7 +2071,7 @@ document.getElementById("sortNew").onclick = () => setDoneSort("new");
 function holdMatch(row){
   const q = doneQuery();
   if(!q) return true;
-  return [row.bcode, row.descr, row.vendor, row.vendor_name, row.docno].join(" ").toLowerCase().includes(q);
+  return [row.bcode, row.descr, row.vendor, row.vendor_name, row.docno, row.hq_location, row.syp_location].join(" ").toLowerCase().includes(q);
 }
 function holdLineHtml(row){
   const id = row.iclow_id;
@@ -2566,6 +2575,8 @@ function peerLineHtml(owner, line, section){
   } else if(line.company_qtyoh2 != null){
     bits.push("คงเหลือ " + qtyText(line.company_qtyoh2));
   }
+  const where = locationBits(line);
+  if(where.length) bits.push("ที่เก็บ " + where.join(" · "));
   const L = peerLText(line);
   if(L) bits.push(L);
   return `<button type="button" class="peer" data-use="${esc(rowKey(owner))}" data-peer="${esc(line.bcode)}" data-peer-catalog="1"><span class="sku">${esc(line.bcode)}</span>${esc(line.descr||"")}<span class="meta">${esc(bits.join(" · "))}</span></button>`;
@@ -2818,7 +2829,7 @@ function renderCatalog(){
         : "เลือกจำนวนและเจ้าหนี้ แล้วใส่ในรายการ";
     }
   } else {
-    sub.textContent = "ค้นจากรหัสสินค้า หรือ Location ใน PARTS9";
+    sub.textContent = "ค้นจากรหัสสินค้า หรือที่เก็บ HQ / SYP ใน PARTS9";
   }
   const host = document.getElementById("catalogBody");
   if(pick){
@@ -3111,6 +3122,8 @@ function acceptCatalog(){
     order_ui: row.order_ui || row.ui1 || row.ui || "",
     price: row.price,
     cost: row.cost,
+    hq_location: row.hq_location,
+    syp_location: row.syp_location,
     qty: qty,
     order_qty: qty,
     hq_qtyoh2: row.hq_qtyoh2,

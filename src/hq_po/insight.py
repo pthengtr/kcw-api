@@ -12,6 +12,7 @@ import time
 from datetime import datetime
 from typing import Any
 
+from src.hq_po.stock import location_text
 from src.transfer.insight import is_fresh, pack_gap
 
 logger = logging.getLogger(__name__)
@@ -192,6 +193,8 @@ def build_insight_only_item(
         "hq_qtyoh2": hq_qty,
         "syp_qtyoh2": syp_qty,
         "company_qtyoh2": hq_qty + syp_qty,
+        "hq_location": location_text(hq_meta),
+        "syp_location": location_text(syp_meta),
         "mtp2": mtp2,
         "hq_blocked": bool(hq_meta.get("blocked")),
         "hq_qtymin": _num(hq_meta.get("qtymin")),
