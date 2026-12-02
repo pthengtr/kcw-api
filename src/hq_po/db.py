@@ -514,3 +514,131 @@ def delete_waiting_drafts(
         except Exception:
             # Catalog/peer drafts table may lag a deploy; ICLOW draft cleanup still wins.
             pass
+
+
+def token_hash(token: str) -> str:
+    """SHA-256 hex of a share token. Only the hash is ever persisted."""
+    import hashlib
+
+    return hashlib.sha256((token or "").encode("utf-8")).hexdigest()
+
+
+def save_share_link(
+    client: Client,
+    *,
+    doc_kind: str,
+    site: str,
+    filename: str,
+    pdf: bytes,
+    variant: str = "simple",
+    docno: str = "",
+    created_by: str | None = None,
+    ttl_s: float = 604800.0,
+) -> tuple[str, str]:
+    """Persist a PDF snapshot and return (token, expires_at_iso).
+
+    The plaintext token is returned once; the row keeps only its
+    SHA-256 hash so a leaked DB row cannot be replayed as a link.
+    """
+    import base64
+    import secrets
+    from datetime import timedelta
+
+    now = datetime.now(timezone.utc)
+    expires = now + timedelta(seconds=max(30.0, float(ttl_s)))
+    token = secrets.token_urlsafe(32)
+    row = {
+        "token_hash": token_hash(token),
+        "doc_kind": doc_kind,
+        "site": site,
+        "filename": filename,
+        "pdf_bytes": base64.b64encode(pdf).decode("ascii"),
+        "content_type": "application/pdf",
+        "variant": variant or "simple",
+        "docno": (docno or "")[:80],
+        "expires_at": expires.isoformat(),
+        "created_by": (created_by or "")[:200] or None,
+        "created_at": now.isoformat(),
+    }
+    _table(client, "share_links").insert(row).execute()
+    return token, expires.isoformat()
+
+
+def get_share_link(client: Client, token: str) -> dict | None:
+    """Return a live (non-expired, non-revoked) share row, else None."""
+    import base64
+    from datetime import datetime as _dt
+
+    key = (token or "").strip()
+    if not key:
+        return None
+    row = _first(
+        _table(client, "share_links")
+        .select(
+            "link_id,token_hash,doc_kind,site,filename,pdf_bytes,content_type,"
+            "variant,docno,expires_at,revoked_at,created_at"
+        )
+        .eq("token_hash", token_hash(key))
+        .limit(1)
+        .execute()
+    )
+    if not row:
+        return None
+    if row.get("revoked_at"):
+        return None
+    expires_raw = str(row.get("expires_at") or "")
+    try:
+        expires = _dt.fromisoformat(expires_raw.replace("Z", "+00:00"))
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=timezone.utc)
+        if expires <= datetime.now(timezone.utc):
+            return None
+    except ValueError:
+        return None
+    # pdf_bytes is base64 over PostgREST; decode defensively.
+    raw = row.get("pdf_bytes") or ""
+    try:
+        pdf = base64.b64decode(str(raw).encode("ascii"), validate=False) if raw else b""
+    except Exception:
+        pdf = b""
+    row["pdf"] = pdf
+    return row
+
+
+def revoke_share_link(client: Client, token: str) -> bool:
+    """Mark a share link revoked. Idempotent: True when a row was found."""
+    key = (token or "").strip()
+    if not key:
+        return False
+    updated = _rows(
+        _table(client, "share_links")
+        .update({"revoked_at": datetime.now(timezone.utc).isoformat()})
+        .eq("token_hash", token_hash(key))
+        .is_("revoked_at", "null")
+        .execute()
+    )
+    if updated:
+        return True
+    # Already revoked (or deleted) — still a reversible 'not found' is
+    # fine for idempotent revoke.
+    existing = _first(
+        _table(client, "share_links")
+        .select("token_hash")
+        .eq("token_hash", token_hash(key))
+        .limit(1)
+        .execute()
+    )
+    return bool(existing)
+
+
+def prune_expired_share_links(client: Client, *, older_than_days: int = 30) -> None:
+    """Best-effort cleanup of long-expired rows. Never raises."""
+    from datetime import timedelta as _td
+
+    cutoff = (datetime.now(timezone.utc) - _td(days=max(1, int(older_than_days)))).isoformat()
+    try:
+        _table(client, "share_links").delete().lt(
+            "expires_at", cutoff
+        ).execute()
+    except Exception:
+        pass

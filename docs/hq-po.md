@@ -40,6 +40,12 @@ Optional URLs for the LINE button: `HQ_PO_PUBLIC_BASE_URL`, `HQ_PO_TAILSCALE_BAS
 
 Apply the Supabase migrations `20261009120000_hq_po_schema.sql`, `20261009120100_hq_po_grants.sql`, `20261031170000_hq_po_release_marks.sql`, and `20261031183000_hq_po_product_vendor_blocks.sql` before confirming an order. A product marked not available from a vendor is stored in `hq_po.product_vendor_blocks`.
 
+## Share links
+
+The **เปิด PDF** button creates a PDF snapshot stored in `hq_po.share_links` (Supabase, 7 days) and opens the public Railway URL (`https://kcw-api-production.up.railway.app/share/hq-po/{token}`) — no login needed. **คัดลอก ลิงก์แชร์** copies that URL (valid 7 days, frozen at creation). Revoke via `POST /hq-po/api/sheet/pdf/{token}/revoke` (session required).
+
+Apply the migration `supabase/migrations/20261009120000_hq_po_schema.sql` (and later `hq_po` migrations) before using share links.
+
 ## Known limit
 
 If the PARTS9 receive screen only flips ICLOW rows that belong to a real `POMAS`, rows stamped by this app stay ค้างรับ until that is checked on one test SKU. This service will not set `RECEIVED` itself.

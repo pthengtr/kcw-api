@@ -402,6 +402,7 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
       <button type="button" id="varFull">แบบเต็ม</button>
     </div>
     <button type="button" id="sheetPdf" class="kcw-doc-print kcw-doc-pdf">เปิด PDF</button>
+    <button type="button" id="sheetShare" class="kcw-doc-print">คัดลอก ลิงก์แชร์</button>
     <button type="button" id="sheetPrint" class="kcw-doc-print">พิมพ์</button>
   </div>
   <div id="sheetBody"></div>
@@ -3464,10 +3465,12 @@ async function openSheetPdf(){
     if(!res.ok){
       throw new Error(data.message || "สร้าง PDF ไม่สำเร็จ");
     }
-    if(!data.url){
+    if(!(data.share_url || data.url)){
       throw new Error("สร้าง PDF ไม่สำเร็จ");
     }
-    openPdfInBrowser(data.url);
+    state.lastShareUrl = data.share_url || data.url;
+    const url = data.share_url || data.url;
+    openPdfInBrowser(url);
   } catch (err) {
     const msg = String((err && err.message) || "");
     alert(
@@ -3480,6 +3483,21 @@ async function openSheetPdf(){
   }
 }
 document.getElementById("sheetPdf").onclick = () => { openSheetPdf(); };
+document.getElementById("sheetShare").onclick = () => {
+  const url = state.lastShareUrl || "";
+  if(!url){
+    alert("เปิด PDF ก่อนเพื่อสร้างลิงก์แชร์");
+    return;
+  }
+  const done = () => alert("คัดลอกลิงก์แชร์แล้ว — ลิงก์ใช้ได้ 7 วัน\n" + url);
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(url).then(done, () => {
+      window.prompt("คัดลอกลิงก์นี้ (ใช้ได้ 7 วัน)", url);
+    });
+  } else {
+    window.prompt("คัดลอกลิงก์นี้ (ใช้ได้ 7 วัน)", url);
+  }
+};
 document.getElementById("sheetCommit").onclick = () => confirmRows(state.sheet || []);
 function openSavedSheet(id){
   const order = (state.orders || []).find(row => row.order_id === id);

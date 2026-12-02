@@ -27,11 +27,10 @@ _UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 _IMG_TAG = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
 _IMG_SRC = re.compile(r"""\bsrc=(["'])(https?://.*?)\1""", re.IGNORECASE)
 
-# Short-lived GET URLs so LINE / mobile can open, save, and share without blob downloads.
-_PDF_TTL_S = 600.0
-_PDF_MAX = 32
-_PDF_LOCK = threading.Lock()
-_PDF_STORE: dict[str, tuple[float, bytes, str]] = {}
+# Share-link store: durable Supabase rows (hq_po.share_links).
+# 7 days by default (604800s). In-memory fallback would die on restart
+# and on multi-instance deploys, so there is none.
+_PDF_TTL_S = 604800.0
 
 
 def sheet_pdf_filename(groups: list[dict[str, Any]]) -> str:
@@ -56,40 +55,69 @@ def content_disposition(filename: str) -> str:
     return f"inline; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
 
 
-def _prune_pdf_store(now: float) -> None:
-    expired = [key for key, (exp, _, _) in _PDF_STORE.items() if exp <= now]
-    for key in expired:
-        _PDF_STORE.pop(key, None)
-    while len(_PDF_STORE) >= _PDF_MAX:
-        oldest = min(_PDF_STORE.items(), key=lambda item: item[1][0])[0]
-        _PDF_STORE.pop(oldest, None)
+def stash_sheet_pdf(
+    pdf: bytes,
+    filename: str,
+    *,
+    ttl_s: float = _PDF_TTL_S,
+    doc_kind: str = "hq_po",
+    site: str = "HQ",
+    variant: str = "simple",
+    docno: str = "",
+    created_by: str | None = None,
+) -> str:
+    """Persist PDF bytes in share_links and return an opaque token."""
+    from src.hq_po.db import get_hq_po_supabase_client, save_share_link
 
-
-def stash_sheet_pdf(pdf: bytes, filename: str, *, ttl_s: float = _PDF_TTL_S) -> str:
-    """Store PDF bytes and return an opaque token for a short-lived GET URL."""
-    token = secrets.token_urlsafe(18)
-    now = time.time()
-    with _PDF_LOCK:
-        _prune_pdf_store(now)
-        _PDF_STORE[token] = (now + max(30.0, float(ttl_s)), pdf, filename)
+    client = get_hq_po_supabase_client()
+    token, _expires = save_share_link(
+        client,
+        doc_kind=doc_kind,
+        site=site,
+        filename=filename,
+        pdf=pdf,
+        variant=variant,
+        docno=docno,
+        created_by=created_by,
+        ttl_s=ttl_s,
+    )
     return token
 
 
 def take_sheet_pdf(token: str) -> tuple[bytes, str] | None:
     """Return (pdf, filename) while the token is still valid (multi-read)."""
+    from src.hq_po.db import get_hq_po_supabase_client, get_share_link
+
     key = (token or "").strip()
     if not key:
         return None
-    now = time.time()
-    with _PDF_LOCK:
-        row = _PDF_STORE.get(key)
-        if not row:
-            return None
-        exp, pdf, filename = row
-        if exp <= now:
-            _PDF_STORE.pop(key, None)
-            return None
-        return pdf, filename
+    client = get_hq_po_supabase_client()
+    row = get_share_link(client, key)
+    if not row:
+        return None
+    return row["pdf"], row["filename"]
+
+
+def revoke_sheet_pdf(token: str) -> bool:
+    """Mark a share link revoked (idempotent)."""
+    from src.hq_po.db import get_hq_po_supabase_client, revoke_share_link
+
+    key = (token or "").strip()
+    if not key:
+        return False
+    client = get_hq_po_supabase_client()
+    return revoke_share_link(client, key)
+
+
+def take_sheet_pdf_row(token: str) -> dict | None:
+    """Return the full live share row (pdf + meta), or None."""
+    from src.hq_po.db import get_hq_po_supabase_client, get_share_link
+
+    key = (token or "").strip()
+    if not key:
+        return None
+    client = get_hq_po_supabase_client()
+    return get_share_link(client, key)
 
 
 def wrap_sheet_document(fragment: str) -> str:

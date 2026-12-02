@@ -9,10 +9,12 @@ from src.ops.account import get_account_detail
 from src.ops.iclow import list_iclow
 from src.ops.pi import get_pi_detail
 from src.ops.po import get_po_lines, health_probes, list_purchase_orders
+from src.ops.po_pdf import build_po_sheet_pdf
 from src.ops.tf_prepare import attach_header_prepare, attach_line_prepare
 from src.ops.ui import APP, obsolete_page, SESSION_COOKIE
+from src.hq_po.guards import HqPoError
+from src.hq_po.pdf import stash_sheet_pdf, revoke_sheet_pdf
 from src.stock_check.auth import TokenError, mint_access_token, verify_access_token
-
 router = APIRouter(prefix="/ops", tags=["kcw-ops"])
 
 
@@ -264,6 +266,61 @@ def api_po_detail(request: Request, docno: str, site: str = "hq"):
         data["prepared_line_count"] = info.get("prepared_line_count")
         data["prepare_line_count"] = info.get("line_count")
     return data
+
+
+@router.post("/api/po/{docno}/share-pdf")
+def api_po_share_pdf(docno: str, request: Request, variant: str = "simple", site: str = ""):
+    ident, err = _auth_json(request)
+    if err:
+        return err
+    _ = ident
+    import os
+
+    key = (site or _settings().site or "").strip() or _settings().site
+    try:
+        data = get_po_lines(site=key, docno=docno)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"error": str(exc)}, status_code=500)
+    if not data.get("header") or not data.get("lines"):
+        return JSONResponse(
+            {"error": "empty", "message": "ไม่มีรายการสำหรับใบสั่งซื้อ"}, status_code=400
+        )
+    try:
+        pdf, filename = build_po_sheet_pdf(data, variant or "simple")
+    except HqPoError as exc:
+        status = 400 if exc.code in {"empty", "pdf_unavailable"} else 502
+        return JSONResponse({"error": exc.code, "message": str(exc)}, status_code=status)
+    except Exception as exc:  # noqa: BLE001
+        return JSONResponse({"error": str(exc)}, status_code=502)
+    token = stash_sheet_pdf(
+        pdf,
+        filename,
+        doc_kind="syp_po",
+        site=(key or "SYP").strip().upper(),
+        variant=variant or "simple",
+        docno=docno.strip(),
+        created_by=str(getattr(ident, "display_name", "") or ""),
+    )
+    public_base = (
+        os.getenv("KCW_API_PUBLIC_URL", "").strip()
+        or "https://kcw-api-production.up.railway.app"
+    ).rstrip("/")
+    return {
+        "url": f"{public_base}/share/syp-po/{token}",
+        "share_url": f"{public_base}/share/syp-po/{token}",
+        "filename": filename,
+        "expires_in_seconds": 604800,
+    }
+
+
+@router.post("/api/po/share-pdf/{token}/revoke")
+def api_po_share_pdf_revoke(token: str, request: Request):
+    ident, err = _auth_json(request)
+    if err:
+        return err
+    _ = ident
+    ok = revoke_sheet_pdf(token)
+    return {"ok": ok, "message": "ลิงก์ถูกยกเลิกแล้ว"}
 
 
 @router.post("/api/po/{docno}/prepare")
