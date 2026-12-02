@@ -668,6 +668,75 @@ def test_product_order_sql_keys():
     assert ":exact" in sql
 
 
+def test_product_sort_text_columns_and_peer_qty():
+    from src.parts9_explorer.search import (
+        PRODUCT_SORT_KEYS,
+        _product_order_sql,
+        _resolve_sort,
+        _sort_by_peer_qty,
+    )
+
+    for key in ("brand", "model_desc", "pcode", "mcode_desc", "qty_hq", "qty_syp_desc"):
+        assert key in PRODUCT_SORT_KEYS
+    sql, needs = _product_order_sql("brand_desc")
+    assert "BRAND" in sql and "DESC" in sql and needs is False
+    assert _resolve_sort("qty_hq_desc", "hq") == ("qty_desc", None)
+    assert _resolve_sort("qty_syp", "hq") == ("relevance", "qty_syp")
+    assert _resolve_sort("qty_hq", "syp") == ("relevance", "qty_hq")
+
+    rows = [
+        {"bcode": "A", "qtyoh2_syp": 2.0},
+        {"bcode": "B", "qtyoh2_syp": None},
+        {"bcode": "C", "qtyoh2_syp": 10.0},
+    ]
+    assert [r["bcode"] for r in _sort_by_peer_qty(rows, "qty_syp_desc")] == ["C", "A", "B"]
+    assert [r["bcode"] for r in _sort_by_peer_qty(rows, "qty_syp")] == ["A", "C", "B"]
+
+
+def test_search_products_peer_qty_sort_applies_before_limit(monkeypatch):
+    from src.parts9_explorer import search as search_mod
+
+    captured: dict = {}
+    bcodes = [f"{i:04d}" for i in range(60)]
+
+    class FakeResult:
+        def mappings(self):
+            return self
+
+        def all(self):
+            return [{"BCODE": b, "DESCR": b, "QTYOH2": 1} for b in bcodes]
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params):
+            captured["sql"] = str(sql)
+            return FakeResult()
+
+    class FakeEngine:
+        def connect(self):
+            return FakeConn()
+
+    monkeypatch.setattr(search_mod, "get_site_engine", lambda site: FakeEngine())
+    monkeypatch.setattr(
+        search_mod,
+        "_fetch_peer_locations",
+        lambda codes, *, peer: {
+            b: {"location": "", "qtyoh2": float(i)} for i, b in enumerate(bcodes)
+        },
+    )
+    monkeypatch.setattr(search_mod, "_enrich_with_vendor_names", lambda p: p)
+    out, err = search_mod.search_products("abc", site="hq", sort="qty_syp_desc")
+    assert err is None
+    assert "TOP 5000" in captured["sql"]
+    assert len(out) == 50
+    assert out[0]["bcode"] == "0059"
+
+
 def test_search_products_ignores_invalid_category(monkeypatch):
     from src.parts9_explorer.search import search_products
 
@@ -716,15 +785,16 @@ def test_explorer_page_has_category_select():
     assert "นมฮPT" in html
 
 
-def test_explorer_page_has_sort_select():
+def test_explorer_page_sorts_by_column_headers():
     html = page(user_name="t", site="hq", probes={"hq": {"ok": True, "server": "KSS"}, "syp": {}})
     assert 'id="sort"' in html
-    assert 'id="sortField"' in html
+    assert "<select id=\"sort\"" not in html
+    assert 'id="sortField"' not in html
     assert 'id="productFilters"' in html
-    assert 'value="price"' in html
-    assert 'value="bcode"' in html
-    assert "เรียงตาม" in html
-    assert "SORT_LABELS" in html
+    assert 'sortTh("price"' in html
+    assert 'sortTh("qty_syp"' in html
+    assert "sort-ico" in html
+    assert "sortReset" in html
     assert "&sort=" in html
 
 
