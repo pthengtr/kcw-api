@@ -551,7 +551,8 @@ def test_explorer_page_shows_location_bits():
     assert "price-main" in html
     assert 'class=\'num\'>ราคาขาย</th><th>หน่วย</th>' not in html
     assert "stockCard(\"รวมบริษัท\"" in html
-    assert "@media (min-width:520px) { .stock-kpis { grid-template-columns:repeat(3,1fr); } }" in html
+    assert "grid-template-columns:repeat(3,minmax(0,1fr))" in html
+    assert ".detail-main-row.has-photos { grid-template-columns:minmax(0,1fr) minmax(0,40%); }" in html
     assert "+oemBadge(p)" not in html.split("function showP")[0]
     # Reorder/lot stay in order tab, not main detail overview.
     assert "omit from main detail" in html or "Tab การสั่งซื้อ" in html
