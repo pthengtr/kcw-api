@@ -60,19 +60,27 @@ PRODUCT_COLS = """
   LTRIM(RTRIM(CONVERT(nvarchar(4000), COALESCE(CONVERT(nvarchar(4000), REMARKS), N'')))) AS REMARKS
 """
 
-# Allowed product-search sort keys (UI + API).
-PRODUCT_SORT_KEYS = frozenset(
-    {
-        "relevance",
-        "bcode",
-        "bcode_desc",
-        "price",
-        "price_desc",
-        "descr",
-        "qty",
-        "qty_desc",
-    }
+# Allowed product-search sort keys (UI + API). "<key>_desc" reverses "<key>".
+_SORT_BASE_KEYS = (
+    "bcode", "descr", "model", "brand", "pcode", "mcode",
+    "price", "qty", "qty_hq", "qty_syp",
 )
+PRODUCT_SORT_KEYS = frozenset(
+    {"relevance"}
+    | set(_SORT_BASE_KEYS)
+    | {f"{k}_desc" for k in _SORT_BASE_KEYS}
+)
+# Text columns sorted in SQL (blank values last).
+_TEXT_SORT_COLS = {
+    "descr": "DESCR",
+    "model": "MODEL",
+    "brand": "BRAND",
+    "pcode": "PCODE",
+    "mcode": "MCODE",
+}
+# Cap on rows pulled when the sort must run after peer-site enrichment.
+_PEER_SORT_FETCH_CAP = 5000
+
 
 def _numeric_sort_expr(col: str, *, missing: str = "NULL") -> str:
     """Older SQL Server–safe float cast (no TRY_CONVERT)."""
@@ -122,12 +130,16 @@ def _product_order_sql(
             + " DESC, BCODE",
             False,
         )
-    if key == "descr":
-        return "ORDER BY DESCR ASC, BCODE", False
-    if key == "qty":
-        return "ORDER BY " + _QTY_SORT_EXPR + " ASC, BCODE", False
-    if key == "qty_desc":
-        return "ORDER BY " + _QTY_SORT_EXPR + " DESC, BCODE", False
+    base = key[:-5] if key.endswith("_desc") else key
+    direction = "DESC" if key.endswith("_desc") else "ASC"
+    if base in _TEXT_SORT_COLS:
+        col = f"LTRIM(RTRIM(COALESCE({_TEXT_SORT_COLS[base]},'')))"
+        return (
+            f"ORDER BY CASE WHEN {col} = '' THEN 1 ELSE 0 END, {col} {direction}, BCODE",
+            False,
+        )
+    if base == "qty":
+        return "ORDER BY " + _QTY_SORT_EXPR + f" {direction}, BCODE", False
     if primary_match_sql:
         return (
             "ORDER BY CASE WHEN LTRIM(RTRIM(BCODE)) = :exact THEN 0"
@@ -144,6 +156,39 @@ def _product_order_sql(
         " WHEN LTRIM(RTRIM(BCODE)) LIKE :pre THEN 2 ELSE 3 END, BCODE",
         True,
     )
+
+
+def _resolve_sort(sort: str | None, site: str) -> tuple[str, str | None]:
+    """Return (sql_sort_key, peer_sort_key).
+
+    qty_hq / qty_syp for the searched site map to the SQL QTYOH2 sort; for the
+    other site the sort runs in Python after peer qty enrichment (peer_sort_key).
+    """
+    key = (sort or "relevance").strip().lower()
+    if key not in PRODUCT_SORT_KEYS:
+        return "relevance", None
+    base = key[:-5] if key.endswith("_desc") else key
+    suffix = "_desc" if key.endswith("_desc") else ""
+    if base in ("qty_hq", "qty_syp"):
+        if base == f"qty_{site}":
+            return "qty" + suffix, None
+        return "relevance", key
+    return key, None
+
+
+def _sort_by_peer_qty(products: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
+    base = key[:-5] if key.endswith("_desc") else key
+    field = "qtyoh2_hq" if base == "qty_hq" else "qtyoh2_syp"
+    desc = key.endswith("_desc")
+    have = [p for p in products if p.get(field) is not None]
+    missing = [p for p in products if p.get(field) is None]
+    have.sort(
+        key=lambda p: (
+            -float(p[field]) if desc else float(p[field]),
+            str(p.get("bcode") or ""),
+        )
+    )
+    return have + missing
 
 
 def _normalize_part_token(value: str) -> str:
@@ -326,37 +371,42 @@ def _fetch_peer_locations(bcodes: list[str], *, peer: str) -> dict[str, dict[str
         engine = get_site_engine(peer)
     except Exception:
         return {}
-    placeholders = ", ".join(f":b{i}" for i in range(len(codes)))
-    params = {f"b{i}": code for i, code in enumerate(codes)}
-    sql = text(
-        f"SELECT LTRIM(RTRIM(BCODE)) AS BCODE,"
-        f" LTRIM(RTRIM(COALESCE(LOCATION1,''))) AS LOCATION1,"
-        f" LTRIM(RTRIM(COALESCE(LOCATION2,''))) AS LOCATION2,"
-        f" QTYOH2"
-        f" FROM dbo.ICMAS WHERE LTRIM(RTRIM(BCODE)) IN ({placeholders})"
-    )
-    try:
-        with engine.connect() as conn:
-            rows = conn.execute(sql, params).mappings().all()
-    except Exception:
-        return {}
     out: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        code = str(row.get("BCODE") or "").strip()
-        if not code:
-            continue
-        loc = _format_location(row.get("LOCATION1"), row.get("LOCATION2"))
-        qty = _num(row.get("QTYOH2"))
-        out[code] = {
-            "location1": str(row.get("LOCATION1") or "").strip(),
-            "location2": str(row.get("LOCATION2") or "").strip(),
-            "location": loc,
-            "qtyoh2": qty if qty is not None else 0.0,
-        }
+    chunk_size = 500  # stay well under SQL Server's 2100 parameter limit
+    for start in range(0, len(codes), chunk_size):
+        chunk = codes[start : start + chunk_size]
+        placeholders = ", ".join(f":b{i}" for i in range(len(chunk)))
+        params = {f"b{i}": code for i, code in enumerate(chunk)}
+        sql = text(
+            f"SELECT LTRIM(RTRIM(BCODE)) AS BCODE,"
+            f" LTRIM(RTRIM(COALESCE(LOCATION1,''))) AS LOCATION1,"
+            f" LTRIM(RTRIM(COALESCE(LOCATION2,''))) AS LOCATION2,"
+            f" QTYOH2"
+            f" FROM dbo.ICMAS WHERE LTRIM(RTRIM(BCODE)) IN ({placeholders})"
+        )
+        try:
+            with engine.connect() as conn:
+                rows = conn.execute(sql, params).mappings().all()
+        except Exception:
+            return out
+        for row in rows:
+            code = str(row.get("BCODE") or "").strip()
+            if not code:
+                continue
+            loc = _format_location(row.get("LOCATION1"), row.get("LOCATION2"))
+            qty = _num(row.get("QTYOH2"))
+            out[code] = {
+                "location1": str(row.get("LOCATION1") or "").strip(),
+                "location2": str(row.get("LOCATION2") or "").strip(),
+                "location": loc,
+                "qtyoh2": qty if qty is not None else 0.0,
+            }
     return out
 
 
-def _enrich_with_peer_location(products: list[dict[str, Any]], *, site: str) -> list[dict[str, Any]]:
+def _enrich_with_peer_location(
+    products: list[dict[str, Any]], *, site: str, vendor_names: bool = True
+) -> list[dict[str, Any]]:
     if not products:
         return products
     site_key = (site or "hq").strip().lower()
@@ -376,7 +426,7 @@ def _enrich_with_peer_location(products: list[dict[str, Any]], *, site: str) -> 
             product["location_hq"] = peer_loc
             product["qtyoh2_syp"] = product.get("qtyoh2")
             product["qtyoh2_hq"] = peer_info.get("qtyoh2")
-    return _enrich_with_vendor_names(products)
+    return _enrich_with_vendor_names(products) if vendor_names else products
 
 
 def _enrich_with_vendor_names(products: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -568,10 +618,12 @@ def search_products(
         else:
             return [], None
     top_n = max(1, min(int(limit), 50))
+    sql_sort, peer_sort = _resolve_sort(sort, site_key)
+    fetch_n = _PEER_SORT_FETCH_CAP if peer_sort else top_n
     # Remarks search is for the main product box, not CODE1+size mode.
     primary_match_sql = " AND ".join(primary_bits) if (primary_bits and not code_size) else None
     order_sql, needs_relevance = _product_order_sql(
-        sort, primary_match_sql=primary_match_sql
+        sql_sort, primary_match_sql=primary_match_sql
     )
     match_via_remarks_col = (
         f", CASE WHEN ({primary_match_sql}) THEN 0 ELSE 1 END AS _MATCH_VIA_REMARKS"
@@ -579,7 +631,7 @@ def search_products(
         else ", 0 AS _MATCH_VIA_REMARKS"
     )
     sql = text(
-        f"SELECT TOP {top_n} {PRODUCT_COLS}{match_via_remarks_col} FROM dbo.ICMAS WHERE "
+        f"SELECT TOP {fetch_n} {PRODUCT_COLS}{match_via_remarks_col} FROM dbo.ICMAS WHERE "
         + " AND ".join(where)
         + " "
         + order_sql
@@ -593,6 +645,11 @@ def search_products(
     except Exception as exc:
         return [], _sql_fail(site_key, exc)
     products = [_serialize_product(dict(r), site=site_key) for r in rows]
+    if peer_sort:
+        # Sort the full match set by the other branch's stock, then apply the limit.
+        products = _enrich_with_peer_location(products, site=site_key, vendor_names=False)
+        products = _sort_by_peer_qty(products, peer_sort)[:top_n]
+        return _enrich_with_vendor_names(products), None
     return _enrich_with_peer_location(products, site=site_key), None
 
 

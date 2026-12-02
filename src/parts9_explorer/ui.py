@@ -247,6 +247,12 @@ main {
   background:var(--bg); color:var(--muted); font-weight:500; font-size:.7rem;
   letter-spacing:.01em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
 }
+.results-table th.sortable { cursor:pointer; user-select:none; }
+.results-table th.sortable:hover { color:var(--text); }
+.results-table th.sortable .sort-ico { display:inline-block; margin-left:.3rem; opacity:.35; font-size:.7rem; }
+.results-table th.sortable.sorted { color:var(--text); }
+.results-table th.sortable.sorted .sort-ico { opacity:1; }
+.sort-reset { font-size:.72rem; padding:.15rem .5rem; margin-left:auto; }
 .results-table .num { text-align:right; font-variant-numeric:tabular-nums; }
 .results-table tr.result-sel { cursor:pointer; }
 /* Soft zebra on the row itself so the tint runs edge-to-edge.
@@ -766,19 +772,7 @@ h3 { font-size:.95rem; margin:1rem 0 .35rem; color:var(--heading); }
             <option value="">— ทุกหมวด —</option>
           </select>
         </label>
-        <label class="field" id="sortField" for="sort">
-          <span class="field-lbl">เรียงตาม</span>
-          <select id="sort" aria-label="เรียงตาม">
-            <option value="relevance">ตรงที่สุด</option>
-            <option value="bcode">รหัส A→Z</option>
-            <option value="bcode_desc">รหัส Z→A</option>
-            <option value="price">ราคาต่ำ→สูง</option>
-            <option value="price_desc">ราคาสูง→ต่ำ</option>
-            <option value="descr">ชื่อสินค้า</option>
-            <option value="qty_desc">คงเหลือมาก→น้อย</option>
-            <option value="qty">คงเหลือน้อย→มาก</option>
-          </select>
-        </label>
+        <input type="hidden" id="sort" value="relevance" />
       </div>
       <div id="codeSizePanel" class="code-size-panel" aria-hidden="true">
         <div class="code-size-fields">
@@ -895,16 +889,49 @@ const MONEY_KEYS = new Set(["PRICE","AMOUNT","CHKAMT","AFTERTAX","BILLAMT","NETA
 const CODE1_LABELS = __CODE1_LABELS_JSON__;
 const SIZE_LABELS = __SIZE_LABELS_JSON__;
 const CATEGORY_LABELS = __CATEGORY_LABELS_JSON__;
-const SORT_LABELS = {
-  relevance: "ตรงที่สุด",
-  bcode: "รหัส A→Z",
-  bcode_desc: "รหัส Z→A",
-  price: "ราคาต่ำ→สูง",
-  price_desc: "ราคาสูง→ต่ำ",
-  descr: "ชื่อสินค้า",
-  qty_desc: "คงเหลือมาก→น้อย",
-  qty: "คงเหลือน้อย→มาก",
+const SORT_COLS = {
+  bcode:"รหัสสินค้า", descr:"ชื่อสินค้า", model:"รุ่น", brand:"ยี่ห้อ",
+  pcode:"เบอร์แท้", mcode:"เบอร์โรงงาน", price:"ราคาขาย",
+  qty_hq:"HQ", qty_syp:"SYP"
 };
+// Numeric columns start descending (biggest first); text columns start ascending.
+const SORT_NUMERIC = new Set(["price", "qty_hq", "qty_syp"]);
+function parseSort(v) {
+  const m = /^(.*?)(_desc)?$/.exec(v || "");
+  const key = m ? m[1] : "";
+  if (!SORT_COLS[key]) return { key: "", dir: "" };
+  return { key: key, dir: m[2] ? "desc" : "asc" };
+}
+function sortLabelFor(v) {
+  const st = parseSort(v);
+  return st.key ? SORT_COLS[st.key] + (st.dir === "asc" ? " ▲" : " ▼") : "";
+}
+function sortTh(key, label, cls) {
+  const st = parseSort($("sort") ? $("sort").value : "");
+  const on = st.key === key;
+  const ico = on ? (st.dir === "asc" ? "▲" : "▼") : "↕";
+  return "<th class='sortable"+(on ? " sorted" : "")+" "+cls+"' data-sort='"+key+"' tabindex='0' role='button'"
+    +" aria-sort='"+(on ? (st.dir === "asc" ? "ascending" : "descending") : "none")+"'"
+    +" title='คลิกเพื่อเรียงลำดับ'>"+label+"<span class='sort-ico'>"+ico+"</span></th>";
+}
+function toggleProductSort(key) {
+  const inp = $("sort");
+  if (!inp) return;
+  const st = parseSort(inp.value);
+  let dir;
+  if (st.key === key) dir = st.dir === "asc" ? "desc" : "asc";
+  else dir = SORT_NUMERIC.has(key) ? "desc" : "asc";
+  inp.value = key + (dir === "desc" ? "_desc" : "");
+  updateSearchSummary();
+  if (currentQuery()) go();
+}
+function resetProductSort() {
+  const inp = $("sort");
+  if (!inp || inp.value === "relevance") return;
+  inp.value = "relevance";
+  updateSearchSummary();
+  if (currentQuery()) go();
+}
 let KIND = "product";
 let ITEMS = [];
 let DOCS = [];
@@ -1229,11 +1256,11 @@ function productResultsHtml(products) {
   const cards = products.map((p, i) => productCardHtml(p, i)).join("");
   return "<div class='results-table-wrap'><table class='results-table'>"
     +"<thead><tr>"
-    +"<th class='col-code'>รหัส</th><th class='col-name'>ชื่อสินค้า</th>"
-    +"<th class='col-model'>รุ่น</th><th class='col-brand'>ยี่ห้อ</th>"
-    +"<th class='col-pcode'>เบอร์แท้</th><th class='col-mcode'>เบอร์โรงงาน</th>"
-    +"<th class='num col-price'>ราคาขาย</th>"
-    +"<th class='col-stock'>HQ</th><th class='col-stock'>SYP</th>"
+    +sortTh("bcode","รหัสสินค้า","col-code")+sortTh("descr","ชื่อสินค้า","col-name")
+    +sortTh("model","รุ่น","col-model")+sortTh("brand","ยี่ห้อ","col-brand")
+    +sortTh("pcode","เบอร์แท้","col-pcode")+sortTh("mcode","เบอร์โรงงาน","col-mcode")
+    +sortTh("price","ราคาขาย","num col-price")
+    +sortTh("qty_hq","HQ","col-stock")+sortTh("qty_syp","SYP","col-stock")
     +"</tr></thead><tbody>"+rows+"</tbody></table></div>"
     +"<div class='results-cards'>"+cards+"</div>";
 }
@@ -1241,7 +1268,11 @@ function listToolbarHtml(nProducts) {
   const label = nProducts
     ? ("สินค้า "+nProducts.toLocaleString("th-TH")+" รายการ")
     : "";
-  return "<div class='list-toolbar'><div class='meta' id='listCount'>"+esc(label)+"</div></div>";
+  const sortLbl = sortLabelFor($("sort") ? $("sort").value : "");
+  const reset = sortLbl
+    ? "<button type='button' class='sort-reset' id='sortReset' title='กลับเป็นเรียงแบบตรงที่สุด'>เรียง "+esc(sortLbl)+" · ✕ ตรงที่สุด</button>"
+    : "";
+  return "<div class='list-toolbar'><div class='meta' id='listCount'>"+esc(label)+"</div>"+reset+"</div>";
 }
 let detailCollapsed = false;
 const DETAIL_COLLAPSE_KEY = "kcw.parts9.detailCollapsed";
@@ -1293,8 +1324,7 @@ function searchSummaryText() {
   const cat = $("category");
   const catLabel = cat && cat.value ? (CATEGORY_LABELS[cat.value] || cat.value) : "";
   const sort = $("sort");
-  const sortKey = sort && sort.value ? sort.value : "relevance";
-  const sortLabel = (sortKey !== "relevance") ? (SORT_LABELS[sortKey] || sortKey) : "";
+  const sortLabel = sortLabelFor(sort ? sort.value : "");
   const parts = [mode];
   if (catLabel) parts.push(catLabel);
   if (sortLabel) parts.push("เรียง "+sortLabel);
@@ -2979,9 +3009,14 @@ $("category").addEventListener("change", () => {
   updateSearchSummary();
   if (currentQuery()) go();
 });
-$("sort").addEventListener("change", () => {
-  updateSearchSummary();
-  if (currentQuery()) go();
+$("list").addEventListener("click", (e) => {
+  const th = e.target.closest && e.target.closest("th[data-sort]");
+  if (th) { toggleProductSort(th.dataset.sort); return; }
+  if (e.target.closest && e.target.closest("#sortReset")) resetProductSort();
+});
+$("list").addEventListener("keydown", (e) => {
+  const th = e.target.closest && e.target.closest("th[data-sort]");
+  if (th && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggleProductSort(th.dataset.sort); }
 });
 $("code1").addEventListener("change", () => {
   renderSizeFields($("code1").value);
