@@ -734,6 +734,10 @@ h3 { font-size:.95rem; margin:1rem 0 .35rem; color:var(--heading); }
 .pf-more { margin-top:.5rem; border-top:1px solid var(--line); padding-top:.35rem; }
 .pf-more summary { cursor:pointer; font-size:.82rem; color:var(--acc); padding:.2rem 0; }
 .pf-more .edit-grid { margin-top:.3rem; }
+.pf-hint { color:var(--muted); font-size:.74rem; }
+.pf-inline { display:flex; gap:.25rem; align-items:center; }
+.pf-inline input { flex:1; min-width:0; }
+.pf-more .photo-manage { margin-top:.4rem; }
 .edit-inline-actions { display:flex; flex-wrap:wrap; gap:.3rem; margin-top:.25rem; }
 </style>
 </head>
@@ -1982,107 +1986,23 @@ function priceSlotHas(p, n) {
   const v = p.prices && p.prices["PRICE"+n];
   return v != null && v !== "";
 }
-function renderEditForm(p) {
-  const price1 = (p.prices && p.prices.PRICE1 != null) ? p.prices.PRICE1 : "";
-  const cost = (CAN_SEE_COST && p.costlast != null) ? p.costlast : "";
-  const cat = p.category || "";
-  const group = p.code1 ? (p.code1 + (p.code1_label ? " — "+p.code1_label : "")) : (p.code1_label || "");
-  const extras = (p.extra_numbers || []).filter(Boolean);
-  let priceCount = 0, priceRows = "", priceAdds = "";
-  for (let n = 2; n <= 5; n++) {
-    const has = priceSlotHas(p, n);
-    if (has) priceCount++;
-    priceRows += "<div class='price-row' data-price-row='"+n+"'"+(has ? "" : " hidden")+">"
-      +"<span class='price-lbl'>ราคา "+n+"</span>"
-      +"<input id='ePrice"+n+"' type='number' step='any' min='0' value='"+esc(has ? p.prices["PRICE"+n] : "")+"'/>"
-      +"<button type='button' class='mini-btn' data-price-clear='"+n+"'>ล้าง</button></div>";
-    priceAdds += "<button type='button' class='mini-btn ghost' data-price-add='"+n+"'"+(has ? " hidden" : "")+">+ ราคา "+n+"</button>";
-  }
-  return "<div class='edit-compact' id='editPanel'>"
-    +"<div class='edit-grid'>"
-    +"<div class='span2'><label class='field'><span class='field-lbl'>ชื่อสินค้า</span>"
-    +"<input id='eDescr' value='"+esc(p.descr||"")+"'/></label></div>"
-    +"<label class='field'><span class='field-lbl'>ยี่ห้อ</span><input id='eBrand' value='"+esc(p.brand||"")+"'/></label>"
-    +"<label class='field'><span class='field-lbl'>รุ่น</span><input id='eModel' value='"+esc(p.model||"")+"'/></label>"
-    +"<label class='field'><span class='field-lbl'>เบอร์แท้</span><input id='ePcode' value='"+esc(p.pcode||"")+"'/></label>"
-    +"<label class='field'><span class='field-lbl'>เบอร์โรงงาน</span><input id='eMcode' value='"+esc(p.mcode||"")+"'/></label>"
-    +"<div class='span2'><div id='xnumList'>"+extras.map(xnumRowHtml).join("")+"</div>"
-    +"<div class='edit-inline-actions'><button type='button' class='mini-btn ghost' id='xnumAdd'>+ เบอร์เพิ่มเติม</button></div></div>"
-    +(CAN_SEE_COST
-      ? "<label class='field'><span class='field-lbl'>ทุน</span><input id='eCost' type='number' step='any' value='"+esc(cost)+"'/></label>"
-      : "")
-    +"<label class='field'"+(CAN_SEE_COST ? "" : " style='grid-column:1 / -1'")+"><span class='field-lbl'>ราคา 1</span><input id='ePrice' type='number' step='any' value='"+esc(price1)+"'/></label>"
-    +"<div class='span2'><button type='button' class='mini-btn' id='priceToggle' aria-expanded='false'>จัดการราคาอื่น ("+priceCount+")</button>"
-    +"<div id='priceMore' hidden>"+priceRows
-    +"<div class='edit-inline-actions' id='priceAdds'>"+priceAdds+"</div></div></div>"
-    +"<label class='field'><span class='field-lbl'>ที่เก็บ</span><input id='eLoc' value='"+esc(p.location1||"")+"'/></label>"
-    +"<label class='field'><span class='field-lbl'>กลุ่มสินค้า (CODE1)</span><input id='eCode1' maxlength='1' value='"+esc(p.code1||"")+"'/></label>"
-    +"<label class='field'><span class='field-lbl'>หมวดสินค้า</span><input value='"+esc(cat)+"' disabled title='ดึงจากรหัสสินค้า'/></label>"
-    +(group ? "<label class='field'><span class='field-lbl'>กลุ่ม (อ่าน)</span><input value='"+esc(group)+"' disabled/></label>" : "")
-    +"<div class='span2'><label class='field'><span class='field-lbl'>หมายเหตุ</span>"
-    +"<textarea id='eRemarks' rows='2'>"+esc(p.remarks_text||"")+"</textarea></label></div>"
-    +"</div>"
-    +"<div class='edit-actions'><button type='button' class='primary' id='saveEdit'>บันทึกข้อมูล</button>"
-    +"<button type='button' id='copyToNew' title='สร้างสินค้าใหม่จากข้อมูลสินค้านี้ (ไม่คัดลอกสต๊อก/ประวัติ)'>คัดลอกเพื่อสร้างสินค้าใหม่</button>"
-    +"<button type='button' id='cancelEdit'>ปิด</button></div>"
-    +"<div class='edit-msg' id='editMsg'></div></div>";
-}
 function growTextarea(el) {
   if (!el) return;
   el.style.height = "auto";
   el.style.height = el.scrollHeight + "px";
 }
-function updatePriceToggle() {
-  const btn = $("priceToggle");
-  if (!btn) return;
-  const n = document.querySelectorAll("#manageProductDlg [data-price-row]:not([hidden])").length;
-  btn.textContent = "จัดการราคาอื่น ("+n+")";
-}
-function collectExtraNumbers() {
-  return Array.from(document.querySelectorAll("#manageProductDlg input.xnum"))
-    .map(i => (i.value || "").trim()).filter(Boolean);
-}
-function wireCompactEditForm(p) {
-  const dlg = $("manageProductDlg");
-  if (!dlg) return;
-  const rem = $("eRemarks");
-  if (rem) { rem.addEventListener("input", () => growTextarea(rem)); growTextarea(rem); }
-  const list = $("xnumList");
-  const addX = $("xnumAdd");
-  if (addX) addX.onclick = () => {
-    list.insertAdjacentHTML("beforeend", xnumRowHtml(""));
-    const inputs = list.querySelectorAll("input.xnum");
-    inputs[inputs.length - 1].focus();
+// Edit mode shows the product's current values (never the create-mode defaults).
+function pfValuesForEdit(p) {
+  const pr = p.prices || {};
+  const v = {
+    bcode: p.bcode, category: (String(p.bcode || "").match(/^\d{2}/) || [""])[0], ui: p.ui1 || "",
+    descr: p.descr, model: p.model, brand: p.brand, pcode: p.pcode, mcode: p.mcode,
+    vendor: p.vendor, code1: p.code1, cost: CAN_SEE_COST ? p.costlast : "",
+    price1: pr.PRICE1, location1: p.location1, qtymin: p.qtymin,
+    remarks: p.remarks_text || "", extra_numbers: (p.extra_numbers || []).filter(Boolean),
   };
-  if (list) list.addEventListener("click", (ev) => {
-    const btn = ev.target.closest("[data-xnum-del]");
-    if (btn) btn.closest(".xnum-row").remove();
-  });
-  const toggle = $("priceToggle");
-  const more = $("priceMore");
-  if (toggle) toggle.onclick = () => {
-    const open = more.hidden;
-    more.hidden = !open;
-    toggle.setAttribute("aria-expanded", open ? "true" : "false");
-  };
-  dlg.querySelectorAll("[data-price-clear]").forEach(btn => {
-    btn.onclick = () => {
-      const n = btn.getAttribute("data-price-clear");
-      $("ePrice"+n).value = "";
-      dlg.querySelector("[data-price-row='"+n+"']").hidden = true;
-      dlg.querySelector("[data-price-add='"+n+"']").hidden = false;
-      updatePriceToggle();
-    };
-  });
-  dlg.querySelectorAll("[data-price-add]").forEach(btn => {
-    btn.onclick = () => {
-      const n = btn.getAttribute("data-price-add");
-      dlg.querySelector("[data-price-row='"+n+"']").hidden = false;
-      btn.hidden = true;
-      updatePriceToggle();
-      $("ePrice"+n).focus();
-    };
-  });
+  for (let n = 2; n <= 5; n++) v["price"+n] = pr["PRICE"+n];
+  return v;
 }
 function closeManageDlg() {
   const el = $("manageProductDlg");
@@ -2108,15 +2028,16 @@ async function openManageDlg(p, idx) {
   dlg.className = "dlg-backdrop";
   dlg.innerHTML = "<div class='dlg' role='dialog' aria-label='จัดการสินค้า' style='width:min(40rem,100%)'>"
     +"<h2>จัดการสินค้า · "+esc(p.bcode)+"</h2>"
-    +renderEditForm(p)
-    +"<h3 style='margin:.85rem 0 .35rem;font-size:.9rem'>จัดการรูปสินค้า</h3>"
-    +renderPhotoManage(p)
+    +productFormHtml("mp", {mode: "edit", photosHtml: renderPhotoManage(p)})
+    +"<div class='edit-actions'><button type='button' class='primary' id='saveEdit'>บันทึกข้อมูล</button>"
+    +"<button type='button' id='cancelEdit'>ปิด</button></div>"
+    +"<div class='edit-msg' id='editMsg'></div>"
     +"</div>";
   document.body.appendChild(dlg);
   dlg.addEventListener("click", (ev) => { if (ev.target === dlg) closeManageDlg(); });
+  wireProductForm("mp", "editMsg");
+  pfFill("mp", pfValuesForEdit(p));
   wireManageDlg(p, idx);
-  wireCompactEditForm(p);
-  growTextarea($("eRemarks"));
 }
 function wireOrderPanel(p, idx) {
   const bcode = p.bcode;
@@ -2183,46 +2104,44 @@ function wireManageDlg(p, idx) {
   const bcode = p.bcode;
   const cancel = $("cancelEdit");
   if (cancel) cancel.onclick = closeManageDlg;
-  const copyNew = $("copyToNew");
+  const copyNew = $("mpCopyToNew");
   if (copyNew) copyNew.onclick = () => openNewProductDlg({copyFrom: bcode});
   const saveEdit = $("saveEdit");
   if (saveEdit) saveEdit.onclick = async () => {
     setEditMsg("editMsg", "กำลังบันทึก…", true);
     const body = {
-      descr: ($("eDescr")||{}).value,
-      pcode: ($("ePcode")||{}).value,
-      mcode: ($("eMcode")||{}).value,
-      brand: ($("eBrand")||{}).value,
-      model: ($("eModel")||{}).value,
-      location1: ($("eLoc")||{}).value,
-      code1: ($("eCode1")||{}).value,
+      descr: pfVal("mp", "Descr"),
+      pcode: pfVal("mp", "Pcode"),
+      mcode: pfVal("mp", "Mcode"),
+      brand: pfVal("mp", "Brand"),
+      model: pfVal("mp", "Model"),
+      location1: pfVal("mp", "Loc"),
+      code1: pfVal("mp", "Code1"),
     };
-    const price = ($("ePrice")||{}).value;
-    if (price !== "" && price != null) body.price1 = Number(price);
-    // PRICE2–5 keep their slot: visible+filled → set, cleared/hidden → null (only if it had a value).
+    const price = pfVal("mp", "Price1");
+    if (price !== "") body.price1 = Number(price);
+    // PRICE2–5 keep their slot: filled → set, cleared → null (only if it had a value).
     for (let n = 2; n <= 5; n++) {
-      const row = document.querySelector("#manageProductDlg [data-price-row='"+n+"']");
-      const raw = ($("ePrice"+n)||{}).value;
-      const shown = row && !row.hidden && raw !== "" && raw != null;
-      if (shown) body["price"+n] = Number(raw);
+      const raw = pfVal("mp", "Price"+n);
+      if (raw !== "") body["price"+n] = Number(raw);
       else if (priceSlotHas(p, n)) body["price"+n] = null;
     }
-    const remarks = (($("eRemarks")||{}).value || "").trim();
+    const remarks = (($("mpRemarks")||{}).value || "").trim();
     if (remarks !== String(p.remarks_text || "").trim()) body.remarks = remarks;
-    const extras = collectExtraNumbers();
+    const extras = pfExtras("mp");
     const norms = [normPartNo(body.pcode), normPartNo(body.mcode)].filter(Boolean);
     const seen = new Set(norms);
     for (const x of extras) {
       const k = normPartNo(x);
       if (seen.has(k)) {
+        $("mpMore").open = true;
         setEditMsg("editMsg", "เบอร์ซ้ำในรหัสสินค้าเดียวกัน: "+x, false);
         return;
       }
       seen.add(k);
     }
     if (JSON.stringify(extras) !== JSON.stringify((p.extra_numbers || []).filter(Boolean))) body.extra_numbers = extras;
-    const costEl = $("eCost");
-    if (costEl && costEl.value !== "") body.cost = Number(costEl.value);
+    if (CAN_SEE_COST && pfVal("mp", "Cost") !== "") body.cost = Number(pfVal("mp", "Cost"));
     try {
       await apiJson("/parts9/api/products/"+encodeURIComponent(bcode), {
         method: "PUT", headers: {"Content-Type":"application/json"},
@@ -3123,42 +3042,77 @@ try {
 } catch (e) {}
 window.addEventListener("load", syncHdrHeight);
 
-/* Reusable product form (Minimal Classic, 2 columns). `px` is the element-id prefix so the same
-   form can be mounted later on the purchase / receive pages. */
-function pfInput(px, k, lbl, attrs, cls) {
-  return "<label class='field"+(cls ? " "+cls : "")+"'><span class='field-lbl'>"+lbl+"</span>"
-    +"<input id='"+px+k+"' autocomplete='off' "+(attrs||"")+"/></label>";
+/* Central product form (Minimal Classic, 2 columns) shared by create / copy / edit.
+   `px` is the element-id prefix; opts.mode = "new" (create + copy) or "edit". */
+// Edit mode shows these but never submits them: PUT /parts9/api/products/{bcode} does not accept a
+// change of unit / vendor / category, and L (QTYMIN) has its own rules in the order panel.
+const PF_EDIT_LOCKED = ["Ui", "Vendor", "L"];
+const PF_LOCK_HINT = "แก้ไขไม่ได้ในฟอร์มนี้";
+function pfInput(px, k, lbl, attrs, cls, after) {
+  const inp = "<input id='"+px+k+"' autocomplete='off' "+(attrs||"")+"/>";
+  if (after) {
+    return "<div class='field"+(cls ? " "+cls : "")+"'><span class='field-lbl'>"+lbl+"</span>"
+      +"<span class='pf-inline'>"+inp+after+"</span></div>";
+  }
+  return "<label class='field"+(cls ? " "+cls : "")+"'><span class='field-lbl'>"+lbl+"</span>"+inp+"</label>";
 }
-function productFormHtml(px) {
+function pfBcodeCopyHtml(px, code) {
+  const c = String(code || "").trim();
+  return "<button type='button' class='copy-btn' id='"+px+"BcodeCopy' data-copy='"+esc(c)+"'"
+    +(c ? "" : " hidden")+" title='คัดลอกรหัส' aria-label='คัดลอกรหัสสินค้า'>"+COPY_ICON+"</button>";
+}
+function pfSetBcode(px, code) {
+  pfSet(px, "Bcode", code);
+  const btn = $(px+"BcodeCopy");
+  if (btn) {
+    btn.setAttribute("data-copy", String(code || "").trim());
+    btn.hidden = !String(code || "").trim();
+  }
+}
+function productFormHtml(px, opts) {
+  opts = opts || {};
+  const edit = opts.mode === "edit";
+  const star = edit ? "" : " *";
+  const lock = (k) => (edit && PF_EDIT_LOCKED.indexOf(k) >= 0)
+    ? " readonly tabindex='-1' title='"+PF_LOCK_HINT+"'" : "";
   let prices = "";
   for (let n = 2; n <= 5; n++) {
     prices += pfInput(px, "Price"+n, "ราคาขาย "+n, "type='number' step='any' min='0'");
   }
+  const topBar = edit
+    ? "<div class='pf-copy'><button type='button' class='mini-btn' id='"+px+"CopyToNew' "
+      +"title='สร้างสินค้าใหม่จากข้อมูลสินค้านี้ (ไม่คัดลอกสต๊อก/ประวัติ)'>คัดลอกเพื่อสร้างสินค้าใหม่</button></div>"
+    : "<div class='pf-copy'><button type='button' class='mini-btn' id='"+px+"CopyBtn'>คัดลอกข้อมูลจากสินค้าเดิม</button>"
+      +"<span class='pf-copy-box' id='"+px+"CopyBox' hidden>"
+      +"<input id='"+px+"CopySrc' placeholder='รหัสสินค้าเดิม' autocomplete='off'/>"
+      +"<button type='button' class='mini-btn' id='"+px+"CopyGo'>ดึงข้อมูล</button></span></div>"
+      +"<div class='edit-msg' id='"+px+"CopyMsg'></div>";
+  const categoryField = edit
+    ? "<label class='field'><span class='field-lbl'>หมวดสินค้า</span>"
+      +"<input id='"+px+"Category' readonly tabindex='-1' title='"+PF_LOCK_HINT+"'/></label>"
+    : "<label class='field'><span class='field-lbl'>หมวดสินค้า"+star+"</span>"
+      +"<select id='"+px+"Category'><option value=''>— เลือกหมวดสินค้า —</option></select></label>";
   return "<div class='edit-compact pf' id='"+px+"Form'>"
-    +"<div class='pf-copy'><button type='button' class='mini-btn' id='"+px+"CopyBtn'>คัดลอกข้อมูลจากสินค้าเดิม</button>"
-    +"<span class='pf-copy-box' id='"+px+"CopyBox' hidden>"
-    +"<input id='"+px+"CopySrc' placeholder='รหัสสินค้าเดิม' autocomplete='off'/>"
-    +"<button type='button' class='mini-btn' id='"+px+"CopyGo'>ดึงข้อมูล</button></span></div>"
-    +"<div class='edit-msg' id='"+px+"CopyMsg'></div>"
+    +topBar
     +"<div class='edit-grid'>"
-    +"<div class='span2'><label class='field'><span class='field-lbl'>หมวดสินค้า *</span>"
-    +"<select id='"+px+"Category'><option value=''>— เลือกหมวดสินค้า —</option></select></label></div>"
-    +"<div class='span2'>"+pfInput(px, "Bcode", "รหัสสินค้า (ระบบสร้างให้อัตโนมัติ)",
-      "readonly tabindex='-1' placeholder='สร้างอัตโนมัติเมื่อกดสร้าง'")+"</div>"
-    +pfInput(px, "Ui", "หน่วย", "value='ชิ้น'")
-    +"<div class='span2'>"+pfInput(px, "Descr", "ชื่อสินค้า *")+"</div>"
+    +"<div class='span2'>"+categoryField+"</div>"
+    +pfInput(px, "Bcode", "รหัสสินค้า",
+      "readonly tabindex='-1' placeholder='สร้างอัตโนมัติเมื่อกดสร้าง'", "", pfBcodeCopyHtml(px, ""))
+    +pfInput(px, "Ui", "หน่วย", "value='ชิ้น'"+lock("Ui"))
+    +"<div class='span2'>"+pfInput(px, "Descr", "ชื่อสินค้า"+star)+"</div>"
     +pfInput(px, "Model", "รุ่น")
     +pfInput(px, "Brand", "ยี่ห้อ")
     +pfInput(px, "Pcode", "เบอร์แท้")
     +pfInput(px, "Mcode", "เบอร์โรงงาน")
-    +pfInput(px, "Vendor", "เจ้าหนี้")
-    +pfInput(px, "Code1", "CODE1", "maxlength='1'")
+    +pfInput(px, "Vendor", "เจ้าหนี้", lock("Vendor"))
+    +pfInput(px, "Code1", "กลุ่มสินค้า (CODE1)", "maxlength='1'")
     +(CAN_SEE_COST ? pfInput(px, "Cost", "ทุน", "type='number' step='any' min='0'") : "")
     +pfInput(px, "Price1", "ราคาขาย 1", "type='number' step='any' min='0'", CAN_SEE_COST ? "" : "span2")
     +pfInput(px, "Loc", "ที่เก็บ")
-    +pfInput(px, "L", "จุดสั่ง L", "type='number' min='0' step='any' value='0'")
+    +pfInput(px, "L", "จุดสั่ง L", "type='number' min='0' step='any' value='0'"+lock("L"))
     +"</div>"
-    +"<details class='pf-more' id='"+px+"More'><summary>ข้อมูลเพิ่มเติม (เบอร์เพิ่มเติม / หมายเหตุ / ราคาขายอื่น 2–5)</summary>"
+    +"<details class='pf-more' id='"+px+"More'><summary>ข้อมูลเพิ่มเติม (เบอร์เพิ่มเติม / หมายเหตุ / ราคาขายอื่น 2–5)"
+    +"<span class='pf-hint' id='"+px+"MoreHint'></span></summary>"
     +"<div class='edit-grid'>"
     +"<div class='span2'><span class='field-lbl'>เบอร์เพิ่มเติม</span><div id='"+px+"XnumList'></div>"
     +"<div class='edit-inline-actions'><button type='button' class='mini-btn ghost' id='"+px+"XnumAdd'>+ เบอร์เพิ่มเติม</button></div></div>"
@@ -3166,6 +3120,9 @@ function productFormHtml(px) {
     +"<textarea id='"+px+"Remarks' rows='2'></textarea></label></div>"
     +prices
     +"</div></details>"
+    +(opts.photosHtml
+      ? "<details class='pf-more' id='"+px+"Photos'><summary>จัดการรูปสินค้า</summary>"+opts.photosHtml+"</details>"
+      : "")
     +"</div>";
 }
 function pfVal(px, k) { const el = $(px+k); return el ? (el.value || "").trim() : ""; }
@@ -3175,7 +3132,7 @@ function pfSet(px, k, v) { const el = $(px+k); if (el) el.value = (v == null ? "
 let PF_CATEGORIES = null;
 async function pfLoadCategories(px) {
   const sel = $(px+"Category");
-  if (!sel) return;
+  if (!sel || sel.tagName !== "SELECT") return;
   if (!PF_CATEGORIES) {
     try { PF_CATEGORIES = (await apiJson("/parts9/api/categories")).categories || []; }
     catch (e) { PF_CATEGORIES = Object.keys(CATEGORY_LABELS).sort().map(c => ({code: c, name: CATEGORY_LABELS[c]})); }
@@ -3188,6 +3145,10 @@ async function pfLoadCategories(px) {
 function pfSetCategory(px, code) {
   const sel = $(px+"Category");
   if (!sel) return;
+  if (sel.tagName !== "SELECT") {  // edit mode: read-only "code — name"
+    sel.value = code ? code + " — " + (CATEGORY_LABELS[code] || "") : "";
+    return;
+  }
   sel.dataset.want = code || "";
   sel.value = code || "";
 }
@@ -3201,9 +3162,9 @@ function pfSetExtras(px, nums) {
 }
 function pfFill(px, v) {
   v = v || {};
-  pfSet(px, "Bcode", v.bcode || "");
+  pfSetBcode(px, v.bcode || "");
   pfSetCategory(px, v.category || "");
-  pfSet(px, "Ui", v.ui || "ชิ้น");
+  pfSet(px, "Ui", v.ui == null ? "ชิ้น" : v.ui);
   pfSet(px, "Descr", v.descr); pfSet(px, "Model", v.model); pfSet(px, "Brand", v.brand);
   pfSet(px, "Pcode", v.pcode); pfSet(px, "Mcode", v.mcode);
   pfSet(px, "Vendor", v.vendor); pfSet(px, "Code1", v.code1);
@@ -3213,13 +3174,12 @@ function pfFill(px, v) {
   pfSet(px, "Remarks", v.remarks);
   for (let n = 2; n <= 5; n++) pfSet(px, "Price"+n, v["price"+n]);
   pfSetExtras(px, v.extra_numbers);
-  const more = $(px+"More");
-  if (more) {
-    const hasMore = !!(v.remarks || (v.extra_numbers || []).some(Boolean)
-      || [2,3,4,5].some(n => v["price"+n] != null && v["price"+n] !== ""));
-    more.open = hasMore;
-    growTextarea($(px+"Remarks"));
-  }
+  // "More" stays collapsed by default; the hint tells the user it holds data (values stay in the DOM).
+  const hasMore = !!(v.remarks || (v.extra_numbers || []).some(Boolean)
+    || [2,3,4,5].some(n => v["price"+n] != null && v["price"+n] !== ""));
+  const hint = $(px+"MoreHint");
+  if (hint) hint.textContent = hasMore ? " · มีข้อมูล" : "";
+  growTextarea($(px+"Remarks"));
 }
 function pfRead(px) {
   const num = (k) => { const s = pfVal(px, k); return s === "" ? 0 : (Number(s) || 0); };
@@ -3269,10 +3229,12 @@ async function pfCopyFrom(px, code) {
 }
 function wireProductForm(px, msgId) {
   const copyBtn = $(px+"CopyBtn"), box = $(px+"CopyBox"), src = $(px+"CopySrc");
-  if (copyBtn) copyBtn.onclick = () => { box.hidden = !box.hidden; if (!box.hidden) src.focus(); };
-  const go = () => pfCopyFrom(px, src.value);
-  $(px+"CopyGo").onclick = go;
-  src.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); go(); } });
+  if (copyBtn && box && src) {
+    copyBtn.onclick = () => { box.hidden = !box.hidden; if (!box.hidden) src.focus(); };
+    const go = () => pfCopyFrom(px, src.value);
+    $(px+"CopyGo").onclick = go;
+    src.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); go(); } });
+  }
   const list = $(px+"XnumList");
   $(px+"XnumAdd").onclick = () => {
     list.insertAdjacentHTML("beforeend", xnumRowHtml(""));
@@ -3301,7 +3263,7 @@ function openNewProductDlg(opts) {
   dlg.className = "dlg-backdrop";
   dlg.innerHTML = "<div class='dlg' role='dialog' aria-label='สร้างสินค้าใหม่' style='width:min(40rem,100%)'>"
     +"<h2>สร้างสินค้าใหม่ (HQ)</h2>"
-    +productFormHtml("np")
+    +productFormHtml("np", {mode: "new"})
     +"<div class='edit-actions'>"
     +"<button type='button' class='primary' id='npSave'>สร้าง</button>"
     +"<button type='button' id='npCancel'>ยกเลิก</button></div>"
@@ -3334,7 +3296,7 @@ function openNewProductDlg(opts) {
       });
       // Show the system-generated code; closing opens the new product in search.
       const code = d.bcode || "";
-      pfSet("np", "Bcode", code);
+      pfSetBcode("np", code);
       setEditMsg("npMsg", "สร้างสินค้าสำเร็จ — รหัสสินค้า "+code, true);
       saveBtn.hidden = true;
       $("npCancel").textContent = "ปิดและค้นหาสินค้า";

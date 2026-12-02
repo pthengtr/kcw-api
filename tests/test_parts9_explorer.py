@@ -1578,34 +1578,42 @@ def test_update_from_explorer_extras_only_skips_icmas(monkeypatch):
     assert out["extra_numbers"] == ["A1"]
 
 
-def test_manage_form_is_compact_with_price_remarks_extras():
+def test_manage_form_uses_central_product_form():
     html = page(user_name="t", site="hq", probes={}, can_see_cost=True)
-    assert "edit-compact" in html
-    assert "จัดการราคาอื่น (" in html
-    assert "+ เบอร์เพิ่มเติม" in html
-    assert "id='eRemarks'" in html and "rows='2'" in html
-    assert "data-price-add" in html and "data-price-clear" in html
+    assert "function renderEditForm" not in html
+    assert 'productFormHtml("mp", {mode: "edit"' in html
+    assert 'productFormHtml("np", {mode: "new"})' in html
+    # Edit: copy-to-new button on top of the form, before the field grid.
+    assert html.index("CopyToNew") < html.index("<div class='edit-grid'>")
+    # Edit shows current values (no create defaults) and keeps unit/vendor/category/L read-only.
+    assert "function pfValuesForEdit" in html and 'ui: p.ui1 || ""' in html
+    assert 'PF_EDIT_LOCKED = ["Ui", "Vendor", "L"]' in html
+    assert "pfSetBcode" in html and "BcodeCopy" in html
+    # Save logic unchanged: price slots, remarks, extra numbers.
+    assert 'body["price"+n] = null' in html
     assert "body.extra_numbers" in html and "body.remarks" in html
+    # Photos: collapsible section inside the form.
+    assert "Photos'><summary>จัดการรูปสินค้า" in html
 
 
 def test_new_product_form_layout_copy_and_collapsed_extras():
     html = page(user_name="t", site="hq", probes={}, can_see_cost=True)
     # Reusable form + copy entry points.
-    assert "function productFormHtml(px)" in html
+    assert "function productFormHtml(px, opts)" in html
     assert "คัดลอกข้อมูลจากสินค้าเดิม" in html
     assert "คัดลอกเพื่อสร้างสินค้าใหม่" in html
     # Field order (2 columns): code|unit, name, model|brand, pcode|mcode, vendor|code1, cost|price1, loc|L.
     order = [
-        'หมวดสินค้า *', '"Bcode", "รหัสสินค้า (ระบบสร้างให้อัตโนมัติ)"', '"Ui", "หน่วย"', '"Descr", "ชื่อสินค้า *"',
+        'หมวดสินค้า"+star', '"Bcode", "รหัสสินค้า"', '"Ui", "หน่วย"', '"Descr", "ชื่อสินค้า"',
         '"Model", "รุ่น"', '"Brand", "ยี่ห้อ"', '"Pcode", "เบอร์แท้"', '"Mcode", "เบอร์โรงงาน"',
-        '"Vendor", "เจ้าหนี้"', '"Code1", "CODE1"', '"Cost", "ทุน"', '"Price1", "ราคาขาย 1"',
+        '"Vendor", "เจ้าหนี้"', '"Code1", "กลุ่มสินค้า (CODE1)"', '"Cost", "ทุน"', '"Price1", "ราคาขาย 1"',
         '"Loc", "ที่เก็บ"', '"L", "จุดสั่ง L"',
     ]
     pos = [html.index(o) for o in order]
     assert pos == sorted(pos)
     assert '"Cost", "ต้นทุน"' not in html
-    # Extras live in a collapsed <details>; auto-open when copied data fills them.
-    assert "<details class='pf-more'" in html and "more.open = hasMore" in html
+    # Extras live in a <details> that is never auto-opened by filling values.
+    assert "<details class='pf-more'" in html and "more.open = hasMore" not in html
     # Copy never carries code / cost, L restarts at 0, duplicate code is checked first.
     assert 'bcode: "", category:' in html and "qtymin: 0, remarks" in html
     assert "readonly tabindex='-1'" in html
