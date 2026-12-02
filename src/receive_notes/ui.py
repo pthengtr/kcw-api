@@ -984,12 +984,6 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
       <div class="field" style="min-width:9.5rem">
         <input id="pfBillMonth" type="month" class="inp" aria-label="บิลเดือน" title="กรองตามบิลเดือน"/>
       </div>
-      <div class="field" style="min-width:18rem">
-        <select id="pfSort" aria-label="เรียงลำดับ">
-          <option value="due">กำหนดชำระ จากเก่าไปใหม่</option>
-          <option value="noteno">เลขใบวางบิล จากเก่าไปใหม่</option>
-        </select>
-      </div>
       <button type="button" class="btn soft" id="btnRefreshPending">↻ รีเฟรช</button>
     </div>
     <div class="kpis">
@@ -1016,9 +1010,9 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
           <thead>
             <tr>
               <th>รหัสลูกหนี้</th>
-              <th>เลขใบวางบิล</th>
+              <th class="sortable" data-psort="noteno" tabindex="0" role="button" title="คลิกเพื่อเรียงลำดับ">เลขใบวางบิล<span class="sort-ico"></span></th>
               <th class="num">ยอดที่ต้องรับ</th>
-              <th>กำหนดชำระ</th>
+              <th class="sortable" data-psort="due" tabindex="0" role="button" title="คลิกเพื่อเรียงลำดับ">กำหนดชำระ<span class="sort-ico"></span></th>
               <th>หมายเหตุ</th>
               <th>สถานะ</th>
               <th></th>
@@ -1385,6 +1379,7 @@ let voucherPageSize = 10;
 let pendingBucket = 'all';
 let voucherProofBucket = 'all';
 let voucherSort = {key: 'voucno', dir: 'desc'};
+let pendingSort = {key: 'due', dir: 'asc'};
 let detailRow = null;
 let detailPayload = null;
 let proofVerifyResult = null;
@@ -1464,10 +1459,6 @@ function toDatetimeLocal(iso) {
   const pad = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
-function pendingSortMode() {
-  const el = $('pfSort');
-  return el && el.value === 'noteno' ? 'noteno' : 'due';
-}
 function noteSortKey(r) {
   const stored = String((r && r.noteno) || '');
   const shown = String((r && r.noteno_display) || '');
@@ -1492,11 +1483,27 @@ function compareNoteNo(a, b) {
   return String((a && a.acctno) || '').localeCompare(String((b && b.acctno) || ''));
 }
 function comparePending(a, b) {
-  if (pendingSortMode() !== 'noteno') {
-    const due = String(remDue(a)).localeCompare(String(remDue(b)));
-    if (due) return due;
-  }
-  return compareNoteNo(a, b);
+  const dirMul = pendingSort.dir === 'desc' ? -1 : 1;
+  const cmpDue = (x, y) => String(remDue(x)).localeCompare(String(remDue(y)));
+  const primary = pendingSort.key === 'noteno' ? compareNoteNo(a, b) : cmpDue(a, b);
+  if (primary) return primary * dirMul;
+  const second = pendingSort.key === 'noteno' ? cmpDue(a, b) : compareNoteNo(a, b);
+  return second * dirMul;
+}
+function renderPendingSortIcons() {
+  document.querySelectorAll('th[data-psort]').forEach(th => {
+    const on = th.dataset.psort === pendingSort.key;
+    th.classList.toggle('sorted', on);
+    th.setAttribute('aria-sort', on ? (pendingSort.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+    const ico = th.querySelector('.sort-ico');
+    if (ico) ico.textContent = on ? (pendingSort.dir === 'asc' ? '▲' : '▼') : '↕';
+  });
+}
+function togglePendingSort(key) {
+  if (pendingSort.key === key) pendingSort.dir = pendingSort.dir === 'asc' ? 'desc' : 'asc';
+  else pendingSort = {key, dir: 'asc'};
+  pendingPage = 1;
+  renderPending();
 }
 function todayISO() {
   const d = new Date();
@@ -1847,6 +1854,7 @@ function renderKpis() {
 }
 function renderPending() {
   renderKpis();
+  renderPendingSortIcons();
   const all = filteredPending();
   const pg = slicePage(all, pendingPage, PAGE_SIZE);
   pendingPage = pg.page;
@@ -1886,11 +1894,17 @@ document.querySelectorAll('.kpi[data-bucket]').forEach(btn => {
   btn.onclick = () => { pendingBucket = btn.dataset.bucket; pendingPage = 1; renderPending(); };
 });
 $('btnRefreshPending').onclick = loadPending;
-['pfQ','pfDue','pfBillMonth','pfSort'].forEach(id => {
+['pfQ','pfDue','pfBillMonth'].forEach(id => {
   const el = $(id);
   if (!el) return;
   const ev = (el.type === 'date' || el.type === 'month' || el.tagName === 'SELECT') ? 'change' : 'input';
   el.addEventListener(ev, () => { pendingPage = 1; renderPending(); });
+});
+document.querySelectorAll('th[data-psort]').forEach(th => {
+  th.addEventListener('click', () => togglePendingSort(th.dataset.psort));
+  th.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); togglePendingSort(th.dataset.psort); }
+  });
 });
 $('pendingBody').addEventListener('click', (e) => {
   const edit = e.target.closest('[data-edit]');

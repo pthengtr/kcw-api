@@ -292,19 +292,19 @@ def test_pending_board_sorts_filtered_rows_before_paging():
     node = shutil.which("node")
     assert node, "node is required to check the pending-list sort"
     html = page(user_name="ทดสอบ", site="HQ")
-    menu = html[html.index('id="pfSort"') : html.index('id="pfSort"') + 500]
-    assert '<option value="due">กำหนดชำระ จากเก่าไปใหม่</option>' in menu
-    assert '<option value="noteno">เลขใบวางบิล จากเก่าไปใหม่</option>' in menu
-    assert menu.index('value="due"') < menu.index('value="noteno"')
+    assert 'id="pfSort"' not in html
+    assert 'data-psort="noteno"' in html
+    assert 'data-psort="due"' in html
     filtered = html[html.index("function filteredPending") : html.index("function renderKpis")]
     assert "rows.sort(comparePending)" in filtered
-    rendered = html[html.index("function renderPending") : html.index("function renderPending") + 700]
+    rendered = html[html.index("function renderPending()") : html.index("function renderPending()") + 700]
     assert "const all = filteredPending();" in rendered
     assert "slicePage(all, pendingPage, PAGE_SIZE)" in rendered
 
     script = "\n".join(
         [
-            html[html.index("function pendingSortMode") : html.index("function todayISO")],
+            "let pendingSort = {key: 'due', dir: 'asc'};",
+            html[html.index("function noteSortKey") : html.index("function renderPendingSortIcons")],
             html[html.index("function remDue") : html.index("function netAmt")],
             html[html.index("function displayNoteno") : html.index("function notenoReuseMeta")],
         ]
@@ -324,21 +324,22 @@ def test_pending_board_sorts_filtered_rows_before_paging():
         {"acctno": "E", "noteno": "BN6912-003", "reminder": {}},
     ]
     program = (
-        "let sortMode = 'due';\n"
-        "function $(id) { return id === 'pfSort' ? { value: sortMode } : null; }\n"
         f"{script}\n"
         f"const rows = {json.dumps(rows)};\n"
         "function sorted() { return rows.slice().sort(comparePending); }\n"
         "function labels(list) { return list.map(r => r.noteno); }\n"
-        "sortMode = 'due';\n"
         "const byDue = labels(sorted());\n"
-        "sortMode = 'noteno';\n"
+        "pendingSort = {key: 'due', dir: 'desc'};\n"
+        "const byDueDesc = labels(sorted());\n"
+        "pendingSort = {key: 'noteno', dir: 'asc'};\n"
         "const full = sorted();\n"
         "const byNote = labels(full);\n"
+        "pendingSort = {key: 'noteno', dir: 'desc'};\n"
+        "const byNoteDesc = labels(sorted());\n"
         "const pageSize = 3;\n"
         "const page1 = labels(full.slice(0, pageSize));\n"
         "const page2 = labels(full.slice(pageSize, pageSize * 2));\n"
-        "process.stdout.write(JSON.stringify({ byDue, byNote, page1, page2 }));\n"
+        "process.stdout.write(JSON.stringify({ byDue, byDueDesc, byNote, byNoteDesc, page1, page2 }));\n"
     )
     out = subprocess.check_output([node, "-e", program], text=True)
     body = json.loads(out)
@@ -361,6 +362,8 @@ def test_pending_board_sorts_filtered_rows_before_paging():
         "BN6912-004_1",
         "BN6912-005",
     ]
+    assert body["byDueDesc"] == list(reversed(body["byDue"]))
+    assert body["byNoteDesc"] == list(reversed(body["byNote"]))
     assert body["page1"] == ["BN6911-020", "BN6912-001", "BN6912-002"]
     assert body["page2"] == ["BN6912-003", "BN6912-004", "BN6912-004_1"]
     assert body["page1"] + body["page2"] == body["byNote"][:6]
