@@ -327,6 +327,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
         <button type="button" class="on" data-sub="pending" id="subPending">รอพิมพ์</button>
         <button type="button" data-sub="jobs" id="subJobs">ประวัติการพิมพ์</button>
       </div>
+      <div class="meta" id="pendingSelCount" style="margin:4px 0"></div>
       <div id="stickerPending" class="hist-wrap"></div>
       <div id="stickerJobs" class="hist-wrap" hidden></div>
     </div>
@@ -406,6 +407,7 @@ const state = {
   stickerReceiptId: null,
   stickerBillno: null,
   stickerPending: [],
+  stickerPendingSel: [],
   editIdx: null,
   addHits: [],
   acceptRounding: false,
@@ -1547,12 +1549,14 @@ function renderStickerLines(){
   }
   const tbl = document.createElement('table');
   tbl.className = 'sticker-tbl';
-  tbl.innerHTML = '<thead><tr><th style="width:2rem"></th><th>รหัสสินค้า</th><th>รายละเอียด</th><th class="num">จำนวน</th></tr></thead><tbody></tbody>';
+  const multiBill = new Set(state.stickerSource.map(ln => ln.receipt_id || '')).size > 1;
+  tbl.innerHTML = '<thead><tr><th style="width:2rem"></th>' + (multiBill ? '<th>บิล</th>' : '') + '<th>รหัสสินค้า</th><th>รายละเอียด</th><th class="num">จำนวน</th></tr></thead><tbody></tbody>';
   const tb = tbl.querySelector('tbody');
   state.stickerSource.forEach((ln, idx)=>{
     const row = document.createElement('tr');
     row.className = ln.selected ? 'on' : '';
     row.innerHTML = `<td><input type="checkbox" ${ln.selected?'checked':''}/></td>
+      ${multiBill ? `<td class="nowrap">${esc(ln.pimas_billno || '')}</td>` : ''}
       <td class="nowrap"><strong>${esc(ln.bcode)}</strong></td>
       <td>${esc(ln.descr||'')}</td>
       <td class="num"><input type="number" min="1" value="${ln.qty}" data-q="${idx}"/></td>`;
@@ -1570,8 +1574,29 @@ function setStickerSource(lines, receiptId, billno){
   state.stickerBillno = billno || null;
   state.stickerSource = (lines||[])
     .map(ln => ({bcode: ln.bcode, descr: ln.descr||'', selected: true,
+      receipt_id: receiptId || null, pimas_billno: billno || null,
       qty: Math.max(1, Math.round(Number(ln.qty)||0))}))
     .filter(ln => ln.bcode);
+  el('stickerPreview').hidden = true;
+  renderStickerLines();
+}
+
+/* รวมรายการจากบิลที่ติ๊กในแท็บรอพิมพ์ — keeps edits (tick / qty) already made per bill+item */
+function rebuildStickerFromPendingSel(){
+  const prev = {};
+  state.stickerSource.forEach(ln => { prev[(ln.receipt_id||'') + '|' + ln.bcode] = ln; });
+  const bills = state.stickerPending.filter(r => state.stickerPendingSel.includes(r.receipt_id));
+  state.stickerReceiptId = bills.length === 1 ? bills[0].receipt_id : null;
+  state.stickerBillno = bills.length === 1 ? bills[0].pimas_billno : null;
+  const out = [];
+  bills.forEach(r => (r.lines||[]).forEach(ln => {
+    if(!ln.bcode) return;
+    const old = prev[r.receipt_id + '|' + ln.bcode];
+    out.push(old || {bcode: ln.bcode, descr: ln.descr||'', selected: true,
+      receipt_id: r.receipt_id, pimas_billno: r.pimas_billno || r.short_id || null,
+      qty: Math.max(1, Math.round(Number(ln.qty)||0))});
+  }));
+  state.stickerSource = out;
   el('stickerPreview').hidden = true;
   renderStickerLines();
 }
@@ -1588,6 +1613,11 @@ function updateStickerSubLabels(){
 async function loadStickerPending(){
   const data = await api('/stickers/pending');
   state.stickerPending = data.receipts || [];
+  const ids = state.stickerPending.map(r => r.receipt_id);
+  const keep = state.stickerPendingSel.filter(id => ids.includes(id));
+  const pruned = keep.length !== state.stickerPendingSel.length;
+  state.stickerPendingSel = keep;
+  if(pruned) rebuildStickerFromPendingSel();
   updateStickerSubLabels();
   const box = el('stickerPending');
   box.innerHTML = '';
@@ -1597,16 +1627,39 @@ async function loadStickerPending(){
   }
   const tbl = document.createElement('table');
   tbl.className = 'sticker-tbl';
-  tbl.innerHTML = '<thead><tr><th>เลขที่บิล</th><th>รหัสบริษัท</th><th class="num">รายการ</th><th></th></tr></thead><tbody></tbody>';
+  tbl.innerHTML = '<thead><tr><th style="width:2rem"><input type="checkbox" id="pendingSelAll" title="เลือกทั้งหมด"/></th><th>เลขที่บิล</th><th>รหัสบริษัท</th><th class="num">รายการ</th><th></th></tr></thead><tbody></tbody>';
   const tb = tbl.querySelector('tbody');
+  const selAll = tbl.querySelector('#pendingSelAll');
+  const syncSelAll = ()=>{
+    const n = state.stickerPending.length, k = state.stickerPendingSel.length;
+    selAll.checked = n > 0 && k === n;
+    selAll.indeterminate = k > 0 && k < n;
+    el('pendingSelCount').textContent = k ? `เลือก ${k}/${n} บิล` : '';
+  };
+  selAll.onchange = ()=>{
+    state.stickerPendingSel = selAll.checked ? state.stickerPending.map(r => r.receipt_id) : [];
+    rebuildStickerFromPendingSel();
+    loadStickerPending().catch(()=>{});
+  };
   state.stickerPending.forEach(r=>{
     const row = document.createElement('tr');
-    row.className = r.receipt_id === state.stickerReceiptId ? 'on' : '';
-    row.innerHTML = `<td class="nowrap"><strong>${esc(r.pimas_billno || r.short_id || r.receipt_id)}</strong></td>
+    const checked = state.stickerPendingSel.includes(r.receipt_id);
+    row.className = checked || r.receipt_id === state.stickerReceiptId ? 'on' : '';
+    row.innerHTML = `<td><input type="checkbox" class="bill-sel" ${checked?'checked':''}/></td>
+      <td class="nowrap"><strong>${esc(r.pimas_billno || r.short_id || r.receipt_id)}</strong></td>
       <td class="nowrap">${esc(r.vendor_acctno||'')}</td>
       <td class="num">${r.lines.length}</td>
       <td><div class="acts"><button type="button" class="ghost mini-btn">เลือกบิลนี้</button></div></td>`;
+    row.querySelector('.bill-sel').onchange = (e)=>{
+      const set = new Set(state.stickerPendingSel);
+      if(e.target.checked) set.add(r.receipt_id); else set.delete(r.receipt_id);
+      state.stickerPendingSel = state.stickerPending.map(x => x.receipt_id).filter(id => set.has(id));
+      row.classList.toggle('on', e.target.checked);
+      rebuildStickerFromPendingSel();
+      syncSelAll();
+    };
     row.querySelector('button').onclick = ()=>{
+      state.stickerPendingSel = [r.receipt_id];
       setStickerSource(r.lines, r.receipt_id, r.pimas_billno);
       loadStickerJobs().catch(()=>{});
       loadStickerPending().catch(()=>{});
@@ -1614,6 +1667,7 @@ async function loadStickerPending(){
     tb.appendChild(row);
   });
   box.appendChild(tbl);
+  syncSelAll();
 }
 
 // Same localStorage keys as the transfer service, so the remembered printer is shared.
@@ -1627,7 +1681,11 @@ function rememberPrinter(){
 }
 
 function selectedStickers(){
-  return state.stickerSource.filter(ln => ln.selected).map(ln => ({bcode: ln.bcode, qty: ln.qty, descr: ln.descr||''}));
+  return state.stickerSource.filter(ln => ln.selected).map(ln => {
+    const o = {bcode: ln.bcode, qty: ln.qty, descr: ln.descr||''};
+    if(ln.receipt_id){ o.receipt_id = ln.receipt_id; o.pimas_billno = ln.pimas_billno || null; }
+    return o;
+  });
 }
 
 async function previewStickers(){
@@ -1697,6 +1755,7 @@ async function loadStickerJobs(){
       <td><div class="acts">${nLines ? '<button type="button" class="ghost mini-btn">พิมพ์ซ้ำ</button>' : ''}</div></td>`;
     const btn = row.querySelector('button');
     if(btn) btn.onclick = ()=>{
+      state.stickerPendingSel = [];
       setStickerSource(j.lines, j.receipt_id, j.pimas_billno);
       showBanner('เลือกรายการจากงานพิมพ์เดิมแล้ว — ปรับจำนวนแล้วกดพิมพ์ได้');
       loadStickerPending().catch(()=>{});
@@ -1791,6 +1850,7 @@ function renderHistory(){
       try{
         const full = await api('/receipts/' + r.receipt_id);
         /* sticker tab keeps its own receipt context: never touch the open draft */
+        state.stickerPendingSel = [];
         state.stickerReceiptId = r.receipt_id;
         state.stickerBillno = r.pimas_billno;
         state.stickerSource = (full.lines||[]).filter(ln => ln.status !== 'hold' && Number(ln.received_qty != null ? ln.received_qty : ln.qty || 0) > 0)
