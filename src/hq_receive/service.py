@@ -659,6 +659,45 @@ def sticker_jobs(*, receipt_id: str | None = None, limit: int = 40) -> dict[str,
     return {"jobs": sticker_svc.list_jobs(receipt_id=receipt_id, limit=limit)}
 
 
+def sticker_pending_payload() -> dict[str, Any]:
+    """Confirmed receipts still in the "รอพิมพ์" stage, with printable lines (read-only).
+
+    Uses the same stage rule as the top status bar (putaway.queue_payload), so the
+    count shown there always matches what the barcode tab can list.
+    """
+    from src.hq_receive import putaway
+
+    out: list[dict[str, Any]] = []
+    for r in putaway.queue_payload().get("receipts") or []:
+        if r.get("stage") != "waiting_print":
+            continue
+        try:
+            full = db.get_receipt(str(r.get("receipt_id")))
+        except HqReceiveError:
+            continue
+        lines = [
+            {
+                "bcode": ln.get("bcode"),
+                "qty": int(round(line_sticker_qty(ln))),
+                "descr": ln.get("descr") or "",
+            }
+            for ln in full.get("lines") or []
+            if str(ln.get("bcode") or "").strip() and line_sticker_qty(ln) > 0
+        ]
+        lines = [ln for ln in lines if ln["qty"] > 0]
+        if not lines:
+            continue
+        out.append({
+            "receipt_id": r.get("receipt_id"),
+            "short_id": r.get("short_id"),
+            "vendor_acctno": r.get("vendor_acctno"),
+            "vendor_name": r.get("vendor_name"),
+            "pimas_billno": r.get("pimas_billno"),
+            "lines": lines,
+        })
+    return {"receipts": out, "count": len(out)}
+
+
 def meta_payload() -> dict[str, Any]:
     settings = get_hq_receive_settings()
     return {

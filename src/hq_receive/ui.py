@@ -316,6 +316,11 @@ dialog h3{margin:0 0 10px;font-size:16px}
   <section id="tab-stickers" hidden>
     <div class="panel">
       <p class="meta">พิมพ์จากรายการที่รับแล้ว / ตรวจแล้วเท่านั้น · ดาวน์โหลด TSPL .prn สำหรับ TSC TE310 / 244 Pro</p>
+      <div id="stickerPending" class="list" style="margin-bottom:10px"></div>
+      <div class="bar" id="stickerSelBar" hidden>
+        <label class="meta"><input type="checkbox" id="stickerSelAll"/> เลือกทั้งหมด</label>
+        <span class="meta" id="stickerSelCount"></span>
+      </div>
       <div id="stickerLines" class="list"></div>
       <div class="bar">
         <select id="printerModel"><option value="te310">TSC TE310</option><option value="ttp244pro">TSC 244 Pro</option></select>
@@ -382,6 +387,9 @@ const state = {
   extractionId: null,
   pimasBillno: null,
   stickerSource: [],
+  stickerReceiptId: null,
+  stickerBillno: null,
+  stickerPending: [],
   editIdx: null,
   addHits: [],
   acceptRounding: false,
@@ -471,7 +479,11 @@ function setTab(name){
   ['receive','queue','stickers','history'].forEach(t=> el('tab-'+t).hidden = t !== name);
   if(name==='history') loadHistory();
   if(name==='queue') loadQueue();
-  if(name==='stickers'){ renderStickerLines(); loadStickerJobs(); }
+  if(name==='stickers'){
+    renderStickerLines();
+    loadStickerJobs().catch(()=>{});
+    loadStickerPending().catch(e=> showBanner(e.message||String(e), true));
+  }
 }
 document.querySelectorAll('.tabs button').forEach(btn=> btn.addEventListener('click', ()=> setTab(btn.dataset.tab)));
 
@@ -1423,6 +1435,8 @@ async function confirmDraft(){
       }));
     state.stickerSource = (stickers||[]).filter(ln => Number(ln.qty)>0)
       .map(ln => ({...ln, selected: true, qty: Math.max(0, Math.round(Number(ln.qty)||0))}));
+    state.stickerReceiptId = state.receiptId;
+    state.stickerBillno = state.pimasBillno;
     /* ปุ่มไปพิมพ์บาร์โค้ดแสดงเมื่อรับเข้าสำเร็จ (dry-run ยังไม่ถือว่ารับเข้า) */
     el('btnToStickers').hidden = w.dry_run || state.stickerSource.length === 0;
     if(!w.dry_run){
@@ -1499,22 +1513,69 @@ async function runExtract(){
   }catch(e){ showBanner(e.message||String(e), true); }
 }
 
+function updateStickerSelState(){
+  const n = state.stickerSource.length;
+  const sel = state.stickerSource.filter(ln => ln.selected).length;
+  el('stickerSelBar').hidden = n === 0;
+  el('stickerSelAll').checked = n > 0 && sel === n;
+  el('stickerSelCount').textContent = `เลือก ${sel}/${n} รายการ`;
+}
+
 function renderStickerLines(){
   const box = el('stickerLines');
   box.innerHTML = '';
   if(!state.stickerSource.length){
-    box.innerHTML = '<div class="meta">ยังไม่มีรายการ — ยืนยันรับเข้าก่อน หรือเลือกจากประวัติ</div>';
+    box.innerHTML = '<div class="meta">ยังไม่ได้เลือกบิล — เลือกจากรายการรอพิมพ์ ประวัติการพิมพ์ หรือแท็บประวัติ</div>';
+    updateStickerSelState();
     return;
   }
   state.stickerSource.forEach((ln, idx)=>{
     const row = document.createElement('label');
     row.className = 'row' + (ln.selected ? ' on' : '');
     row.innerHTML = `<input type="checkbox" ${ln.selected?'checked':''}/>
-      <div class="grow" style="flex:1"><strong>${ln.bcode}</strong> ${ln.descr||''}</div>
+      <div class="grow" style="flex:1"><strong>${esc(ln.bcode)}</strong> ${esc(ln.descr||'')}</div>
       <input type="number" min="1" value="${ln.qty}" style="width:4.5rem" data-q="${idx}"/>`;
     const cb = row.querySelector('input[type=checkbox]');
-    cb.onchange = ()=>{ ln.selected = cb.checked; row.classList.toggle('on', cb.checked); };
+    cb.onchange = ()=>{ ln.selected = cb.checked; row.classList.toggle('on', cb.checked); updateStickerSelState(); };
     row.querySelector('input[type=number]').oninput = (e)=>{ ln.qty = Math.max(1, Number(e.target.value||1)); };
+    box.appendChild(row);
+  });
+  updateStickerSelState();
+}
+
+function setStickerSource(lines, receiptId, billno){
+  state.stickerReceiptId = receiptId || null;
+  state.stickerBillno = billno || null;
+  state.stickerSource = (lines||[])
+    .map(ln => ({bcode: ln.bcode, descr: ln.descr||'', selected: true,
+      qty: Math.max(1, Math.round(Number(ln.qty)||0))}))
+    .filter(ln => ln.bcode);
+  el('stickerPreview').hidden = true;
+  renderStickerLines();
+}
+
+/* รอพิมพ์: confirmed receipts with no print job yet (same rule as the top status bar) */
+async function loadStickerPending(){
+  const data = await api('/stickers/pending');
+  state.stickerPending = data.receipts || [];
+  const box = el('stickerPending');
+  box.innerHTML = '';
+  if(!state.stickerPending.length){
+    box.innerHTML = '<div class="meta">ไม่มีบิลรอพิมพ์บาร์โค้ด</div>';
+    return;
+  }
+  box.insertAdjacentHTML('beforeend', `<div class="meta"><strong>รอพิมพ์ ${state.stickerPending.length} บิล</strong> — กดเลือกบิลเพื่อดึงรายการสินค้า</div>`);
+  state.stickerPending.forEach(r=>{
+    const row = document.createElement('div');
+    row.className = 'row' + (r.receipt_id === state.stickerReceiptId ? ' on' : '');
+    row.innerHTML = `<div style="flex:1"><strong>${esc(r.pimas_billno || r.short_id || r.receipt_id)}</strong>
+      <div class="meta">${esc(r.vendor_acctno||'')} ${esc(r.vendor_name||'')} · ${r.lines.length} รายการ</div></div>
+      <button type="button" class="ghost">เลือกบิลนี้</button>`;
+    row.querySelector('button').onclick = ()=>{
+      setStickerSource(r.lines, r.receipt_id, r.pimas_billno);
+      loadStickerJobs().catch(()=>{});
+      loadStickerPending().catch(()=>{});
+    };
     box.appendChild(row);
   });
 }
@@ -1552,7 +1613,7 @@ async function printStickers(action){
   const body = {
     lines, action, printer_model: el('printerModel').value,
     printer_host: el('printerHost').value.trim(),
-    receipt_id: state.receiptId, pimas_billno: state.pimasBillno
+    receipt_id: state.stickerReceiptId, pimas_billno: state.stickerBillno
   };
   if(action === 'download'){
     const res = await api('/stickers/print', {method:'POST', body: JSON.stringify(body)});
@@ -1567,18 +1628,31 @@ async function printStickers(action){
     if(!result || !result.printed) throw new Error('พิมพ์ไม่สำเร็จ');
     showBanner('พิมพ์แล้ว ' + (result.copies||'') + ' ดวง');
   }
-  loadStickerJobs();
+  loadStickerJobs().catch(()=>{});
+  loadStickerPending().catch(()=>{});
+  loadStatusBar();
 }
 
+/* ประวัติการพิมพ์: every job (all bills) so any past print can be re-printed */
 async function loadStickerJobs(){
-  const data = await api('/stickers/jobs' + (state.receiptId ? ('?receipt_id='+encodeURIComponent(state.receiptId)) : ''));
+  const data = await api('/stickers/jobs');
   const box = el('stickerJobs');
   box.innerHTML = '';
-  (data.jobs||[]).forEach(j=>{
+  const jobs = data.jobs || [];
+  if(jobs.length) box.insertAdjacentHTML('beforeend', '<div class="meta"><strong>ประวัติการพิมพ์</strong> — กด "พิมพ์ซ้ำ" เพื่อเลือกรายการเดิมกลับมา (ไม่กระทบสต็อก)</div>');
+  jobs.forEach(j=>{
     const row = document.createElement('div');
     row.className = 'row';
-    row.innerHTML = `<div style="flex:1"><div><strong>${j.job_id?.slice?.(0,8)||j.job_id}</strong> <span class="chip">${j.action}</span></div>
-      <div class="meta">${j.copies||0} แผ่น · ${j.printer_model||''} · ${j.pimas_billno||j.receipt_id||''}</div></div>`;
+    const nLines = (j.lines||[]).length;
+    row.innerHTML = `<div style="flex:1"><div><strong>${esc(j.job_id?.slice?.(0,8)||j.job_id)}</strong> <span class="chip">${esc(j.action)}</span></div>
+      <div class="meta">${j.copies||0} แผ่น · ${nLines} รายการ · ${esc(j.printer_model||'')} · ${esc(j.pimas_billno||j.receipt_id||'')}</div></div>
+      ${nLines ? '<button type="button" class="ghost">พิมพ์ซ้ำ</button>' : ''}`;
+    const btn = row.querySelector('button');
+    if(btn) btn.onclick = ()=>{
+      setStickerSource(j.lines, j.receipt_id, j.pimas_billno);
+      showBanner('เลือกรายการจากงานพิมพ์เดิมแล้ว — ปรับจำนวนแล้วกดพิมพ์ได้');
+      loadStickerPending().catch(()=>{});
+    };
     box.appendChild(row);
   });
 }
@@ -1667,8 +1741,9 @@ function renderHistory(){
       e.stopPropagation();
       try{
         const full = await api('/receipts/' + r.receipt_id);
-        state.receiptId = r.receipt_id;
-        state.pimasBillno = r.pimas_billno;
+        /* sticker tab keeps its own receipt context: never touch the open draft */
+        state.stickerReceiptId = r.receipt_id;
+        state.stickerBillno = r.pimas_billno;
         state.stickerSource = (full.lines||[]).filter(ln => ln.status !== 'hold' && Number(ln.received_qty != null ? ln.received_qty : ln.qty || 0) > 0)
           .map(ln => {
             const q = Number(ln.received_qty != null ? ln.received_qty : ln.qty || 0);
@@ -1773,6 +1848,10 @@ el('selAll').onchange = ()=>{
 };
 el('btnCancelBill').onclick = ()=> cancelBill();
 el('btnToStickers').onclick = ()=> setTab('stickers');
+el('stickerSelAll').onchange = (e)=>{
+  state.stickerSource.forEach(ln => { ln.selected = e.target.checked; });
+  renderStickerLines();
+};
 el('btnHistory').onclick = ()=> loadHistory().catch(e=> showBanner(e.message, true));
 el('historyQ').addEventListener('input', renderHistory);
 document.querySelectorAll('#historyTable th[data-sort]').forEach(th=>{

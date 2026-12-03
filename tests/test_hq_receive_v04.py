@@ -369,3 +369,41 @@ def test_close_without_putaway_requires_reason_and_writes_closure_only():
         putaway.close_without_putaway(receipt_ids=["r1"], reason="x", closed_by="u")
     close.assert_called_once()
     save.assert_not_called()
+
+
+def test_sticker_pending_lists_waiting_print_receipts_only():
+    hist = [
+        {"receipt_id": "r1", "status": "confirmed", "pimas_billno": "7KC001", "short_id": "s1"},
+        {"receipt_id": "r2", "status": "confirmed", "pimas_billno": "7KC002", "short_id": "s2"},
+        {"receipt_id": "r3", "status": "draft"},
+    ]
+    receipt = {
+        "receipt_id": "r1",
+        "status": "confirmed",
+        "lines": [
+            {"line_no": 1, "bcode": "A", "descr": "a", "received_qty": 3, "status": "ok"},
+            {"line_no": 2, "bcode": "B", "received_qty": 2, "status": "hold"},
+            {"line_no": 3, "bcode": "C", "received_qty": 0, "status": "ok"},
+        ],
+    }
+
+    def jobs(*, receipt_id=None, limit=40):
+        return [{"job_id": "j"}] if receipt_id == "r2" else []
+
+    with patch.object(putaway.db, "list_history", return_value=hist), \
+         patch.object(putaway.db_v2, "list_putaway_closures", return_value={}), \
+         patch.object(putaway.db_v2, "list_putaway", return_value=[]), \
+         patch.object(putaway.db, "list_print_jobs", side_effect=jobs), \
+         patch.object(putaway.db, "get_receipt", return_value=receipt), \
+         patch.object(service.db, "get_receipt", return_value=receipt):
+        out = service.sticker_pending_payload()
+    assert out["count"] == 1
+    assert out["receipts"][0]["receipt_id"] == "r1"
+    assert out["receipts"][0]["lines"] == [{"bcode": "A", "qty": 3, "descr": "a"}]
+
+
+def test_sticker_tab_supports_select_all_pending_and_reprint():
+    from src.hq_receive.ui import _HTML
+
+    for token in ('id="stickerSelAll"', "/stickers/pending", "loadStickerPending", "พิมพ์ซ้ำ", "stickerReceiptId"):
+        assert token in _HTML
