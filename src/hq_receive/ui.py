@@ -237,10 +237,12 @@ dialog h3{margin:0 0 10px;font-size:16px}
         <button type="button" class="ghost" id="btnDraftNewProduct">+ เพิ่มสินค้า</button>
         <span class="meta" style="flex:1">คีย์ราคา/หน่วย หรือยอดรวมต่อรายการก็ได้ — ระบบคำนวณทุน/หน่วยหลังหักส่วนลดและถอด VAT ให้</span>
       </div>
+      <p class="meta" id="selSummary" style="margin:8px 0 0"></p>
       <div style="overflow:auto;margin-top:10px">
         <table>
           <thead>
             <tr>
+              <th><input type="checkbox" id="selAll" checked title="เลือกทั้งหมด / ยกเลิกทั้งหมด" aria-label="เลือกทั้งหมด"/></th>
               <th>รหัส</th><th>ชื่อ</th>
               <th class="num">ตามบิล</th><th class="num">รับจริง</th><th>หน่วย</th>
               <th class="num">ราคา/หน่วย<br/><span class="meta" id="basisHint">ตามบิล</span></th>
@@ -1052,7 +1054,8 @@ function renderDraft(){
     const priceVal = ln.drv === 'price' ? fmtPrice(ln.bill_price) : (ln.line_total == null ? '' : fmtPrice(c.bill_price));
     const totalVal = ln.drv === 'total' ? fmtMoneyIn(ln.line_total) : (ln.bill_price == null ? '' : fmtMoneyIn(c.line_total));
     const ph = ln.po_cost ? ((ln.po_docno ? 'PO ' : 'ทุนล่าสุด ') + fmtPrice(ln.po_cost)) : '';
-    tr.innerHTML = `<td>
+    tr.innerHTML = `<td><input type="checkbox" data-sel="${idx}" ${isSelected(ln)?'checked':''} title="ติ๊กออก = ไม่มีในบิลนี้ (ยังค้างรับใน PO)" aria-label="เลือกรับ ${esc(ln.bcode||'')}"/></td>
+      <td>
         <div style="display:flex;gap:8px;align-items:flex-start">
           ${thumbHtml(ln)}
           <div><strong>${esc(ln.bcode||'')}</strong>
@@ -1098,6 +1101,15 @@ function renderDraft(){
   };
   body.querySelectorAll('input[data-k]').forEach(inp=> inp.addEventListener('input', ()=> onEdit(inp)));
   body.querySelectorAll('select[data-k]').forEach(sel=> sel.addEventListener('change', ()=> onEdit(sel)));
+  body.querySelectorAll('input[data-sel]').forEach(cb=>{
+    cb.addEventListener('change', ()=>{
+      state.draftLines[Number(cb.dataset.sel)].selected = cb.checked;
+      state.acceptRounding = false;
+      syncSelectAll();
+      userChanged();
+    });
+  });
+  syncSelectAll();
   body.querySelectorAll('button[data-hold]').forEach(btn=>{
     btn.addEventListener('click', ()=>{
       const i = Number(btn.dataset.hold);
@@ -1157,19 +1169,32 @@ function headerBody(){
     accept_rounding: !!state.acceptRounding,
   };
 }
+/* ติ๊กเลือกรายการที่มากับบิลนี้ — รายการที่ไม่เลือกไม่ถูกคำนวณ/บันทึก/ตัดสต็อก และยังค้างรับใน PO */
+function isSelected(ln){ return ln.selected !== false; }
+function selectedLines(){ return state.draftLines.filter(isSelected); }
+function syncSelectAll(){
+  const all = el('selAll');
+  if(!all) return;
+  const n = state.draftLines.length;
+  const k = selectedLines().length;
+  all.checked = n > 0 && k === n;
+  all.indeterminate = k > 0 && k < n;
+  const s = el('selSummary');
+  if(s) s.textContent = n ? `เลือกรับ ${k} จาก ${n} รายการ — รายการที่ไม่ติ๊กจะไม่ถูกบันทึก/ตัดสต็อก และยังค้างรับใน PO` : '';
+}
 function unpricedLines(){
-  return state.draftLines.filter(ln => ln.status !== 'hold' && Number(ln.bill_qty||0) > 0 &&
+  return selectedLines().filter(ln => ln.status !== 'hold' && Number(ln.bill_qty||0) > 0 &&
     (ln.drv === 'total' ? ln.line_total == null : ln.bill_price == null));
 }
 function refreshLocal(){
   let needVariance = false;
   state.draftLines.forEach((ln, idx)=>{
     const row = document.querySelector(`[data-ucost="${idx}"]`);
-    if(row) row.parentElement.style.opacity = ln.status==='hold' ? .45 : 1;
-    if(ln.status !== 'hold' && hasVariance(ln) && !ln.variance_action) needVariance = true;
+    if(row) row.parentElement.style.opacity = !isSelected(ln) ? .35 : (ln.status==='hold' ? .45 : 1);
+    if(isSelected(ln) && ln.status !== 'hold' && hasVariance(ln) && !ln.variance_action) needVariance = true;
   });
   const hint = el('varianceHint');
-  if(hint){ hint.hidden = !needVariance && !state.draftLines.some(ln => ln.status!=='hold' && hasVariance(ln)); }
+  if(hint){ hint.hidden = !needVariance && !selectedLines().some(ln => ln.status!=='hold' && hasVariance(ln)); }
 }
 function recompute(){
   refreshLocal();
@@ -1179,15 +1204,17 @@ function recompute(){
 async function runCalc(){
   clearTimeout(calcTimer);
   syncDocType();
-  if(!state.draftLines.length){
+  const picked = selectedLines();
+  if(!picked.length){
     applyCalc({lines:[], subtotal_bill:0, discount_bill:0, beforetax:0, vat:0, net:0, net_adjust:0,
       bill_net: rawNum(el('billNet').value), bill_net_diff:null, max_net_adjust:0.1});
     return lastCalc;
   }
   const seq = ++calcSeq;
   const res = await api('/calc', {method:'POST', body: JSON.stringify({
-    ...headerBody(), lines: state.draftLines.map(apiLine)})});
+    ...headerBody(), lines: picked.map(apiLine)})});
   if(seq !== calcSeq) return lastCalc;
+  res._picked = picked;   /* calc lines follow the selected subset, not the full table */
   applyCalc(res);
   return res;
 }
@@ -1201,9 +1228,10 @@ function setIfIdle(inp, val){
 }
 function applyCalc(res){
   lastCalc = res;
-  (res.lines||[]).forEach((cl, idx)=>{
-    const ln = state.draftLines[idx];
-    if(!ln || !cl || cl.line_total == null) return;
+  (res.lines||[]).forEach((cl, k)=>{
+    const ln = (res._picked || state.draftLines)[k];
+    const idx = state.draftLines.indexOf(ln);
+    if(!ln || idx < 0 || !cl || cl.line_total == null) return;
     ln._c = cl;
     const uc = document.querySelector(`[data-ucost="${idx}"]`);
     if(uc) uc.textContent = ln.status === 'hold' ? '—'
@@ -1281,7 +1309,7 @@ function draftPayload(){
     receiver: USER,
     ...headerBody(),
     extraction_id: state.extractionId,
-    lines: state.draftLines.map(apiLine),
+    lines: selectedLines().map(apiLine),
   };
 }
 
@@ -1304,7 +1332,8 @@ function draftError(msg){
 
 async function confirmDraft(){
   el('draftErr').hidden = true;
-  const unresolved = state.draftLines.filter(ln =>
+  if(!selectedLines().length){ draftError('ยังไม่ได้เลือกรายการสินค้าที่รับเข้า — ติ๊กเลือกอย่างน้อย 1 รายการ'); return; }
+  const unresolved = selectedLines().filter(ln =>
     ln.status !== 'hold' && hasVariance(ln) && !ln.variance_action
   );
   if(unresolved.length){
@@ -1344,7 +1373,7 @@ async function confirmDraft(){
     el('draftResult').textContent = msg;
     showBanner(msg, !!w.dry_run);
     state.pimasBillno = w.pimas_billno || null;
-    const stickers = data.sticker_lines || state.draftLines
+    const stickers = data.sticker_lines || selectedLines()
       .filter(ln => ln.status !== 'hold' && Number(ln.received_qty != null ? ln.received_qty : ln.qty) > 0)
       .map(ln => ({
         bcode: ln.bcode,
@@ -1576,6 +1605,12 @@ el('photoOverlay').onclick = ()=> closePhoto();
 el('btnExtract').onclick = ()=> runExtract();
 el('btnSaveDraft').onclick = ()=> saveDraft();
 el('btnConfirm').onclick = ()=> confirmDraft();
+el('selAll').onchange = ()=>{
+  const on = el('selAll').checked;
+  state.draftLines.forEach(ln => { ln.selected = on; });
+  state.acceptRounding = false;
+  renderDraft();
+};
 el('btnCancelBill').onclick = ()=> cancelBill();
 el('btnToStickers').onclick = ()=> setTab('stickers');
 el('btnHistory').onclick = ()=> loadHistory().catch(e=> showBanner(e.message, true));
