@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from src.db.engine import get_engine
 from src.hq_po.guards import HqPoError
+from src.purchase_cost import attach_unit_cost
 
 _BANGKOK = ZoneInfo("Asia/Bangkok")
 _ALLOWED_MONTHS = {0, 3, 6, 12, 24}
@@ -127,7 +128,8 @@ def _purchase_warehouse(bcode: str, *, months: int) -> dict[str, Any]:
                 trim(coalesce(a."ACCTNAME", '')) as acctname,
                 cast(nullif(replace(coalesce(p."QTY", '0'), ',', ''), '') as numeric) as qty,
                 cast(nullif(replace(coalesce(p."PRICE", '0'), ',', ''), '') as numeric) as price,
-                cast(nullif(replace(coalesce(p."AMOUNT", '0'), ',', ''), '') as numeric) as amount
+                cast(nullif(replace(coalesce(p."AMOUNT", '0'), ',', ''), '') as numeric) as amount,
+                trim(coalesce(p."TAXIC", '')) as taxic
             from raw_kcw.raw_hq_pidet_purchase_lines p
             left join raw_kcw.raw_hq_apmas_payable a
               on trim(coalesce(a."ACCTNO", '')) = trim(coalesce(p."ACCTNO", ''))
@@ -156,6 +158,7 @@ def _purchase_warehouse(bcode: str, *, months: int) -> dict[str, Any]:
         since=since,
         fetch=lambda before, lim: _purchase_live(bcode, "hq", since, before, lim),
     )
+    attach_unit_cost(rows, site="hq")
     return {
         "kind": "purchase",
         "site": "hq",
@@ -253,6 +256,7 @@ def _purchase_bill_warehouse(billno: str, *, bcode: str = "") -> dict[str, Any]:
             cast(nullif(replace(coalesce(p."QTY", '0'), ',', ''), '') as numeric) as qty,
             cast(nullif(replace(coalesce(p."PRICE", '0'), ',', ''), '') as numeric) as price,
             cast(nullif(replace(coalesce(p."AMOUNT", '0'), ',', ''), '') as numeric) as amount,
+            trim(coalesce(p."TAXIC", '')) as taxic,
             trim(coalesce(p."UI", '')) as ui
         from raw_kcw.raw_hq_pidet_purchase_lines p
         left join raw_kcw.raw_hq_apmas_payable a
@@ -265,6 +269,7 @@ def _purchase_bill_warehouse(billno: str, *, bcode: str = "") -> dict[str, Any]:
     )
     with get_engine().connect() as conn:
         rows = [_clean_row(dict(r)) for r in conn.execute(sql, {"billno": billno}).mappings()]
+    attach_unit_cost(rows, site="hq")
     head = rows[0] if rows else {}
     return {
         "kind": "purchase",
@@ -337,6 +342,7 @@ def _purchase_parts9(bcode: str, *, site: str, months: int) -> dict[str, Any]:
         rows = _purchase_live(bcode, site, since, None, _ROW_LIMIT)
     except Exception as exc:
         raise HqPoError("vendor_mismatch", "อ่านประวัติซื้อไม่ได้") from exc
+    attach_unit_cost(rows, site=site)
     return {
         "kind": "purchase",
         "site": site,
@@ -386,7 +392,8 @@ def _purchase_live(
           LTRIM(RTRIM(CONVERT(nvarchar(120), COALESCE(h.ACCTNAME, '')))) AS acctname,
           CONVERT(float, d.QTY) AS qty,
           CONVERT(float, d.PRICE) AS price,
-          CONVERT(float, d.AMOUNT) AS amount
+          CONVERT(float, d.AMOUNT) AS amount,
+          LTRIM(RTRIM(CONVERT(nvarchar(5), COALESCE(d.TAXIC, '')))) AS taxic
         FROM dbo.PIDET d WITH (NOLOCK)
         LEFT JOIN dbo.PIMAS h WITH (NOLOCK)
           ON d.BILLNO = h.BILLNO
@@ -492,7 +499,7 @@ def _purchase_bill_parts9(billno: str, *, site: str, bcode: str = "") -> dict[st
     sql = text(
         """
         SELECT TOP 200
-          LTRIM(RTRIM(CONVERT(nvarchar(40), d.BILLDATE))) AS billdate,
+          CONVERT(varchar(10), d.BILLDATE, 23) AS billdate,
           LTRIM(RTRIM(CONVERT(nvarchar(40), d.BILLNO))) AS billno,
           LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(h.ACCTNO, '')))) AS acctno,
           LTRIM(RTRIM(CONVERT(nvarchar(120), COALESCE(h.ACCTNAME, '')))) AS acctname,
@@ -501,6 +508,7 @@ def _purchase_bill_parts9(billno: str, *, site: str, bcode: str = "") -> dict[st
           CONVERT(float, d.QTY) AS qty,
           CONVERT(float, d.PRICE) AS price,
           CONVERT(float, d.AMOUNT) AS amount,
+          LTRIM(RTRIM(CONVERT(nvarchar(5), COALESCE(d.TAXIC, '')))) AS taxic,
           LTRIM(RTRIM(CONVERT(nvarchar(20), COALESCE(d.UI, '')))) AS ui
         FROM dbo.PIDET d
         LEFT JOIN dbo.PIMAS h
@@ -516,6 +524,7 @@ def _purchase_bill_parts9(billno: str, *, site: str, bcode: str = "") -> dict[st
             ).mappings()]
     except Exception as exc:
         raise HqPoError("vendor_mismatch", "อ่านรายละเอียดบิลไม่ได้") from exc
+    attach_unit_cost(rows, site=site)
     head = rows[0] if rows else {}
     return {
         "kind": "purchase",

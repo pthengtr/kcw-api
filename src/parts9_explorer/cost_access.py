@@ -39,7 +39,7 @@ _LINE_COST_KEYS = frozenset(
 )
 _PURCHASE_KINDS = frozenset({"pi", "po", "iclow"})
 _PURCHASE_MONEY = frozenset({"PRICE", "AMOUNT", "AFTERTAX"})
-_TRADE_PURCHASE_MONEY = frozenset({"price", "amount"})
+_TRADE_PURCHASE_MONEY = frozenset({"price", "amount", "unit_cost"})
 _TRADE_SALES_COST = frozenset({"cost", "profit", "cost_status"})
 
 

@@ -2312,13 +2312,13 @@ function purchaseRowsHtml(data, limit){
   if(!rows.length) return '<div class="empty">ไม่พบประวัติซื้อ</div>';
   const shown = Math.max(HIST_PAGE, Number(limit) || HIST_PAGE);
   const view = rows.slice(0, shown);
-  return `<table class="hist-table"><thead><tr><th>วันที่</th><th>เลขบิล</th><th>เจ้าหนี้</th><th class="num">จำนวน</th><th class="num">ราคาซื้อ</th></tr></thead><tbody>
+  return `<table class="hist-table"><thead><tr><th>วันที่</th><th>เลขบิล</th><th>เจ้าหนี้</th><th class="num">จำนวน</th><th class="num">ทุน/หน่วย</th></tr></thead><tbody>
     ${view.map(row => `<tr>
       <td>${esc(row.billdate || "—")}</td>
       <td><button type="button" class="bill-link" data-bill-kind="purchase" data-billno="${esc(row.billno || "")}">${esc(row.billno || "—")}</button></td>
       <td>${esc(partyLabel(row))}</td>
       <td class="num">${esc(qtyText(row.qty))}</td>
-      <td class="num">${esc(histMoney(row.price))}</td>
+      <td class="num">${esc(histMoney(row.unit_cost))}</td>
     </tr>`).join("")}
   </tbody></table>${histMoreBtn(rows.length, view.length)}`;
 }
@@ -2345,13 +2345,13 @@ function billDetailHtml(data){
   const focus = String(data.focus_bcode || "").trim();
   const head = `${esc(data.billdate || "—")} · ${esc(data.billno || "—")}<div class="meta">${esc(partyLabel(data))}</div>`;
   const body = lines.length
-    ? `<table class="hist-table"><thead><tr><th>รหัส</th><th>รายละเอียด</th><th class="num">จำนวน</th><th class="num">ราคา</th><th class="num">รวม</th>${data.kind === "sales" ? '<th class="num">ต้นทุน</th><th class="num">กำไร</th>' : ""}</tr></thead><tbody>
+    ? `<table class="hist-table"><thead><tr><th>รหัส</th><th>รายละเอียด</th><th class="num">จำนวน</th><th class="num">${data.kind === "sales" ? "ราคา" : "ทุน/หน่วย"}</th><th class="num">รวม</th>${data.kind === "sales" ? '<th class="num">ต้นทุน</th><th class="num">กำไร</th>' : ""}</tr></thead><tbody>
       ${lines.map(line => {
         const on = focus && String(line.bcode || "") === focus ? ' style="background:var(--blue-wash)"' : "";
         const extra = data.kind === "sales"
           ? `<td class="num">${esc(histMoney(line.cost))}</td><td class="num">${esc(histMoney(line.profit))}</td>`
           : "";
-        return `<tr${on}><td><span class="sku">${esc(line.bcode || "—")}</span></td><td>${esc(line.detail || "")}</td><td class="num">${esc(qtyText(line.qty))}${line.ui ? " " + esc(line.ui) : ""}</td><td class="num">${esc(histMoney(line.price))}</td><td class="num">${esc(histMoney(line.amount))}</td>${extra}</tr>`;
+        return `<tr${on}><td><span class="sku">${esc(line.bcode || "—")}</span></td><td>${esc(line.detail || "")}</td><td class="num">${esc(qtyText(line.qty))}${line.ui ? " " + esc(line.ui) : ""}</td><td class="num">${esc(histMoney(data.kind === "sales" ? line.price : line.unit_cost))}</td><td class="num">${esc(histMoney(line.amount))}</td>${extra}</tr>`;
       }).join("")}
     </tbody></table>`
     : '<div class="empty">ไม่มีรายการในบิลนี้</div>';
