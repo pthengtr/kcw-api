@@ -193,18 +193,109 @@ def test_variance_requires_action_and_credit_note_plan():
 def test_ui_po_first_and_typed_cost():
     html = page(user_name="tester", write_enabled=False)
     assert "ดึงรายการจาก PO ที่เลือก" in html
-    assert "สร้างสินค้าใหม่" in html
     assert "AI Match ค้างรับ" not in html
     assert 'inputmode="decimal"' in html
     assert "/open-pos" in html
     assert "/products" in html
     assert "renderPoLines" in html
     assert "แก้ไขข้อมูลสินค้า" in html
-    assert 'id="npLoc1"' in html
-    assert 'id="npCode1"' in html
-    assert 'id="npPrice"' in html
-    assert ">ค่า<" in html
     assert "PUT" in html and "/products/" in html
+
+
+def test_ui_add_product_uses_shared_parts9_form():
+    html = page(user_name="tester", write_enabled=True)
+    # "+ เพิ่มสินค้า" replaces the old create button on both the PO page and the keying page.
+    assert 'id="btnNewProduct">+ เพิ่มสินค้า<' in html
+    assert 'id="btnDraftNewProduct">+ เพิ่มสินค้า<' in html
+    assert "สร้างสินค้าใหม่</button>" in html  # inside the add dialog
+    # Search + create + copy come from the shared PARTS9 pieces, not a private form.
+    assert "/product-search?q=" in html
+    assert "function productFormHtml(px, opts)" in html
+    assert "คัดลอกข้อมูลจากสินค้าเดิม" in html
+    assert "/products/new" in html and "pfRead('np')" in html
+    assert "PF_CATEGORIES_URL = '/hq-receive/api/categories'" in html
+    # Default vendor = bill vendor; created product goes straight onto the bill.
+    assert "pfSet('np', 'Vendor', state.vendor.acctno)" in html
+    assert "addDraftLine(lineFromProduct(" in html
+    # Latest cost hint, PO-bound and off-PO lines side by side.
+    assert "ทุนล่าสุด" in html
+    assert "ผูก PO" in html and "เพิ่มโดยไม่ผูก PO" in html
+    assert "const kept = state.draftLines.filter(l => l.manual)" in html
+
+
+def test_product_search_decorates_hits_with_vendor_open_po_lines(monkeypatch):
+    from src.hq_receive import product_lookup as pl
+
+    hits = [
+        {"bcode": "A1", "descr": "no po", "prices": {"PRICE1": 10}, "costlast": 5.5, "ui1": "ชิ้น",
+         "photos": ["/p/a1.jpg"], "qtyoh2": 3},
+        {"bcode": "B2", "descr": "on po", "prices": {}, "costlast": None, "ui1": "ตัว", "photos": []},
+    ]
+    seen = {}
+
+    def fake_search(q, **kw):
+        seen.update(kw)
+        return hits, None
+
+    monkeypatch.setattr("src.parts9_explorer.search.search_products", fake_search)
+    monkeypatch.setattr(
+        pl,
+        "list_open_lines",
+        lambda acctno="": [
+            {"bcode": "B2", "iclow_id": 7, "qty": 4, "hq_po_docno": "HP1"},
+            {"bcode": "B2", "iclow_id": 8, "qty": 2, "hq_po_docno": "HP2"},
+        ],
+    )
+    out = pl.search_payload(q="x", acctno="V1")
+    assert seen["site"] == "hq" and seen["shop_only"] is False and seen["include_skip"] is True
+    assert [h["bcode"] for h in out["products"]] == ["B2", "A1"]  # PO items first
+    b2, a1 = out["products"]
+    assert [l["iclow_id"] for l in b2["open_po_lines"]] == [7, 8] and b2["open_qty"] == 6
+    assert a1["open_po_lines"] == [] and a1["costlast"] == 5.5 and a1["photo"] == "/p/a1.jpg"
+    assert a1["price1"] == 10 and a1["ui"] == "ชิ้น"
+
+
+def test_product_search_survives_open_line_failure_and_empty_query(monkeypatch):
+    from src.hq_receive import product_lookup as pl
+
+    assert pl.search_payload(q="  ", acctno="V1")["products"] == []
+    monkeypatch.setattr(
+        "src.parts9_explorer.search.search_products",
+        lambda q, **kw: ([{"bcode": "A1", "prices": {}}], None),
+    )
+
+    def boom(acctno=""):
+        raise RuntimeError("iclow down")
+
+    monkeypatch.setattr(pl, "list_open_lines", boom)
+    out = pl.search_payload(q="a", acctno="V1")
+    assert out["count"] == 1 and out["products"][0]["open_po_lines"] == []
+
+
+def test_create_payload_uses_explorer_auto_numbering(monkeypatch):
+    from src.hq_receive import product_lookup as pl
+    from src.parts9_explorer.writes import ExplorerWriteError
+
+    got = {}
+
+    def fake_create(payload, actor=""):
+        got.update(payload, actor=actor)
+        return {"bcode": "07000001", "descr": payload["descr"]}
+
+    monkeypatch.setattr("src.parts9_explorer.writes.create_product_from_explorer", fake_create)
+    out = pl.create_payload({"category": "07", "descr": "x", "vendor": "V1"}, actor="tester")
+    assert out["bcode"] == "07000001" and got["category"] == "07" and got["actor"] == "tester"
+
+    def bad(payload, actor=""):
+        raise ExplorerWriteError("missing_category", "เลือกหมวด")
+
+    monkeypatch.setattr("src.parts9_explorer.writes.create_product_from_explorer", bad)
+    try:
+        pl.create_payload({"descr": "x"}, actor="t")
+    except HqReceiveError as exc:
+        assert exc.code == "missing_category"
+    else:
+        raise AssertionError("expected HqReceiveError")
 
 
 def test_main_from_bcode_and_po_key():

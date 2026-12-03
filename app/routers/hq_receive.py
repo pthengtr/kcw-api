@@ -10,6 +10,12 @@ from pydantic import BaseModel, Field
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.net import is_private_lan
+from src.hq_receive.product_lookup import (
+    categories_payload,
+    create_payload,
+    product_payload,
+    search_payload,
+)
 from src.hq_receive.service import (
     calc_payload,
     confirm_receipt,
@@ -125,6 +131,32 @@ class ProductBody(BaseModel):
     price1: float = 0
     qtymin: float = 0
     main: int | None = None
+
+
+class ProductCreateBody(BaseModel):
+    """Central PARTS9 product form: BCODE is allocated server-side from ``category``."""
+
+    bcode: str = ""  # ignored
+    category: str = ""
+    descr: str = ""
+    ui: str = "ชิ้น"
+    vendor: str = ""
+    vendor_acctno: str = ""
+    brand: str = ""
+    model: str = ""
+    pcode: str = ""
+    mcode: str = ""
+    location1: str = ""
+    code1: str = ""
+    cost: float = 0
+    price1: float = 0
+    qtymin: float = 0
+    price2: float | None = None
+    price3: float | None = None
+    price4: float | None = None
+    price5: float | None = None
+    remarks: str = ""
+    extra_numbers: list[str] = Field(default_factory=list)
 
 
 class ProductUpdateBody(BaseModel):
@@ -367,6 +399,50 @@ def api_open_lines(request: Request, acctno: str = "", q: str = "", po: str = ""
     try:
         po_docnos = [p.strip() for p in (po or "").split(",") if p.strip()]
         return open_lines_payload(acctno=acctno, q=q, po_docnos=po_docnos or None)
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.get("/api/product-search")
+def api_product_search(request: Request, q: str = "", acctno: str = "", limit: int = 30):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return search_payload(q=q, acctno=acctno, limit=max(1, min(int(limit or 30), 50)))
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.get("/api/categories")
+def api_categories(request: Request):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return categories_payload()
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.get("/api/product/{bcode}")
+def api_product_detail(request: Request, bcode: str, site: str = "hq"):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return product_payload(bcode)
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/products/new")
+def api_create_product_auto(request: Request, body: ProductCreateBody):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return create_payload(body.model_dump(), actor=_actor(ident))
     except Exception as exc:
         return _err(exc)
 
