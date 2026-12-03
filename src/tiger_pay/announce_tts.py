@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -20,14 +20,92 @@ logger = logging.getLogger("kcw.tiger_pay.announce_tts")
 DEFAULT_EDGE_VOICE = "th-TH-NiwatNeural"
 
 
+_THAI_DIGITS = (
+    "ศูนย์",
+    "หนึ่ง",
+    "สอง",
+    "สาม",
+    "สี่",
+    "ห้า",
+    "หก",
+    "เจ็ด",
+    "แปด",
+    "เก้า",
+)
+
+
+def thai_number_words(value: int) -> str:
+    """Spelled-out Thai for an integer, e.g. 1100 -> 'หนึ่งพันหนึ่งร้อย'."""
+    n = int(value)
+    if n == 0:
+        return "ศูนย์"
+    if n < 0:
+        return "ลบ" + thai_number_words(-n)
+    if n >= 1_000_000:
+        high, low = divmod(n, 1_000_000)
+        words = thai_number_words(high) + "ล้าน"
+        if low:
+            words += thai_number_words(low)
+        return words
+    words = ""
+    remaining = n
+    for place, unit in (
+        (100_000, "แสน"),
+        (10_000, "หมื่น"),
+        (1_000, "พัน"),
+        (100, "ร้อย"),
+        (10, "สิบ"),
+    ):
+        digit, remaining = divmod(remaining, place)
+        if digit == 0:
+            continue
+        if place == 10:
+            if digit == 1:
+                words += "สิบ"
+            elif digit == 2:
+                words += "ยี่สิบ"
+            else:
+                words += _THAI_DIGITS[digit] + "สิบ"
+        else:
+            words += _THAI_DIGITS[digit] + unit
+    if remaining:
+        # 1 is เอ็ด only right after a non-zero tens digit
+        # (สิบเอ็ด / ยี่สิบเอ็ด), otherwise หนึ่ง (หนึ่งร้อยหนึ่ง).
+        if remaining == 1 and (n // 10) % 10:
+            words += "เอ็ด"
+        else:
+            words += _THAI_DIGITS[remaining]
+    return words
+
+
 def format_amount_for_speech(amount: Any) -> str:
+    """Speech-ready Thai amount, e.g. 1100 -> 'หนึ่งพันหนึ่งร้อยบาท'.
+
+    Never return bare digits: the cashbox voices (edge-tts th-TH, Windows
+    SAPI, espeak-th) read a bare '1100' as digit chunks ('eleven ten')
+    instead of the whole amount, so spell the amount out in Thai words.
+    Total satang is quantized HALF_UP to match money rounding; the return
+    already carries its บาท/สตางค์ unit, so callers must not append บาท.
+    """
+    if amount is None or (isinstance(amount, str) and not amount.strip()):
+        return ""
     try:
-        n = float(amount)
-    except (TypeError, ValueError):
+        value = Decimal(str(amount).strip())
+        quantized = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        total_satang = int(quantized * 100)
+    except Exception:
         return str(amount or "")
-    if abs(n - round(n)) < 0.005:
-        return str(int(round(n)))
-    return f"{n:.2f}"
+    negative = total_satang < 0
+    baht, satang = divmod(abs(total_satang), 100)
+    prefix = "ลบ" if negative else ""
+    if satang == 0:
+        return f"{prefix}{thai_number_words(baht)}บาท"
+    if baht == 0:
+        return f"{prefix}{thai_number_words(satang)}สตางค์"
+    return (
+        f"{prefix}{thai_number_words(baht)}บาท"
+        f"{thai_number_words(satang)}สตางค์"
+    )
 
 
 def cloud_qr_success_phrase(row: dict[str, Any]) -> str:
@@ -35,7 +113,9 @@ def cloud_qr_success_phrase(row: dict[str, Any]) -> str:
     if amount is None or amount == "":
         amount = row.get("amount")
     spoken = format_amount_for_speech(amount)
-    return f"ชำระเงินผ่าน QR สำเร็จ จำนวน {spoken} บาท"
+    if not spoken:
+        return "ชำระเงินผ่าน QR สำเร็จ"
+    return f"ชำระเงินผ่าน QR สำเร็จ จำนวน {spoken}"
 
 
 def speak_thai(text: str, *, dry_run: bool = False) -> None:
