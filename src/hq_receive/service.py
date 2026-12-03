@@ -4,6 +4,8 @@ from datetime import date
 from typing import Any
 
 from src.hq_receive import db
+from src.hq_receive.calc import MAX_NET_ADJUST, VAT_RATE
+from src.hq_receive.calc import line_entry as calc_line_entry
 from src.hq_receive import invoice_ai
 from src.hq_receive import stickers as sticker_svc
 from src.hq_receive.config import get_hq_receive_settings
@@ -39,65 +41,101 @@ def _line_amount(line: dict[str, Any]) -> float:
     return max(0.0, qty * cost - discount)
 
 
-def _normalize_lines(lines: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+def _normalize_line(
+    raw: dict[str, Any], *, index: int = 0, vat_mode: str = "inclusive"
+) -> dict[str, Any] | None:
+    bill_qty = float(raw["bill_qty"]) if raw.get("bill_qty") is not None else float(raw.get("qty") or 0)
+    free_qty = float(raw.get("free_qty") or 0)
+    if raw.get("received_qty") is not None:
+        received_qty = float(raw.get("received_qty") or 0)
+    else:
+        received_qty = bill_qty + free_qty
+    # Receiving only free stock (bill 0, free/received > 0) is valid.
+    if bill_qty <= 0 and received_qty <= 0 and free_qty <= 0:
+        return None
+    status = str(raw.get("status") or "ok").lower()
+    if status not in {"ok", "hold", "mismatch"}:
+        status = "ok"
+    action = str(raw.get("variance_action") or "").strip().lower() or None
+    if action and action not in VARIANCE_ACTIONS:
+        action = None
+    if action == VARIANCE_CHANGE_PRODUCT:
+        status = "hold"
+        raw = {**raw, "hold_reason": raw.get("hold_reason") or "เปลี่ยนสินค้า"}
+    row = {
+        "iclow_id": raw.get("iclow_id"),
+        "bcode": str(raw.get("bcode") or "").strip(),
+        "descr": raw.get("descr") or "",
+        "bill_qty": bill_qty,
+        "free_qty": free_qty,
+        "received_qty": received_qty,
+        "qty": bill_qty if bill_qty > 0 else received_qty,
+        "variance_action": action,
+        "ui": raw.get("ui") or "",
+        "cost": float(raw.get("cost") or 0),
+        "discount": float(raw.get("discount") or 0),
+        "line_discount_type": str(raw.get("line_discount_type") or ""),
+        "line_discount_value": raw.get("line_discount_value", raw.get("discount", 0)),
+        "amount": 0.0,
+        "entry_total_inc_vat": raw.get("entry_total_inc_vat"),
+        "entry_total_ex_vat": raw.get("entry_total_ex_vat"),
+        "po_docno": raw.get("po_docno") or raw.get("hq_po_docno") or "",
+        "status": status,
+        "hold_reason": raw.get("hold_reason"),
+        "force_ok": bool(raw.get("force_ok")),
+        "po_close_remaining": bool(raw.get("po_close_remaining")),
+        "quarantine_qty": float(raw.get("quarantine_qty") or 0),
+        "is_free_separate": bool(raw.get("is_free_separate")),
+        "match_score": raw.get("match_score"),
+        "flags": list(raw.get("flags") or []),
+    }
+    # Bill-style entry (price/unit or line total, after line discount) is
+    # resolved by the calc engine and stored as the bill-basis line total so
+    # re-running the calc at confirm time reproduces the same money.
+    entry = calc_line_entry(raw)
+    if entry is not None:
+        inclusive = vat_mode == "inclusive"
+        row["entry_total_inc_vat"] = entry["total"] if inclusive else None
+        row["entry_total_ex_vat"] = None if inclusive else entry["total"]
+        row["discount"] = entry["discount"]
+        row["line_discount_value"] = raw.get("line_discount_value", raw.get("discount", 0))
+    else:
+        row["amount"] = _line_amount(row)
+    if not row["bcode"] and status != "hold":
+        raise HqReceiveError("missing_bcode", "มีรายการที่ไม่มีรหัสสินค้า")
+    if not row["bcode"]:
+        row["bcode"] = f"HOLD-{index + 1}"
+        row["status"] = "hold"
+    return row
+
+
+def _normalize_lines(
+    lines: list[dict[str, Any]] | None, vat_mode: str = "inclusive"
+) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for raw in lines or []:
-        bill_qty = float(raw["bill_qty"]) if raw.get("bill_qty") is not None else float(raw.get("qty") or 0)
-        free_qty = float(raw.get("free_qty") or 0)
-        if raw.get("received_qty") is not None:
-            received_qty = float(raw.get("received_qty") or 0)
-        else:
-            received_qty = bill_qty + free_qty
-        # Receiving only free stock (bill 0, free/received > 0) is valid.
-        if bill_qty <= 0 and received_qty <= 0 and free_qty <= 0:
-            continue
-        status = str(raw.get("status") or "ok").lower()
-        if status not in {"ok", "hold", "mismatch"}:
-            status = "ok"
-        action = str(raw.get("variance_action") or "").strip().lower() or None
-        if action and action not in VARIANCE_ACTIONS:
-            action = None
-        if action == VARIANCE_CHANGE_PRODUCT:
-            status = "hold"
-            raw = {**raw, "hold_reason": raw.get("hold_reason") or "เปลี่ยนสินค้า"}
-        row = {
-            "iclow_id": raw.get("iclow_id"),
-            "bcode": str(raw.get("bcode") or "").strip(),
-            "descr": raw.get("descr") or "",
-            "bill_qty": bill_qty,
-            "free_qty": free_qty,
-            "received_qty": received_qty,
-            "qty": bill_qty if bill_qty > 0 else received_qty,
-            "variance_action": action,
-            "ui": raw.get("ui") or "",
-            "cost": float(raw.get("cost") or 0),
-            "discount": float(raw.get("discount") or 0),
-            "line_discount_type": str(raw.get("line_discount_type") or ""),
-            "line_discount_value": raw.get("line_discount_value", raw.get("discount", 0)),
-            "amount": 0.0,
-            "entry_total_inc_vat": raw.get("entry_total_inc_vat"),
-            "entry_total_ex_vat": raw.get("entry_total_ex_vat"),
-            "po_docno": raw.get("po_docno") or raw.get("hq_po_docno") or "",
-            "status": status,
-            "hold_reason": raw.get("hold_reason"),
-            "force_ok": bool(raw.get("force_ok")),
-            "po_close_remaining": bool(raw.get("po_close_remaining")),
-            "quarantine_qty": float(raw.get("quarantine_qty") or 0),
-            "is_free_separate": bool(raw.get("is_free_separate")),
-            "match_score": raw.get("match_score"),
-            "flags": list(raw.get("flags") or []),
-        }
-        row["amount"] = _line_amount(row)
-        if not row["bcode"] and status != "hold":
-            raise HqReceiveError("missing_bcode", "มีรายการที่ไม่มีรหัสสินค้า")
-        if not row["bcode"]:
-            row["bcode"] = f"HOLD-{len(out)+1}"
-            row["status"] = "hold"
-        out.append(row)
+        row = _normalize_line(raw, index=len(out), vat_mode=vat_mode)
+        if row is not None:
+            out.append(row)
     return out
 
 
+DOC_TYPES = {"tax_invoice", "delivery_note", "non_vat"}
+
+
+def _resolve_doc_type(payload: dict[str, Any]) -> str:
+    doc_type = str(payload.get("doc_type") or "").strip().lower()
+    if doc_type in DOC_TYPES:
+        return doc_type
+    if str(payload.get("vat_mode") or "").strip().lower() in {"non_vat", "nonvat", "none"}:
+        return "non_vat"
+    return "tax_invoice"
+
+
 def _resolve_vat_mode(payload: dict[str, Any]) -> str:
+    # Non-VAT documents never carry VAT, whatever the price-basis field says.
+    if str(payload.get("doc_type") or "").strip().lower() == "non_vat":
+        return "non_vat"
     mode = str(payload.get("vat_mode") or "").strip().lower()
     if mode in {"inclusive", "inc", "gross", "รวมภาษี"}:
         return "inclusive"
@@ -143,6 +181,65 @@ def _totals(lines: list[dict[str, Any]], payload: dict[str, Any]) -> dict[str, f
         "beforetax": float(calc.get("beforetax") or 0),
         "net": float(calc.get("net") or 0),
         "rounding_adj": float(calc.get("rounding_adj") or 0),
+        "subtotal_bill": float(calc.get("subtotal_bill") or 0),
+        "discount_bill": float(calc.get("discount_bill") or 0),
+        "net_calc": float(calc.get("net_calc") or 0),
+        "net_adjust": float(calc.get("net_adjust") or 0),
+    }
+
+
+def _opt_float(value: Any) -> float | None:
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        return round(float(value), 2)
+    except (TypeError, ValueError):
+        return None
+
+
+def calc_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Live preview for the key-in page: the very same math as save/confirm."""
+    mode = _resolve_vat_mode(payload)
+    raw_lines = payload.get("lines") or []
+    rows: list[dict[str, Any]] = []
+    index_of: list[int] = []
+    for i, raw in enumerate(raw_lines):
+        try:
+            row = _normalize_line(raw, index=len(rows), vat_mode=mode)
+        except HqReceiveError:
+            row = None
+        if row is not None:
+            rows.append(row)
+            index_of.append(i)
+    from src.hq_receive.calc import compute_totals as _compute_totals
+
+    calc = _compute_totals(rows, {**payload, "vat_mode": mode})
+    lines_out: list[dict[str, Any]] = [{} for _ in raw_lines]
+    for pos, cl in zip(index_of, calc.get("lines") or []):
+        lines_out[pos] = {
+            "bill_price": cl.get("bill_price"),
+            "line_total": cl.get("line_total"),
+            "line_discount_amount": cl.get("line_discount_amount"),
+            "unit_cost_4dp": cl.get("unit_cost_4dp"),
+            "stock_qty": cl.get("stock_qty"),
+        }
+    bill_net = _opt_float(payload.get("bill_net"))
+    net = float(calc.get("net") or 0)
+    return {
+        "vat_mode": mode,
+        "doc_type": _resolve_doc_type(payload),
+        "subtotal_bill": float(calc.get("subtotal_bill") or 0),
+        "discount_bill": float(calc.get("discount_bill") or 0),
+        "beforetax": float(calc.get("beforetax") or 0),
+        "vat": float(calc.get("vat") or 0),
+        "net": net,
+        "net_calc": float(calc.get("net_calc") or 0),
+        "net_adjust": float(calc.get("net_adjust") or 0),
+        "rounding_adj": float(calc.get("rounding_adj") or 0),
+        "bill_net": bill_net,
+        "bill_net_diff": None if bill_net is None else round(bill_net - net, 2),
+        "max_net_adjust": MAX_NET_ADJUST,
+        "lines": lines_out,
     }
 
 
@@ -181,19 +278,16 @@ def update_product_payload(
     return {"product": product}
 
 
-def create_draft(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
-    lines = _normalize_lines(payload.get("lines"))
-    if not lines:
-        raise HqReceiveError("empty_lines", "ยังไม่มีรายการสินค้า")
-    totals = _totals(lines, payload)
-    po_docnos = sorted(
-        {
-            str(ln.get("po_docno") or "").strip()
-            for ln in lines
-            if str(ln.get("po_docno") or "").strip()
-        }
-    )
-    body = {
+def _header_body(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
+    """Header fields shared by create/save, always explicit (never None)."""
+    doc_type = _resolve_doc_type(payload)
+    vat_mode = _resolve_vat_mode({**payload, "doc_type": doc_type})
+    hdr_value = payload.get("header_discount_value")
+    if hdr_value is None:
+        # Legacy `discount` was an ex-VAT baht amount; the draft stores the
+        # header discount in the bill's own basis.
+        hdr_value = round(float(payload.get("discount") or 0) * (1.0 + VAT_RATE if vat_mode == "inclusive" else 1.0), 2)
+    return {
         "vendor_acctno": str(payload.get("vendor_acctno") or "").strip(),
         "vendor_name": payload.get("vendor_name"),
         "vendor_billno": str(payload.get("vendor_billno") or "").strip(),
@@ -201,17 +295,39 @@ def create_draft(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
         "receive_date": payload.get("receive_date") or date.today().isoformat(),
         "pay_method": payload.get("pay_method") or "credit",
         "receiver": payload.get("receiver") or actor,
-        "po_docnos": payload.get("po_docnos") or po_docnos,
         "extraction_id": payload.get("extraction_id"),
-        "doc_type": payload.get("doc_type") or "tax_invoice",
+        "doc_type": doc_type,
         "doc_no": payload.get("doc_no") or payload.get("vendor_billno") or "",
         "doc_date": payload.get("doc_date") or payload.get("vendor_bill_date") or None,
-        "vat_mode": _resolve_vat_mode(payload),
+        "vat_mode": vat_mode,
         "calc_mode": payload.get("calc_mode") or "reverse",
         "header_discount_type": payload.get("header_discount_type") or "baht",
-        "header_discount_value": payload.get("header_discount_value", payload.get("discount", 0)),
-        "lines": lines,
+        "header_discount_value": float(hdr_value or 0),
+        "bill_net": _opt_float(payload.get("bill_net")),
         "notes": payload.get("notes"),
+    }
+
+
+def _po_docnos(payload: dict[str, Any], lines: list[dict[str, Any]]) -> list[str]:
+    return payload.get("po_docnos") or sorted(
+        {
+            str(ln.get("po_docno") or "").strip()
+            for ln in lines
+            if str(ln.get("po_docno") or "").strip()
+        }
+    )
+
+
+def create_draft(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
+    head = _header_body(payload, actor=actor)
+    lines = _normalize_lines(payload.get("lines"), head["vat_mode"])
+    if not lines:
+        raise HqReceiveError("empty_lines", "ยังไม่มีรายการสินค้า")
+    totals = _totals(lines, {**payload, **head})
+    body = {
+        **head,
+        "po_docnos": _po_docnos(payload, lines),
+        "lines": lines,
         "created_by": actor,
         "updated_by": actor,
         **totals,
@@ -222,20 +338,15 @@ def create_draft(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
 
 
 def save_draft(receipt_id: str, payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
-    lines = _normalize_lines(payload.get("lines")) if "lines" in payload else None
-    body = dict(payload)
-    if lines is not None:
+    if "lines" in payload:
+        head = _header_body(payload, actor=actor)
+        lines = _normalize_lines(payload.get("lines"), head["vat_mode"])
         if not lines:
             raise HqReceiveError("empty_lines", "ยังไม่มีรายการสินค้า")
-        body["lines"] = lines
-        body.update(_totals(lines, payload))
-        body["po_docnos"] = payload.get("po_docnos") or sorted(
-            {
-                str(ln.get("po_docno") or "").strip()
-                for ln in lines
-                if str(ln.get("po_docno") or "").strip()
-            }
-        )
+        body = {**head, "lines": lines, "po_docnos": _po_docnos(payload, lines)}
+        body.update(_totals(lines, {**payload, **head}))
+    else:
+        body = {k: v for k, v in payload.items() if v is not None}
     body["updated_by"] = actor
     return db.update_receipt(receipt_id, body)
 
@@ -343,6 +454,8 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
         actor=actor,
         dry_run=dry_run,
     )
+    if not dry_run:
+        _remember_vendor_vat(receipt, actor=actor)
     sticker_lines = [
         {
             "bcode": ln.get("bcode"),
@@ -360,6 +473,28 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
         "write_enabled": get_hq_receive_settings().write_enabled,
         "warnings": warnings,
     }
+
+
+def _remember_vendor_vat(receipt: dict[str, Any], *, actor: str) -> None:
+    """Remember the latest VAT format used with this vendor (best-effort)."""
+    from src.hq_receive import db_v2
+
+    acct = str(receipt.get("vendor_acctno") or "").strip()
+    if not acct:
+        return
+    try:
+        mode = _resolve_vat_mode(receipt)
+        prev = db_v2.get_vendor_pref(acct) or {}
+        db_v2.save_vendor_pref(
+            {
+                "vendor_acctno": acct,
+                "default_vat_mode": mode,
+                "default_credit_days": prev.get("default_credit_days"),
+                "updated_by": actor,
+            }
+        )
+    except Exception:
+        pass  # preference is a convenience; never fail a posted receipt
 
 
 def credit_notes_payload(*, status: str = "", limit: int = 80) -> dict[str, Any]:

@@ -16,13 +16,15 @@ Service 1 is fully independent. Services 2 + 3 are connected automatically: Serv
 
 1. Choose a vendor that still has ค้างรับ (`ICLOW` `ORDERED='Y'`, not received).
 2. Select one or more open **PO** for that vendor (1 bill ↔ 1 PO, multi-PO, partial PO, out-of-PO all supported). Each PO lists its products (code, name, model, brand, เบอร์แท้ / เบอร์โรงงาน, photo).
-3. **ดึงรายการจาก PO ที่เลือก** — draft lines come from open ICLOW for those POs, with unit cost defaulted from `ICMAS.COSTLAST` (else `COSTNET`). Search also matches `PCODE` (เบอร์แท้). `GET /api/scan?bcode=` does product-first lookup.
-4. Check / type `bill_qty`, `free_qty`, `received_qty`, `entry_total_inc_vat` (reverse) or `cost` (forward). **แก้ไข** on a draft line updates HQ `ICMAS` identity fields in place; **ไม่รับ** drops a line so it stays ค้างรับ; shortfall uses **รอของตามมา** / **ทำใบลดหนี้**; overage/wrong-item go to รอจัดการ; `ถอดยอดค้าง` via `po_close_remaining` keeps the remainder open instead of stamping `RECEIVED`.
+3. **ดึงรายการจาก PO ที่เลือก** — draft lines come from open ICLOW for those POs, with the PO cost shown only as a hint in the ราคา/หน่วย box (the bill price is keyed). Search also matches `PCODE` (เบอร์แท้). `GET /api/scan?bcode=` does product-first lookup.
+4. Check / type `bill_qty`, `received_qty` and the bill's **ราคา/หน่วย** (or the line **รวม** — either direction), plus the line **ส่วนลด** (฿ or %). Prices are keyed exactly as printed on the vendor bill (inc-VAT / ex-VAT / Non-VAT per the header); the page shows ทุน/หน่วย after discount and VAT removal. **แก้ไข** on a draft line updates HQ `ICMAS` identity fields in place; **ไม่รับ** drops a line so it stays ค้างรับ; shortfall uses **รอของตามมา** / **ทำใบลดหนี้**; overage/wrong-item go to รอจัดการ; `ถอดยอดค้าง` via `po_close_remaining` keeps the remainder open instead of stamping `RECEIVED`. Same-SKU `free_qty` is supported by the API (not yet on this page).
 5. Optional: **สร้างสินค้าใหม่** inserts a HQ `ICMAS` row (manual BCODE, including ที่เก็บ / รหัสคุม / ราคา / ค่า) and adds it to the draft.
 6. Optional: AI bill photo fills header fields only (bill no / date / discount) — it does not match product lines.
-7. Select **doc type** (`delivery_note` = ใบส่งของ รอใบกำกับ, `tax_invoice`, `non_vat`) and **VAT mode** (`inclusive` / `exclusive` / `non_vat`, default remembered per vendor in `vendor_prefs`). Totals are computed by `src/hq_receive/calc.py` (7TYI-verified: base 2,290.23, VAT 160.32, net 2,450.55, rounding −0.01).
+7. Header: **ประเภทเอกสาร** (`tax_invoice` ใบกำกับภาษี / `delivery_note` ใบส่งของ รอใบกำกับ / `non_vat` Non-VAT) and **ราคาตามบิล** (`inclusive` รวม VAT / `exclusive` ไม่รวม VAT; Non-VAT forces `non_vat`). The last VAT format used with a vendor is remembered in `vendor_prefs.default_vat_mode` (saved on a successful confirm). Dates show as DD/MM/YYYY; the receiver is the signed-in user (read-only). Totals come from `src/hq_receive/calc.py` through `POST /api/calc` — the same engine that saves and posts — so the page, the draft and PIMAS agree.
+   - **สรุปยอด**: ส่วนลดท้ายบิล (% or baht, in the bill's own basis), ยอดสินค้า, ส่วนลด, มูลค่าก่อน VAT, ภาษี, ยอดสุทธิ (also shown at the top). Example (ชลิต): 765 inc-VAT less 10% → ก่อน VAT 643.46 + VAT 45.04 = 688.50.
+   - **ยอดสุทธิตามบิลบริษัท** must be keyed and equal the computed net before **ยืนยันรับเข้า** is allowed (server also refuses with `bill_net_mismatch`). A difference of at most 0.10 can be absorbed with **ปรับเศษสตางค์ตามบิล** (stored in `receipts.net_adjust`; lands in VAT for ex-VAT bills, base+VAT for inc-VAT, base for Non-VAT).
 8. **บันทึกร่าง** (resume any time) then **ยืนยันรับเข้า** — confirm atomically claims the draft (`confirming` state), guards duplicate vendor bills, and reconciles KSS crashes instead of double-posting.
-9. Print / reprint barcode stickers (TSPL `.prn`) from confirmed lines or history. Per-product size (`small`/`large`/`none`) lives in `sticker_prefs`; `none` skips printing and routes to รอเก็บ. Sticker qty strictly follows `received_qty` (+ free, counted once) — 0 prints 0.
+9. After a successful confirm the **ไปพิมพ์บาร์โค้ด** button appears. Print / reprint barcode stickers (TSPL `.prn`) from confirmed lines or history. Per-product size (`small`/`large`/`none`) lives in `sticker_prefs`; `none` skips printing and routes to รอเก็บ. Sticker qty strictly follows `received_qty` (+ free, counted once) — 0 prints 0.
 10. Tag the crew: requisitions, absence/vacation, and transfers never bump putaway (Service 3) — putaway only moves sellable received stock.
 11. **จัดเก็บสินค้า** (Service 3): mobile lists confirmed receipts by stage (รอพิมพ์ / รอเก็บ / เก็บบางส่วน / เสร็จแล้ว), shows Location + photo, stores by BCODE/search (scan optional), batch or partial confirm, records storer/qty/time, caps at sellable qty, and can capture a missing product photo into the existing `pictures/product/` bucket (skippable, never blocks).
 
@@ -45,7 +47,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 | Edit product | `PUT /api/products/{bcode}` updates name / brand / model / numbers / location / code1 / price / cost |
 | Same-SKU free | `bill + free` blended unit cost (`1661.75/1.07/24 = 64.7099` for 23+1); free adds stock but never AP debt and never consumes PO |
 | Same-SKU free (diff SKU) | Separate product line; cost-allocation method is accounting-confirmed (currently cost 0 for the free SKU) |
-| Rounding | Header base/VAT/net come from the document total; `rounding_adj` (e.g. −0.01 on 7TYI) is stored separately from discount |
+| Rounding | Header base/VAT/net come from the document total in the bill's basis (inc-VAT: base = round(net/1.07), VAT = net − base); `rounding_adj` (e.g. −0.01 on 7TYI) is stored separately from discount. Keyed bill net (`receipts.bill_net`) must equal the posted net, else confirm is refused. |
 | CN numbering | Non-VAT `KCCN`+YYMM+`-`+seq; VAT temp `7KCCN…` (fill vendor CN no/date later) |
 | Hold lines | Skipped on confirm (not written to PIMAS) and produce 0 stickers |
 | Mismatch lines | Block confirm unless held (or future `force_ok`) |
@@ -77,6 +79,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 - `GET /api/docs/open-do` + `GET|POST /api/tax-invoices` — DO → Tax Invoice matching (N:1, 1:N, variance → รอจัดการ, zero double stock/AP)
 - `GET /api/credit-notes?status=awaiting_vendor_doc|completed|`
 - `POST /api/credit-notes/{id}/vendor-doc`
+- `POST /api/calc` — live totals/line cost preview (same engine as save/confirm; body = receipt body with `bill_price` / `line_total` + `entry_mode`, `line_discount_*`, `header_discount_*`, `bill_net`, `accept_rounding`)
 - `POST|PUT|GET /api/receipts[/{id}]` (body now accepts `doc_type`, `vat_mode`, `calc_mode`, `free_qty`, `entry_total_*`, `line_discount_*`, `quarantine_qty`, `po_close_remaining`)
 - `POST /api/receipts/{id}/confirm` (idempotent claim + duplicate vendor-bill guard)
 - `GET /api/history` (alias `/api/receipts/history`)
@@ -107,7 +110,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 
 ## Data (`hq_receive` schema)
 
-- `receipts` / `lines` — drafts and confirmed GR (`bill_qty`, `free_qty`, `received_qty`, `variance_action`, `entry_total_*`, `unit_cost_4dp`, `quarantine_qty`, `po_close_remaining`, `doc_type`, `vat_mode`, `calc_mode`, `rounding_adj`, `confirming` state)
+- `receipts` / `lines` — drafts and confirmed GR (`bill_qty`, `free_qty`, `received_qty`, `variance_action`, `entry_total_*`, `unit_cost_4dp`, `quarantine_qty`, `po_close_remaining`, `doc_type`, `vat_mode`, `calc_mode`, `rounding_adj`, `bill_net`, `net_adjust`, `confirming` state; migration `20261208090000_hq_receive_bill_net.sql`)
 - `credit_notes` — overlay for KCCN / 7KCCN created from receive; tracks VAT docs awaiting vendor number
 - `invoice_extractions` / `invoice_extraction_lines` — AI bill parse
 - `discrepancies` — qty/cost/unknown-product follow-ups

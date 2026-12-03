@@ -212,6 +212,8 @@ def plan_receive(receipt: dict[str, Any]) -> dict[str, Any]:
             **receipt,
             "vat_mode": receipt.get("vat_mode")
             or ("non_vat" if not _is_vat(float(receipt.get("tax") or 0), receipt) else "inclusive"),
+            # A partial (wait-rest) PI is intentionally smaller than the bill.
+            "net_adjust": 0 if has_wait_rest else receipt.get("net_adjust"),
         },
     )
     calc_lines = calc.get("lines") or []
@@ -231,9 +233,16 @@ def plan_receive(receipt: dict[str, Any]) -> dict[str, Any]:
     if tax <= 0 and not has_wait_rest:
         tax = float(receipt.get("tax") or 0)
     net = float(calc.get("net") or 0) or round(before + tax, 2)
-    stored_net = float(receipt.get("net") or 0)
-    if stored_net > 0 and not has_wait_rest and abs(stored_net - net) <= 0.02:
-        net = stored_net
+    # The net keyed from the vendor's bill must equal what we post: base + VAT
+    # = net, and AP/VAT/BI all follow the same figure the operator saw.
+    bill_net = receipt.get("bill_net")
+    if bill_net is not None and str(bill_net) != "" and not has_wait_rest:
+        if abs(float(bill_net) - net) > 0.004:
+            raise HqReceiveError(
+                "bill_net_mismatch",
+                f"ยอดสุทธิตามบิล {float(bill_net):,.2f} ไม่ตรงกับยอดที่ระบบคำนวณ {net:,.2f} "
+                "— ตรวจรายการ/ส่วนลด หรือปรับเศษสตางค์ก่อนยืนยัน",
+            )
 
     cn_plan = plan_credit_note(receipt, source_billno="(preview)")
     return {
@@ -245,6 +254,7 @@ def plan_receive(receipt: dict[str, Any]) -> dict[str, Any]:
         "beforetax": before,
         "tax": tax,
         "aftertax": net,
+        "discount": float(calc.get("discount") or 0),
         "lines": lines,
         "credit_note": cn_plan,
         "write_enabled": get_hq_receive_settings().write_enabled,
@@ -366,7 +376,7 @@ def post_vendor_receive(
                     "billno": billno,
                     "lines": len(plan["lines"]),
                     "taxic": taxic,
-                    "discount": float(receipt.get("discount") or 0),
+                    "discount": float(plan.get("discount") or 0),
                     "beforetax": before,
                     "vat": vat_flag,
                     "tax": tax,

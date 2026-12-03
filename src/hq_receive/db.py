@@ -89,6 +89,8 @@ def create_receipt(payload: dict[str, Any]) -> dict[str, Any]:
         "header_discount_type": payload.get("header_discount_type") or "baht",
         "header_discount_value": float(payload.get("header_discount_value", payload.get("discount", 0)) or 0),
         "rounding_adj": float(payload.get("rounding_adj") or 0),
+        "bill_net": payload.get("bill_net"),
+        "net_adjust": float(payload.get("net_adjust") or 0),
         "created_by": payload.get("created_by"),
         "updated_by": payload.get("updated_by"),
         "created_at": _now(),
@@ -193,6 +195,8 @@ def update_receipt(receipt_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             "header_discount_type",
             "header_discount_value",
             "rounding_adj",
+            "bill_net",
+            "net_adjust",
             "updated_by",
         ):
             if key in payload:
@@ -235,6 +239,8 @@ def update_receipt(receipt_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         "header_discount_type",
         "header_discount_value",
         "rounding_adj",
+        "bill_net",
+        "net_adjust",
         "updated_by",
     ) if k in payload}
     patch["updated_at"] = _now()
