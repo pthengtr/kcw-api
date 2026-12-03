@@ -22,22 +22,25 @@ logger = logging.getLogger("kcw.expense_cash.notify")
 def _expense_line_channels() -> list[LineChannel]:
     """Channels that should receive expense-cash pushes.
 
-    Default ``all`` fans out to every configured OA so approvers who only
-    added v1 still get Flex, and dual users see it on both chats.
+    Default ``new`` sends only to the current v2 OA (the ``secondary``
+    channel when dual-configured). The legacy v1 OA is no longer fanned out
+    to because dual-following approvers received duplicate messages.
 
-    Set ``EXPENSE_CASH_LINE_CHANNEL`` to ``new`` / ``secondary`` / ``primary``
-    (or a ``LINE_CHANNEL_NAME``) to pin a single OA.
+    Set ``EXPENSE_CASH_LINE_CHANNEL`` to ``secondary`` / ``primary``
+    (or a ``LINE_CHANNEL_NAME``) to override the target OA. Legacy
+    ``all`` / ``both`` / ``*`` values are treated as ``new`` so an old
+    Railway env var cannot keep emitting duplicate pushes.
     """
     pref = (
         os.getenv("EXPENSE_CASH_LINE_CHANNEL")
         or os.getenv("LINE_OUTBOUND_CHANNEL")
-        or "all"
+        or "new"
     ).strip().lower()
     channels = configured_line_channels()
     if not channels:
         return []
     if pref in {"all", "both", "*"}:
-        return channels
+        pref = "new"
     chosen = outbound_line_channel(pref)
     return [chosen] if chosen else channels
 
