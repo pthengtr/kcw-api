@@ -10,6 +10,7 @@ from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.guards import HqReceiveError
 from src.transfer.parts9 import fetch_sticker_catalog
 from src.transfer.sticker import (
+    PRINTER_PORT,
     build_batch_tspl,
     count_copies,
     is_lan_printer_host,
@@ -70,6 +71,26 @@ def preview(lines: list[dict[str, Any]], *, printer_model: str = "", all_preview
     }
 
 
+def _printer_port() -> int:
+    """Share the transfer service printer port (TRANSFER_STICKER_PRINTER_PORT, default 9100)."""
+    try:
+        from src.transfer.config import get_transfer_settings
+
+        return int(get_transfer_settings().transfer_sticker_printer_port or PRINTER_PORT)
+    except Exception:
+        return PRINTER_PORT
+
+
+def _record_job(job: dict[str, Any]) -> None:
+    _MEMORY_JOBS.insert(0, job)
+    try:
+        from src.hq_receive import db as receive_db
+
+        receive_db.save_print_job(job)
+    except Exception:
+        job["_storage"] = "memory"
+
+
 def print_or_download(
     lines: list[dict[str, Any]],
     *,
@@ -107,15 +128,8 @@ def print_or_download(
         ],
         "created_by": actor,
     }
-    _MEMORY_JOBS.insert(0, job)
-    try:
-        from src.hq_receive import db as receive_db
-
-        receive_db.save_print_job(job)
-    except Exception:
-        job["_storage"] = "memory"
-
     if act == "download":
+        _record_job(job)
         return {
             "job": job,
             "download": True,
@@ -131,8 +145,20 @@ def print_or_download(
         )
     if not is_lan_printer_host(host):
         raise HqReceiveError("bad_host", "IP เครื่องพิมพ์ต้องอยู่ในวง LAN / Tailscale")
-    send_tspl(host, payload)
-    return {"job": job, "printed": True, "host": host, "copies": copies}
+    port = _printer_port()
+    try:
+        # Same signature/port as the transfer service: send_tspl(payload, host=, port=).
+        send_tspl(payload, host=host, port=port)
+    except OSError as exc:
+        raise HqReceiveError(
+            "print_failed",
+            f"ส่งไปเครื่องพิมพ์ไม่สำเร็จ ({host}:{port}): {exc}",
+        ) from exc
+    except ValueError as exc:
+        raise HqReceiveError("print_failed", f"พิมพ์ไม่สำเร็จ: {exc}") from exc
+    # Only record the job (which drives the "รอเก็บ" status) once the printer accepted it.
+    _record_job(job)
+    return {"job": job, "printed": True, "host": host, "port": port, "copies": copies}
 
 
 def list_jobs(*, receipt_id: str | None = None, limit: int = 40) -> list[dict[str, Any]]:

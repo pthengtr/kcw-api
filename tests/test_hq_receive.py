@@ -303,3 +303,51 @@ def test_invoice_normalize_and_score():
         {"bcode": "07051647", "descr": "ไส้กรองเครื่อง", "qty": 2},
     )
     assert score >= 0.7
+
+
+def _sticker_lines():
+    return [{"bcode": "A1", "qty": 2, "descr": "x"}]
+
+
+def _patch_stickers(monkeypatch, sticker_mod, saved):
+    from src.transfer.sticker import StickerLabel  # noqa: F401
+
+    monkeypatch.setattr(sticker_mod, "_labels_from_lines", lambda lines: [
+        sticker_mod.resolve_sticker_labels(lines, {}, site="hq")[0]
+    ])
+    monkeypatch.setattr(sticker_mod, "build_batch_tspl", lambda labels, printer_model="": b"TSPL")
+    monkeypatch.setattr(sticker_mod, "_record_job", lambda job: saved.append(job))
+
+
+def test_hq_sticker_lan_print_uses_transfer_send_tspl_signature(monkeypatch):
+    from src.hq_receive import stickers as sticker_mod
+
+    saved, calls = [], []
+    _patch_stickers(monkeypatch, sticker_mod, saved)
+    monkeypatch.setattr(
+        sticker_mod, "send_tspl",
+        lambda payload, *, host, port=9100, timeout=5: calls.append((payload, host, port)),
+    )
+    out = sticker_mod.print_or_download(_sticker_lines(), action="print", printer_host="192.168.1.50")
+    assert out["printed"] is True
+    assert calls and calls[0][0] == b"TSPL" and calls[0][1] == "192.168.1.50"
+    assert len(saved) == 1
+
+
+def test_hq_sticker_lan_print_failure_not_recorded(monkeypatch):
+    import pytest
+    from src.hq_receive import stickers as sticker_mod
+    from src.hq_receive.guards import HqReceiveError
+
+    saved = []
+    _patch_stickers(monkeypatch, sticker_mod, saved)
+
+    def _boom(payload, *, host, port=9100, timeout=5):
+        raise OSError("timed out")
+
+    monkeypatch.setattr(sticker_mod, "send_tspl", _boom)
+    with pytest.raises(HqReceiveError) as ei:
+        sticker_mod.print_or_download(_sticker_lines(), action="print", printer_host="192.168.1.50")
+    assert ei.value.code == "print_failed"
+    assert "ไม่สำเร็จ" in ei.value.message
+    assert saved == []

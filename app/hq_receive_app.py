@@ -14,6 +14,7 @@ from fastapi.responses import RedirectResponse
 from app.routers.hq_receive import router as hq_receive_router
 from app.routers.hq_transport import router as hq_transport_router
 from app.routers.hq_putaway import router as hq_putaway_router
+from app.routers.prn_printer import router as prn_printer_router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -24,6 +25,7 @@ app = FastAPI(title="KCW HQ Receive", docs_url="/docs", redoc_url=None)
 app.include_router(hq_receive_router)
 app.include_router(hq_transport_router)
 app.include_router(hq_putaway_router)
+app.include_router(prn_printer_router)
 
 
 @app.get("/")
