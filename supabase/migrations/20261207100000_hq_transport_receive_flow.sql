@@ -25,7 +25,17 @@ create table if not exists hq_receive.transport_round_events (
 create index if not exists hq_receive_transport_events_round_idx
   on hq_receive.transport_round_events (round_id, created_at);
 
--- Same photo must not be attached twice to one round (idempotent retries)
+-- Same photo must not be attached twice to one round (idempotent retries).
+-- Legacy retries left duplicate metadata rows pointing at the same storage object:
+-- keep the earliest row per (round_id, storage_path); the stored file is untouched.
+delete from hq_receive.transport_round_photos p
+using (
+  select photo_id,
+         row_number() over (partition by round_id, storage_path order by created_at, photo_id) as rn
+  from hq_receive.transport_round_photos
+) d
+where p.photo_id = d.photo_id and d.rn > 1;
+
 create unique index if not exists hq_receive_transport_photos_round_path_uidx
   on hq_receive.transport_round_photos (round_id, storage_path);
 
