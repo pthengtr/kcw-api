@@ -2449,14 +2449,14 @@ function purchaseRowsHtml(data, limit) {
   const view = rows.slice(0, shown);
   return "<table class='hist-table'><thead><tr>"
     +"<th>วันที่</th><th>เลขบิล</th><th>เจ้าหนี้</th><th class='num'>จำนวน</th>"
-    +(CAN_SEE_COST ? "<th class='num'>ราคาซื้อ</th>" : "")
+    +(CAN_SEE_COST ? "<th class='num'>ทุน/หน่วย</th>" : "")
     +"</tr></thead><tbody>"
     +view.map(row => "<tr>"
       +"<td>"+esc(row.billdate || "—")+"</td>"
       +"<td><button type='button' class='bill-link' data-bill-kind='purchase' data-billno='"+esc(row.billno || "")+"'>"+esc(row.billno || "—")+"</button></td>"
       +"<td>"+esc(partyLabel(row))+"</td>"
       +"<td class='num'>"+esc(histQty(row.qty))+"</td>"
-      +(CAN_SEE_COST ? "<td class='num'>"+esc(histMoney(row.price))+"</td>" : "")
+      +(CAN_SEE_COST ? "<td class='num'>"+esc(histMoney(row.unit_cost))+"</td>" : "")
       +"</tr>").join("")
     +"</tbody></table>"+histMoreBtn(rows.length, view.length);
 }
@@ -2494,13 +2494,13 @@ function billDetailHtml(data) {
   const showBuyPrice = CAN_SEE_COST || data.kind === "sales";
   const body = lines.length
     ? "<table class='hist-table'><thead><tr><th>รหัส</th><th>รายละเอียด</th><th class='num'>จำนวน</th>"
-      +(showBuyPrice ? "<th class='num'>ราคา</th><th class='num'>รวม</th>" : "")
+      +(showBuyPrice ? "<th class='num'>"+(data.kind === "sales" ? "ราคา" : "ทุน/หน่วย")+"</th><th class='num'>รวม</th>" : "")
       +(showCost ? "<th class='num'>ต้นทุน</th><th class='num'>กำไร</th>" : "")
       +"</tr></thead><tbody>"
       +lines.map(line => {
         const on = focus && String(line.bcode || "") === focus ? " style='background:var(--inset)'" : "";
         const moneyCols = showBuyPrice
-          ? "<td class='num'>"+esc(histMoney(line.price))+"</td><td class='num'>"+esc(histMoney(line.amount))+"</td>"
+          ? "<td class='num'>"+esc(histMoney(data.kind === "sales" ? line.price : line.unit_cost))+"</td><td class='num'>"+esc(histMoney(line.amount))+"</td>"
           : "";
         const extra = showCost
           ? "<td class='num'>"+esc(histMoney(line.cost))+"</td><td class='num'>"+esc(histMoney(line.profit))+"</td>"

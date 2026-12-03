@@ -2,6 +2,7 @@ from src.queries import (
     get_purchase_history_by_bcode,
     get_sales_history_by_bcode,
 )
+from src.purchase_cost import attach_unit_cost
 from zoneinfo import ZoneInfo
 
 BANGKOK_TZ = ZoneInfo("Asia/Bangkok")
@@ -209,19 +210,32 @@ def _format_purchase_history(result: dict, bcode: str, limit: int) -> str:
     #         f"จำนวน {latest['qty']:,.0f} | {latest['unit_amount']:,.2f}/หน่วย",
     #     ])
 
-    for row in rows:
-        amount = _safe_float(row.get("AMOUNT"))
+    # ทุน/หน่วย after line + bill discount: same calc as every other purchase history.
+    costed = attach_unit_cost(
+        [
+            {
+                "billno": r.get("BILLNO"),
+                "billdate": r.get("BILLDATE"),
+                "qty": r.get("QTY"),
+                "amount": r.get("AMOUNT"),
+                "taxic": r.get("TAXIC"),
+            }
+            for r in rows
+        ],
+        site="hq",
+    )
+
+    for row, cost_row in zip(rows, costed):
         qty = _safe_float(row.get("QTY"))
-        taxic = row.get("TAXIC", "")
         acct_no = row.get("ACCTNO") or "-"
-        base_amount, vat_amount = _format_amount_with_vat(amount, taxic)
+        unit_cost = cost_row.get("unit_cost")
+        cost_txt = f"{unit_cost:,.2f}" if unit_cost is not None else "-"
 
         lines.extend([
             "",
             f"• {_fmt_short_date(row.get('BILLDATE', '-'))}",
             # f"  {row.get('BILLNO', '-')} | HQ",
-            f"  จำนวน {qty:,.0f} | ราคา {(base_amount/qty):,.2f}",
-            # f"  vat {vat_amount:,.2f}",
+            f"  จำนวน {qty:,.0f} | ทุน/หน่วย {cost_txt}",
             f"  บริษัท {acct_no}",
         ])
 
