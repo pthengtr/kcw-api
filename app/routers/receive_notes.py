@@ -60,6 +60,7 @@ from src.receive_notes.parts9 import (
     list_pickable_bills,
     list_vouchered_notes,
     search_debtors,
+    sort_bills_for_display,
 )
 from src.receive_notes.storage import (
     list_folder,
@@ -593,7 +594,7 @@ def _note_detail_response(settings, acctno: str, noteno: str):
         )
     return {
         "header": header,
-        "bills": bills,
+        "bills": sort_bills_for_display(bills),
         "payments": payments,
         "reminder": rem,
         "totals": totals,
