@@ -26,9 +26,9 @@ _PAGE_HTML = r"""<!doctype html>
 <html lang="th"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>รับของจากขนส่ง HQ</title>
 <style>
-body{margin:0;font-family:system-ui,sans-serif;background:#f4f7fb}header{background:#166534;color:#fff;padding:14px}
-.panel{background:#fff;border:1px solid #dbe3ef;border-radius:12px;padding:12px;margin-bottom:12px}
-button{border:0;border-radius:10px;padding:10px 14px;background:#166534;color:#fff;font-weight:600;cursor:pointer}
+body{margin:0;font-family:system-ui,sans-serif;background:#F6F2EB}header{background:#8B632F;color:#FFFFFF;padding:14px}
+.panel{background:#FFFFFF;border:1px solid #dbe3ef;border-radius:12px;padding:12px;margin-bottom:12px}
+button{border:0;border-radius:10px;padding:10px 14px;background:#8B632F;color:#FFFFFF;font-weight:600;cursor:pointer}
 button.sec{background:#e5e7eb;color:#111}button.danger{background:#b91c1c}button:disabled{opacity:.5;cursor:default}
 input{border:1px solid #d0d5dd;border-radius:10px;padding:10px;box-sizing:border-box;width:100%}
 label{display:block;font-size:13px;color:#475467;margin:8px 0 4px}
