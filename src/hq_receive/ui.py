@@ -25,18 +25,18 @@ _HTML = r"""<!doctype html>
 <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600;700&display=swap" rel="stylesheet"/>
 <style>
 :root{
-  --green:#166534;--line:#dbe3ef;--muted:#64748b;--text:#0f172a;--bg:#f4f7fb;--card:#fff;
+  --green:#166534;--bronze:#8B632F;--line:#dbe3ef;--muted:#64748b;--text:#0f172a;--bg:#F6F2EB;--card:#FFFFFF;
   --warn:#9a3412;--warn-bg:#fff7ed;--bad:#b42318;--bad-bg:#fef3f2;--wash:#f0fdf4;
 }
 *{box-sizing:border-box}
 html,body{margin:0;min-height:100%}
 body{font-family:Prompt,"Noto Sans Thai",system-ui,sans-serif;background:var(--bg);color:var(--text)}
-header{position:sticky;top:0;z-index:8;background:linear-gradient(180deg,#166534,#15803d);color:#fff;padding:max(14px,env(safe-area-inset-top)) 14px 12px}
+header{position:sticky;top:0;z-index:8;background:#8B632F;color:#FFFFFF;padding:max(14px,env(safe-area-inset-top)) 14px 12px}
 header h1{margin:0;font-size:18px;font-weight:650}
 header p{margin:2px 0 10px;font-size:13px;opacity:.92}
 .tabs{display:flex;gap:8px;flex-wrap:wrap}
 .tabs button{flex:1;min-width:5.5rem;min-height:40px;border:1px solid rgba(255,255,255,.45);background:transparent;color:#fff;border-radius:999px;padding:8px 10px;font-size:13px;font-weight:600}
-.tabs button.on{background:#fff;color:var(--green);border-color:#fff}
+.tabs button.on{background:#FFFFFF;color:var(--bronze);border-color:#FFFFFF}
 #statusBar{color:var(--text);font-size:13px;font-weight:500}
 main{padding:12px 12px calc(24px + env(safe-area-inset-bottom));max-width:960px;margin:0 auto}
 .note{background:var(--warn-bg);color:var(--warn);border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.45;margin-bottom:12px}
@@ -45,11 +45,11 @@ main{padding:12px 12px calc(24px + env(safe-area-inset-bottom));max-width:960px;
 .bar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center}
 input,select,button,textarea{font:inherit}
 input,select,textarea{border:1px solid #d0d5dd;border-radius:10px;padding:9px 11px;background:#fff;min-width:0}
-button{border:0;border-radius:10px;padding:9px 12px;background:var(--green);color:#fff;font-weight:600;cursor:pointer}
+button{border:0;border-radius:10px;padding:9px 12px;background:var(--bronze);color:#FFFFFF;font-weight:600;cursor:pointer}
 button.ghost{background:#fff;color:#334155;border:1px solid #d0d5dd}
 button:disabled{opacity:.55;cursor:default}
 .list .row{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:12px;padding:10px;margin-top:8px;background:#fff}
-.list .row.on{border-color:#86efac;background:var(--wash)}
+.list .row.on{border-color:var(--bronze);background:var(--bg)}
 .meta{color:var(--muted);font-size:12px;margin-top:3px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .field{display:grid;gap:4px;font-size:13px}
@@ -75,7 +75,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
 .po-line{display:flex;gap:8px;align-items:flex-start;padding:6px 8px;border:1px solid #eef2f7;border-radius:10px;background:#f8fafc;font-size:12px}
 .po-line .grow{flex:1;min-width:0}
 .po-line .bits{color:var(--muted);margin-top:2px;line-height:1.35}
-.linkish{background:transparent;border:0;color:#166534;padding:0;font:inherit;font-weight:600;cursor:pointer;text-decoration:underline}
+.linkish{background:transparent;border:0;color:var(--bronze);padding:0;font:inherit;font-weight:600;cursor:pointer;text-decoration:underline}
 #photoOverlay{position:fixed;inset:0;z-index:40;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;padding:16px}
 #photoOverlay[hidden]{display:none}
 #photoOverlay img{max-width:min(92vw,28rem);max-height:80vh;border-radius:12px;background:#fff}
