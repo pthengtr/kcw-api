@@ -342,3 +342,30 @@ def test_history_ui_has_table_search_sort_and_view():
 
     for token in ('id="historyTable"', 'id="historyQ"', 'data-sort="date"', 'data-sort="vendor_billno"', "data-view", "/detail", "data-bc", "data-cancel"):
         assert token in _HTML
+
+
+def test_closed_putaway_receipt_leaves_backlog_without_fake_logs():
+    hist = [{"receipt_id": "r1", "status": "confirmed", "pimas_billno": "BN691200211"}]
+    closure = {"r1": {"receipt_id": "r1", "reason": "จัดเก็บเรียบร้อยก่อนเริ่มใช้งานระบบใหม่"}}
+    with patch.object(putaway.db, "list_history", return_value=hist), \
+         patch.object(putaway.db_v2, "list_putaway_closures", return_value=closure), \
+         patch.object(putaway.db_v2, "save_putaway") as save:
+        out = putaway.queue_payload()
+        with patch.object(putaway.db, "get_receipt", return_value=_putaway_receipt()):
+            with pytest.raises(putaway.HqReceiveError) as ei:
+                putaway.confirm_store(receipt_id="r1", line_no=10, qty_stored=1)
+    assert ei.value.code == "putaway_closed"
+    assert out["receipts"][0]["stage"] == "closed"
+    assert out["counts"]["closed"] == 1 and out["counts"]["waiting_print"] == 0
+    save.assert_not_called()
+
+
+def test_close_without_putaway_requires_reason_and_writes_closure_only():
+    with patch.object(putaway.db, "get_receipt", return_value=_putaway_receipt()), \
+         patch.object(putaway.db_v2, "close_putaway", side_effect=lambda **k: k) as close, \
+         patch.object(putaway.db_v2, "save_putaway") as save:
+        with pytest.raises(putaway.HqReceiveError):
+            putaway.close_without_putaway(receipt_ids=["r1"], reason=" ")
+        putaway.close_without_putaway(receipt_ids=["r1"], reason="x", closed_by="u")
+    close.assert_called_once()
+    save.assert_not_called()

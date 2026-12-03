@@ -54,7 +54,7 @@ button{border:0;border-radius:10px;padding:10px 14px;background:#8B632F;color:#F
 <script>
 async function api(path, opts){const r=await fetch('/hq-putaway/api'+path,{credentials:'same-origin',...opts});const j=await r.json();if(!r.ok)throw new Error(j.message||j.error||'error');return j;}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-const STAGE_TH={waiting_print:'รอพิมพ์',waiting_store:'รอเก็บ',partial:'เก็บบางส่วน',done:'เสร็จแล้ว'};
+const STAGE_TH={waiting_print:'รอพิมพ์',waiting_store:'รอเก็บ',partial:'เก็บบางส่วน',done:'เสร็จแล้ว',closed:'ปิดงานแล้ว'};
 function photoHtml(src){
   if(src)return `<img class="pimg" src="${esc(src)}" alt="รูปสินค้า" loading="lazy" style="width:84px;height:84px;object-fit:cover;border-radius:8px;border:1px solid #dbe3ef;background:#f3f3f3" onerror="this.outerHTML='<div style=&quot;font-size:12px;color:#a33&quot;>โหลดรูปไม่ได้</div>'"/>`;
   return `<div style="font-size:12px;color:#8a6d3b;margin-bottom:4px">ยังไม่มีรูป</div>`
@@ -97,8 +97,8 @@ async function uploadPhoto(input){
 }
 async function load(){
   const d=await api('/queue');const c=d.counts||{};
-  document.getElementById('bar').innerHTML=`รอพิมพ์ ${c.waiting_print||0} · รอเก็บ ${c.waiting_store||0} · เก็บบางส่วน ${c.partial||0} · เสร็จ ${c.done||0}`;
-  document.getElementById('list').innerHTML=(d.receipts||[]).map(r=>`<div class="rc" data-rid="${esc(r.receipt_id)}" style="border:1px solid #ddd;padding:8px 10px;margin:6px 0;border-radius:8px;background:#FFFFFF;cursor:pointer;line-height:1.35"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><b style="font-size:15px;word-break:break-all">${esc(r.pimas_billno||r.short_id||String(r.receipt_id).slice(0,8))}</b><span style="font-size:12px;color:#6b5a3e;white-space:nowrap">${esc(r.vendor_acctno||r.vendor_name)}</span></div><div style="font-size:13px;color:#444">${esc(STAGE_TH[r.stage]||r.stage)} · เหลือเก็บ ${(r.storable_qty-r.stored_qty)} / ${r.storable_qty}</div></div>`).join('');
+  document.getElementById('bar').innerHTML=`รอพิมพ์ ${c.waiting_print||0} · รอเก็บ ${c.waiting_store||0} · เก็บบางส่วน ${c.partial||0} · เสร็จ ${c.done||0} · ปิดงาน ${c.closed||0}`;
+  document.getElementById('list').innerHTML=(d.receipts||[]).map(r=>`<div class="rc" data-rid="${esc(r.receipt_id)}" style="border:1px solid #ddd;padding:8px 10px;margin:6px 0;border-radius:8px;background:#FFFFFF;cursor:pointer;line-height:1.35"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><b style="font-size:15px;word-break:break-all">${esc(r.pimas_billno||r.short_id||String(r.receipt_id).slice(0,8))}</b><span style="font-size:12px;color:#6b5a3e;white-space:nowrap">${esc(r.vendor_acctno||r.vendor_name)}</span></div><div style="font-size:13px;color:#444">${esc(STAGE_TH[r.stage]||r.stage)}${r.stage==='closed'?' · '+esc(r.closed_reason||''):` · เหลือเก็บ ${(r.storable_qty-r.stored_qty)} / ${r.storable_qty}`}</div></div>`).join('');
 }
 function showList(){
   document.getElementById('detail').style.display='none';
@@ -112,8 +112,8 @@ async function openReceipt(rid){
   try{
     const d=await api('/receipts/'+encodeURIComponent(rid));
     const rc=d.receipt||{};
-    const rows=(d.lines||[]).filter(l=>String(l.status||'ok').toLowerCase()!=='hold'&&(l.storable_qty||0)>0).map(l=>`<div class="panel ln" data-line="${esc(l.line_no)}" data-bcode="${esc(l.bcode)}"><div style="display:flex;gap:10px;align-items:flex-start"><div class="ph" style="flex:0 0 84px;text-align:center">${photoHtml(l.photo)}</div><div style="flex:1;min-width:0"><b>${esc(l.bcode)}</b> ${esc(l.descr)}</div></div><div style="height:6px"></div>เก็บแล้ว ${l.stored_qty} / ${l.storable_qty} · เหลือ ${l.remaining_qty}`+(l.remaining_qty>0?`<div style="margin-top:8px"><input class="q" type="number" min="0" step="any" value="${l.remaining_qty}" style="width:80px;padding:8px"/> <input class="loc" maxlength="10" placeholder="ตำแหน่ง (กรอกถ้ายังไม่มี)" value="${esc(l.location1)}" style="width:140px;padding:8px"/> <button class="st">จัดเก็บ</button></div>`:' · ✓')+`</div>`).join('');
-    box.innerHTML=`<div class="panel"><button id="back">← กลับ</button> <b>${esc(rc.short_id||rid)}</b> ${esc(rc.vendor_name)} · ${esc(rc.pimas_billno)}</div>`+(rows||'<div class="panel">ไม่มีรายการให้จัดเก็บ</div>');
+    const rows=(d.lines||[]).filter(l=>String(l.status||'ok').toLowerCase()!=='hold'&&(l.storable_qty||0)>0).map(l=>`<div class="panel ln" data-line="${esc(l.line_no)}" data-bcode="${esc(l.bcode)}"><div style="display:flex;gap:10px;align-items:flex-start"><div class="ph" style="flex:0 0 84px;text-align:center">${photoHtml(l.photo)}</div><div style="flex:1;min-width:0"><b>${esc(l.bcode)}</b> ${esc(l.descr)}</div></div><div style="height:6px"></div>เก็บแล้ว ${l.stored_qty} / ${l.storable_qty} · เหลือ ${l.remaining_qty}`+(l.remaining_qty>0&&!d.closure?`<div style="margin-top:8px"><input class="q" type="number" min="0" step="any" value="${l.remaining_qty}" style="width:80px;padding:8px"/> <input class="loc" maxlength="10" placeholder="ตำแหน่ง (กรอกถ้ายังไม่มี)" value="${esc(l.location1)}" style="width:140px;padding:8px"/> <button class="st">จัดเก็บ</button></div>`:' · ✓')+`</div>`).join('');
+    box.innerHTML=`<div class="panel"><button id="back">← กลับ</button> <b>${esc(rc.short_id||rid)}</b> ${esc(rc.vendor_name)} · ${esc(rc.pimas_billno)}</div>`+(d.closure?`<div class="panel">ปิดงานแล้ว: ${esc(d.closure.reason)}</div>`:'')+(rows||'<div class="panel">ไม่มีรายการให้จัดเก็บ</div>');
     document.getElementById('back').onclick=showList;
     box.dataset.rid=rid;
   }catch(e){

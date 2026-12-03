@@ -101,9 +101,25 @@ def queue_payload() -> dict[str, Any]:
     (printed vs stored is computed from putaway logs vs storable qty).
     """
     history = db.list_history(limit=100)
+    closures = db_v2.list_putaway_closures()
     out = []
     for r in history:
         if str(r.get("status") or "") != "confirmed":
+            continue
+        closure = closures.get(str(r.get("receipt_id")))
+        if closure:
+            # Backlog closed administratively: no print/putaway history is invented.
+            out.append({
+                "receipt_id": r.get("receipt_id"),
+                "short_id": r.get("short_id"),
+                "vendor_acctno": r.get("vendor_acctno"),
+                "vendor_name": r.get("vendor_name"),
+                "pimas_billno": r.get("pimas_billno"),
+                "storable_qty": 0.0,
+                "stored_qty": 0.0,
+                "stage": "closed",
+                "closed_reason": closure.get("reason"),
+            })
             continue
         try:
             full = db.get_receipt(str(r.get("receipt_id")))
@@ -137,7 +153,7 @@ def queue_payload() -> dict[str, Any]:
             "stored_qty": stored,
             "stage": stage,
         })
-    counts = {"waiting_print": 0, "waiting_store": 0, "partial": 0, "done": 0}
+    counts = {"waiting_print": 0, "waiting_store": 0, "partial": 0, "done": 0, "closed": 0}
     for o in out:
         counts[o["stage"]] = counts.get(o["stage"], 0) + 1
     return {"receipts": out, "counts": counts}
@@ -164,7 +180,29 @@ def detail_payload(receipt_id: str) -> dict[str, Any]:
             "stored_qty": stored,
             "remaining_qty": max(0.0, storable - stored),
         })
-    return {"receipt": receipt, "lines": lines}
+    closure = db_v2.list_putaway_closures().get(str(receipt_id))
+    if closure:
+        # Closed backlog: nothing left to store (stored_qty stays as the real logs say).
+        for ln in lines:
+            ln["remaining_qty"] = 0.0
+    return {"receipt": receipt, "lines": lines, "closure": closure}
+
+
+def close_without_putaway(*, receipt_ids: list[str], reason: str, closed_by: str = "") -> list[dict[str, Any]]:
+    """Close print + putaway backlog for confirmed receipts stored outside the system.
+
+    Writes only a closure record: no putaway/print rows, no stock, AP, PO or receipt change.
+    """
+    why = str(reason or "").strip()
+    if not why:
+        raise HqReceiveError("reason_required", "ต้องระบุเหตุผล")
+    out = []
+    for rid in receipt_ids:
+        receipt = db.get_receipt(str(rid))
+        if str(receipt.get("status") or "") != "confirmed":
+            raise HqReceiveError("not_confirmed", "ปิดงานได้เฉพาะบิลที่รับเข้าแล้ว")
+        out.append(db_v2.close_putaway(receipt_id=str(rid), reason=why, closed_by=closed_by))
+    return out
 
 
 def confirm_store(*, receipt_id: str, line_no: int, qty_stored: float,
@@ -179,6 +217,8 @@ def confirm_store(*, receipt_id: str, line_no: int, qty_stored: float,
             break
     if not target:
         raise HqReceiveError("not_found", "ไม่พบรายการที่บรรทัดนี้")
+    if str(receipt_id) in db_v2.list_putaway_closures():
+        raise HqReceiveError("putaway_closed", "ปิดงานจัดเก็บบิลนี้แล้ว")
     storable = _storable_for_line(target)
     already = _stored_for_receipt(receipt_id).get((receipt_id, int(line_no)), 0.0)
     qty = float(qty_stored or 0)
