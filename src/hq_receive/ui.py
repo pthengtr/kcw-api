@@ -104,6 +104,9 @@ dialog h3{margin:0 0 10px;font-size:16px}
 /*__PRODUCT_FORM_CSS__*/
 .hist-wrap{overflow-x:auto}
 .hist-wrap td.nowrap{white-space:nowrap}
+.hist-wrap th.sortable{cursor:pointer;user-select:none;white-space:nowrap}
+.hist-wrap th.sortable:hover{color:#1d4ed8}
+.hist-wrap th .sort-arrow{display:inline-block;min-width:1em;margin-left:3px;color:#1d4ed8}
 .hist-wrap td .acts{display:flex;gap:6px;justify-content:flex-end;white-space:nowrap}
 .hist-wrap td .acts button{padding:5px 10px;font-size:12px}
 .hist-dlg{max-width:min(78rem,calc(100% - 24px))}
@@ -332,23 +335,17 @@ dialog h3{margin:0 0 10px;font-size:16px}
     <div class="panel">
       <div class="bar">
         <input id="historyQ" placeholder="ค้นหา เลขที่บิล / บิลเจ้าหนี้ / รหัสบริษัท / สถานะ" style="flex:1;min-width:14rem"/>
-        <select id="historySort" aria-label="จัดเรียง">
-          <option value="date_desc">วันที่ ใหม่→เก่า</option>
-          <option value="date_asc">วันที่ เก่า→ใหม่</option>
-          <option value="bill_asc">เลขที่บิล ก→ฮ</option>
-          <option value="bill_desc">เลขที่บิล ฮ→ก</option>
-          <option value="vendor_asc">รหัสบริษัท A→Z</option>
-          <option value="net_desc">ยอดสุทธิ มาก→น้อย</option>
-          <option value="net_asc">ยอดสุทธิ น้อย→มาก</option>
-          <option value="status_asc">สถานะ</option>
-        </select>
         <button type="button" class="ghost" id="btnHistory">รีเฟรช</button>
       </div>
       <div class="hist-wrap">
         <table id="historyTable">
           <thead><tr>
-            <th>วันที่</th><th>เลขที่บิล</th><th>รหัสบริษัท</th><th>เลขที่บิลเจ้าหนี้</th>
-            <th class="num">ยอดสุทธิ</th><th>สถานะ</th><th></th>
+            <th class="sortable" data-sort="date">วันที่<span class="sort-arrow"></span></th>
+            <th class="sortable" data-sort="bill">เลขที่บิล<span class="sort-arrow"></span></th>
+            <th class="sortable" data-sort="vendor">รหัสบริษัท<span class="sort-arrow"></span></th>
+            <th class="sortable" data-sort="vendor_billno">เลขที่บิลเจ้าหนี้<span class="sort-arrow"></span></th>
+            <th class="sortable num" data-sort="net">ยอดสุทธิ<span class="sort-arrow"></span></th>
+            <th class="sortable" data-sort="status">สถานะ<span class="sort-arrow"></span></th><th></th>
           </tr></thead>
           <tbody id="historyList"></tbody>
         </table>
@@ -1588,7 +1585,15 @@ async function loadStickerJobs(){
 
 const HIST_STATUS = {draft:'ร่าง', dry_run:'ร่าง (ทดสอบ)', confirming:'กำลังยืนยัน', confirmed:'รับเข้าแล้ว', canceled:'ยกเลิก'};
 const STORE_STATUS = {none:'ไม่ต้องจัดเก็บ', waiting:'รอจัดเก็บ', partial:'จัดเก็บบางส่วน', done:'จัดเก็บแล้ว'};
-const histState = {rows: []};
+const histState = {rows: [], sort: {key: 'date', dir: 'desc'}};
+const HIST_SORT_VAL = {
+  date: r => histDate(r),
+  bill: r => histBillNo(r),
+  vendor: r => String(r.vendor_acctno || '').toLowerCase(),
+  vendor_billno: r => String(r.vendor_billno || '').toLowerCase(),
+  net: r => Number(r.net || 0),
+  status: r => histStatusLabel(r.status),
+};
 function histStatusLabel(s){ return HIST_STATUS[s] || s || '-'; }
 function histBillNo(r){ return r.pimas_billno || r.kcw_billno || ''; }
 function histDate(r){ return String(r.receive_date || r.confirmed_at || r.updated_at || '').slice(0,10); }
@@ -1602,21 +1607,31 @@ function histVisibleRows(){
       isoToDmy(histDate(r)), r.short_id, money(r.net)
     ].join(' ').toLowerCase().includes(q));
   }
-  const [key, dir] = (el('historySort').value || 'date_desc').split('_');
+  const {key, dir} = histState.sort;
   const sign = dir === 'desc' ? -1 : 1;
-  const val = {
-    date: r => histDate(r),
-    bill: r => histBillNo(r),
-    vendor: r => String(r.vendor_acctno || '').toLowerCase(),
-    net: r => Number(r.net || 0),
-    status: r => histStatusLabel(r.status),
-  }[key] || (r => histDate(r));
-  rows.sort((a, b) => sign * histCmp(val(a), val(b)) || histCmp(String(b.updated_at||''), String(a.updated_at||'')));
+  const val = HIST_SORT_VAL[key] || HIST_SORT_VAL.date;
+  rows.sort((a, b) => sign * histCmp(val(a), val(b))
+    || histCmp(histBillNo(b), histBillNo(a))
+    || histCmp(String(b.updated_at||''), String(a.updated_at||'')));
   return rows;
+}
+function histSortHeaders(){
+  document.querySelectorAll('#historyTable th[data-sort]').forEach(th=>{
+    const on = th.dataset.sort === histState.sort.key;
+    th.querySelector('.sort-arrow').textContent = on ? (histState.sort.dir === 'desc' ? '↓' : '↑') : '';
+    th.setAttribute('aria-sort', on ? (histState.sort.dir === 'desc' ? 'descending' : 'ascending') : 'none');
+  });
+}
+function histSetSort(key){
+  const s = histState.sort;
+  if(s.key === key) s.dir = s.dir === 'asc' ? 'desc' : 'asc';
+  else { s.key = key; s.dir = (key === 'date' || key === 'bill' || key === 'net') ? 'desc' : 'asc'; }
+  renderHistory();
 }
 function renderHistory(){
   const box = el('historyList');
   box.innerHTML = '';
+  histSortHeaders();
   const rows = histVisibleRows();
   el('historyEmpty').hidden = rows.length > 0;
   el('historyEmpty').textContent = histState.rows.length ? 'ไม่พบรายการที่ค้นหา' : 'ยังไม่มีประวัติ';
@@ -1760,7 +1775,9 @@ el('btnCancelBill').onclick = ()=> cancelBill();
 el('btnToStickers').onclick = ()=> setTab('stickers');
 el('btnHistory').onclick = ()=> loadHistory().catch(e=> showBanner(e.message, true));
 el('historyQ').addEventListener('input', renderHistory);
-el('historySort').onchange = renderHistory;
+document.querySelectorAll('#historyTable th[data-sort]').forEach(th=>{
+  th.onclick = ()=> histSetSort(th.dataset.sort);
+});
 el('hdClose').onclick = ()=> el('historyDlg').close();
 el('queueKind').onchange = ()=> loadQueue().catch(e=> showBanner(e.message, true));
 el('btnPreview').onclick = ()=> previewStickers().catch(e=> showBanner(e.message, true));
