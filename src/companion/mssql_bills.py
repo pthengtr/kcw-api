@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+from datetime import date
 from functools import lru_cache
 from urllib.parse import quote_plus
 
@@ -76,7 +77,9 @@ def _select_columns_sql() -> str:
     return ", ".join(f"[{c}]" for c in cols)
 
 
-def _base_where_sql(*, today_only: bool, payout: bool = False) -> str:
+def _base_where_sql(
+    *, today_only: bool, payout: bool = False, any_sign: bool = False
+) -> str:
     clauses = [
         # Voided in Part9 — never list as unsent / returnable.
         "UPPER(LTRIM(RTRIM(COALESCE([CANCELED], '')))) <> 'Y'",
@@ -84,7 +87,15 @@ def _base_where_sql(*, today_only: bool, payout: bool = False) -> str:
         "UPPER(LTRIM(RTRIM(COALESCE([BILLNO], '')))) NOT LIKE 'SA%'",
         "UPPER(LTRIM(RTRIM(COALESCE([BILLNO], '')))) NOT LIKE '3SA%'",
     ]
-    if payout:
+    if any_sign:
+        # Daily reconciliation: collect and payout bills, either tender state.
+        clauses.extend(
+            [
+                "UPPER(LTRIM(RTRIM(COALESCE([CASHED], '')))) = 'Y'",
+                "[AFTERTAX] <> 0",
+            ]
+        )
+    elif payout:
         # Cash returns: any cashed negative bill (KCN, 6K, 5K, 8K, …).
         # Transfer and online CN subtypes stay off this list.
         clauses.extend(
@@ -170,6 +181,40 @@ def list_mssql_cn_bills(
     if frame.empty:
         return []
     return frames_to_bills(frame, kind="payout")
+
+
+def list_mssql_bills_for_day(
+    day: date,
+    settings: CompanionBillSettings | None = None,
+    *,
+    engine: Engine | None = None,
+) -> list[PosBill]:
+    """Every cashed, non-voided bill (collect and payout) dated ``day``.
+
+    Read-only feed for the daily reconciliation. Uses the same exclusions as the
+    Companion lists (no TF/SA, no CANCELED) but keeps both signs so net sales can
+    be computed. No row limit: a truncated day would fake a mismatch.
+    """
+    settings = settings or get_companion_bill_settings()
+    if not settings.pos_mssql_bills_table:
+        raise ValueError("POS_MSSQL_BILLS_TABLE is required for the Part9 sales source")
+
+    table_sql = _quote_table_name(settings.pos_mssql_bills_table)
+    where_sql = _base_where_sql(today_only=False, any_sign=True)
+    sql = text(
+        f"""
+        SELECT {_select_columns_sql()}
+        FROM {table_sql}
+        WHERE {where_sql}
+          AND CONVERT(date, [BILLDATE]) = :day
+        ORDER BY [BILLDATE] ASC, [BILLTIME] ASC
+        """
+    )
+    eng = engine or get_mssql_engine()
+    frame = pd.read_sql(sql, eng, params={"day": day})
+    if frame.empty:
+        return []
+    return frames_to_bills(frame)
 
 
 def get_mssql_bill(

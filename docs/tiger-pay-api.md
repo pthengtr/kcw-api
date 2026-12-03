@@ -230,6 +230,22 @@ Tiger/cloud QR payment cannot get a transfer. Eligible bills are decided in one 
 count toward billed but not machine cash or hopper totals. Optional env
 `TIGER_EXTERNAL_TRANSFER_AI_MODEL` (falls back to `PAY_NOTES_AI_MODEL`).
 
+### Daily reconciliation (กระทบยอดรายวัน)
+
+`GET /companion/daily-reconciliation?day=YYYY-MM-DD` (default today, Bangkok) — read-only; it does not
+change the Z-report, payments or daily close. Feed (`src/companion/sales_source.py`, PARTS9 today,
+`RECON_SALES_SOURCE`) is separate from the maths (`src/tiger_pay/reconciliation.py`), so a V2 sales
+system only needs a new `SalesSource`.
+
+Response: `status` (`matched` green / `mismatch` red / `unverified` gray), `reasons`/`errors`, `lines`
+(`tiger_net`, `sales_net`, `diff_before`, `front_cash`, `external_transfer`, `rounding`, `remaining`, each
+with `bill_ids`) and `bills` (per-bill sales/Tiger amounts and group). `diff = tiger - sales` and
+`remaining = diff_before + front_cash + external_transfer - rounding`. Rounding = satang gap under 1 baht
+on bills present on both sides (cash floored, CN voucher ceiled). Front cash = sales-only bills whose number
+starts with `RECON_FRONT_CASH_PREFIXES` (empty by default → none assumed). External transfer = sales-only
+bills with a recorded slip. `matched` is returned only when both feeds were read, nothing is pending or
+unlinked, slips are verified and `remaining` is 0.
+
 ---
 
 ## 2. Tiger Voucher API

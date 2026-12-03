@@ -46,7 +46,16 @@ class CompanionBillSettings(BaseSettings):
     # Example: dbo.SalesBills  (set to your real bill-header table/view)
     pos_mssql_bills_table: str = Field(default="", validation_alias="POS_MSSQL_BILLS_TABLE")
 
-    @field_validator("pos_bill_source", "pos_bills_mode")
+    # Daily reconciliation (src/tiger_pay/reconciliation.py).
+    # Sales system feeding it: parts9 today; a "v2" adapter plugs in later.
+    recon_sales_source: str = Field(default="parts9", validation_alias="RECON_SALES_SOURCE")
+    # Comma-separated bill-number prefixes of counter-cash sales that never go
+    # through Tiger. Empty = no bill is assumed to be front cash.
+    recon_front_cash_prefixes: str = Field(
+        default="", validation_alias="RECON_FRONT_CASH_PREFIXES"
+    )
+
+    @field_validator("pos_bill_source", "pos_bills_mode", "recon_sales_source")
     @classmethod
     def normalize_choice(cls, value: str) -> str:
         return value.strip().lower()
@@ -59,6 +68,7 @@ class CompanionBillSettings(BaseSettings):
         "pos_mssql_password",
         "pos_mssql_driver",
         "pos_mssql_bills_table",
+        "recon_front_cash_prefixes",
     )
     @classmethod
     def strip_text(cls, value: str) -> str:
@@ -70,6 +80,14 @@ class CompanionBillSettings(BaseSettings):
         if value <= 0:
             raise ValueError("must be greater than zero")
         return value
+
+
+def front_cash_prefixes(settings: CompanionBillSettings) -> tuple[str, ...]:
+    return tuple(
+        p.strip().upper()
+        for p in settings.recon_front_cash_prefixes.split(",")
+        if p.strip()
+    )
 
 
 @lru_cache
