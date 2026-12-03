@@ -36,8 +36,28 @@ _PAGE_HTML = """<!doctype html>
 <html lang="th"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>จัดเก็บสินค้า HQ</title>
 <style>
-body{margin:0;font-family:system-ui,sans-serif;background:#F6F2EB}
-header{background:#8B632F;color:#FFFFFF;padding:14px}
+body{margin:0;font-family:Prompt,"Noto Sans Thai",system-ui,sans-serif;background:#F6F2EB}
+header{background:#8B632F;color:#FFFFFF;padding:max(14px,env(safe-area-inset-top)) 14px 12px}
+header h1{margin:0;font-size:18px;font-weight:650}
+header p{margin:2px 0 0;font-size:13px;opacity:.92}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px}
+.card{border:1px solid #dbe3ef;background:#FFFFFF;color:#0f172a;border-radius:12px;padding:8px 6px;text-align:center;cursor:pointer;font-weight:500}
+.card b{display:block;font-size:20px;line-height:1.2}
+.card span{font-size:12px;color:#64748b}
+.card.on{border-color:#8B632F;background:#8B632F;color:#FFFFFF}
+.card.on span{color:#FFFFFF;opacity:.92}
+#q{width:100%;box-sizing:border-box;border:1px solid #d0d5dd;border-radius:10px;padding:8px 11px;margin-bottom:10px;font:inherit;background:#fff}
+.tw{overflow-x:auto;background:#FFFFFF;border:1px solid #dbe3ef;border-radius:12px}
+.tbl{width:100%;border-collapse:collapse;font-size:13px}
+.tbl th,.tbl td{padding:6px 10px;text-align:left;border-bottom:1px solid #eef1f6}
+.tbl th{font-size:12px;color:#64748b;background:#faf7f1;white-space:nowrap}
+.tbl th.sortable{cursor:pointer;user-select:none}
+.tbl th.sortable:hover{color:#1d4ed8}
+.tbl .sort-arrow{display:inline-block;min-width:1em;margin-left:3px;color:#1d4ed8}
+.tbl td.num,.tbl th.num{text-align:right;white-space:nowrap}
+.tbl tr.rc{cursor:pointer}
+.tbl tr.rc:hover td{background:#F6F2EB}
+.tbl tr:last-child td{border-bottom:0}
 .panel{background:#FFFFFF;border:1px solid #dbe3ef;border-radius:12px;padding:12px;margin-bottom:12px}
 button{border:0;border-radius:10px;padding:10px 14px;background:#8B632F;color:#FFFFFF;font-weight:600;cursor:pointer}
 .pbtn{display:block;margin:3px 0;padding:7px 4px;border-radius:10px;background:#8B632F;color:#FFFFFF;font-size:12px;font-weight:600;cursor:pointer}
@@ -45,10 +65,13 @@ button{border:0;border-radius:10px;padding:10px 14px;background:#8B632F;color:#F
 .tabs button.on{background:#8B632F;color:#FFFFFF}
 </style>
 </head><body>
-<header><h1>จัดเก็บสินค้า HQ</h1><p style="opacity:.9">ผู้ใช้: __USER__ · รอพิมพ์ / รอเก็บ / เก็บบางส่วน / เสร็จแล้ว</p></header>
+<header><h1>จัดเก็บสินค้า HQ</h1><p>ผู้ใช้: __USER__ · รอพิมพ์ / รอเก็บ / ประวัติ</p></header>
 <main style="padding:12px;max-width:720px;margin:auto">
-<div id="bar" class="panel">กำลังโหลด...</div>
-<div id="list"></div>
+<div id="listWrap">
+<div id="bar" class="cards"></div>
+<input id="q" type="search" placeholder="ค้นหาเลขที่บิล / รหัสบริษัท" autocomplete="off"/>
+<div id="list"><div class="panel">กำลังโหลด...</div></div>
+</div>
 <div id="detail" style="display:none"></div>
 </main>
 <script>
@@ -95,19 +118,53 @@ async function uploadPhoto(input){
     alert(e.message||e);
   }
 }
+const TABS=[['print','รอพิมพ์'],['store','รอเก็บ'],['history','ประวัติ']];
+const TAB_OF={waiting_print:'print',waiting_store:'store',partial:'store',done:'history',closed:'history'};
+const Q={rows:[],tab:'store',q:'',sort:{key:'bill',dir:'desc'}};
+function fq(n){n=Number(n)||0;return String(Math.round(n*1000)/1000);}
+const SORT_VAL={
+  bill:r=>String(r.pimas_billno||r.short_id||'').toLowerCase(),
+  vendor:r=>String(r.vendor_acctno||r.vendor_name||'').toLowerCase(),
+  status:r=>(STAGE_TH[r.stage]||r.stage||''),
+  qty:r=>Number(r.storable_qty)>0?Number(r.stored_qty)/Number(r.storable_qty):0
+};
+function statusText(r){
+  if(r.stage==='closed')return 'ปิดงานแล้ว'+(r.closed_reason?' · '+r.closed_reason:'');
+  return STAGE_TH[r.stage]||r.stage||'';
+}
+function visibleRows(){
+  const q=Q.q.trim().toLowerCase();
+  let rows=Q.rows.filter(r=>TAB_OF[r.stage]===Q.tab);
+  if(q)rows=rows.filter(r=>[r.pimas_billno,r.vendor_acctno].join(' ').toLowerCase().includes(q));
+  const sign=Q.sort.dir==='desc'?-1:1,val=SORT_VAL[Q.sort.key]||SORT_VAL.bill;
+  rows.sort((a,b)=>{const x=val(a),y=val(b);return sign*(x<y?-1:x>y?1:0);});
+  return rows;
+}
+function renderCards(){
+  const n={print:0,store:0,history:0};
+  Q.rows.forEach(r=>{const t=TAB_OF[r.stage];if(t)n[t]++;});
+  document.getElementById('bar').innerHTML=TABS.map(([k,l])=>`<button type="button" class="card${Q.tab===k?' on':''}" data-tab="${k}"><b>${n[k]}</b><span>${l}</span></button>`).join('');
+}
+function renderRows(){
+  const rows=visibleRows(),s=Q.sort;
+  const th=(k,l,cls)=>`<th class="sortable${cls?' '+cls:''}" data-sort="${k}">${l}<span class="sort-arrow">${s.key===k?(s.dir==='desc'?'↓':'↑'):''}</span></th>`;
+  const body=rows.map(r=>`<tr class="rc" data-rid="${esc(r.receipt_id)}"><td><b style="word-break:break-all">${esc(r.pimas_billno||r.short_id||String(r.receipt_id).slice(0,8))}</b></td><td>${esc(r.vendor_acctno||r.vendor_name)}</td><td>${esc(statusText(r))}</td><td class="num">${r.stage==='closed'?'-':fq(r.stored_qty)+'/'+fq(r.storable_qty)}</td></tr>`).join('');
+  document.getElementById('list').innerHTML=`<div class="tw"><table class="tbl"><thead><tr>${th('bill','เลขที่บิล')}${th('vendor','รหัสบริษัท')}${th('status','สถานะ')}${th('qty','เก็บแล้ว/ทั้งหมด','num')}</tr></thead><tbody>${body||'<tr><td colspan="4" style="text-align:center;color:#64748b">ไม่มีรายการ</td></tr>'}</tbody></table></div>`;
+}
+function render(){renderCards();renderRows();}
 async function load(){
-  const d=await api('/queue');const c=d.counts||{};
-  document.getElementById('bar').innerHTML=`รอพิมพ์ ${c.waiting_print||0} · รอเก็บ ${c.waiting_store||0} · เก็บบางส่วน ${c.partial||0} · เสร็จ ${c.done||0} · ปิดงาน ${c.closed||0}`;
-  document.getElementById('list').innerHTML=(d.receipts||[]).map(r=>`<div class="rc" data-rid="${esc(r.receipt_id)}" style="border:1px solid #ddd;padding:8px 10px;margin:6px 0;border-radius:8px;background:#FFFFFF;cursor:pointer;line-height:1.35"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><b style="font-size:15px;word-break:break-all">${esc(r.pimas_billno||r.short_id||String(r.receipt_id).slice(0,8))}</b><span style="font-size:12px;color:#6b5a3e;white-space:nowrap">${esc(r.vendor_acctno||r.vendor_name)}</span></div><div style="font-size:13px;color:#444">${esc(STAGE_TH[r.stage]||r.stage)}${r.stage==='closed'?' · '+esc(r.closed_reason||''):` · เหลือเก็บ ${(r.storable_qty-r.stored_qty)} / ${r.storable_qty}`}</div></div>`).join('');
+  const d=await api('/queue');
+  Q.rows=d.receipts||[];
+  render();
 }
 function showList(){
   document.getElementById('detail').style.display='none';
-  document.getElementById('list').style.display='';
-  load().catch(e=>{document.getElementById('bar').textContent=e.message||String(e);});
+  document.getElementById('listWrap').style.display='';
+  load().catch(e=>{document.getElementById('list').innerHTML='<div class="panel">'+esc(e.message||String(e))+'</div>';});
 }
 async function openReceipt(rid){
   const box=document.getElementById('detail');
-  box.style.display='';document.getElementById('list').style.display='none';
+  box.style.display='';document.getElementById('listWrap').style.display='none';
   box.innerHTML='<div class="panel">กำลังโหลด...</div>';
   try{
     const d=await api('/receipts/'+encodeURIComponent(rid));
@@ -137,8 +194,20 @@ document.addEventListener('click',async ev=>{
     }catch(e){alert(e.message||e);st.disabled=false;}
     return;
   }
+  const tab=t.closest&&t.closest('.card');
+  if(tab){Q.tab=tab.dataset.tab;render();return;}
+  const sh=t.closest&&t.closest('th[data-sort]');
+  if(sh){
+    const k=sh.dataset.sort;
+    if(Q.sort.key===k)Q.sort.dir=Q.sort.dir==='asc'?'desc':'asc';
+    else{Q.sort.key=k;Q.sort.dir=(k==='bill')?'desc':'asc';}
+    renderRows();return;
+  }
   const rc=t.closest&&t.closest('.rc');
   if(rc)openReceipt(rc.dataset.rid);
+});
+document.addEventListener('input',ev=>{
+  if(ev.target&&ev.target.id==='q'){Q.q=ev.target.value||'';renderRows();}
 });
 showList();
 </script>
