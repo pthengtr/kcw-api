@@ -37,6 +37,7 @@ from src.hq_receive.service import (
     save_draft,
     sticker_config,
     sticker_jobs,
+    sticker_pending_payload,
     sticker_preview,
     sticker_print,
     update_product_payload,
@@ -685,6 +686,18 @@ def api_sticker_jobs(request: Request, receipt_id: str = "", limit: int = 40):
         return err
     try:
         return sticker_jobs(receipt_id=receipt_id or None, limit=max(1, min(int(limit or 40), 100)))
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.get("/api/stickers/pending")
+def api_sticker_pending(request: Request):
+    """Receipts waiting for a barcode print (same rule as the top "รอพิมพ์" count)."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return sticker_pending_payload()
     except Exception as exc:
         return _err(exc)
 
