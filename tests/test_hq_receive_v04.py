@@ -243,3 +243,37 @@ def test_ui_line_selection_checkboxes():
     assert "selectedLines().map(apiLine)" in _HTML
     assert "picked.map(apiLine)" in _HTML
     assert "function isSelected(ln){ return ln.selected !== false; }" in _HTML
+
+
+def _putaway_receipt():
+    return {
+        "receipt_id": "r1",
+        "status": "confirmed",
+        "lines": [{"line_no": 10, "bcode": "B1", "received_qty": 5, "status": "ok", "location1": ""}],
+    }
+
+
+def test_putaway_detail_defaults_location_from_icmas():
+    prod = MagicMock(bcode="B1", location1="A-01")
+    with patch.object(putaway.db, "get_receipt", return_value=_putaway_receipt()), \
+         patch.object(putaway.db_v2, "list_putaway", return_value=[]), \
+         patch.object(putaway._parts9, "get_products_by_bcodes", return_value=[prod]):
+        out = putaway.detail_payload("r1")
+    assert out["lines"][0]["location1"] == "A-01"
+
+
+def test_putaway_store_writes_changed_location_back():
+    prod = MagicMock(bcode="B1", location1="A-01")
+    settings = MagicMock(pos_mssql_writer_username="w")
+    with patch.object(putaway.db, "get_receipt", return_value=_putaway_receipt()), \
+         patch.object(putaway.db_v2, "list_putaway", return_value=[]), \
+         patch.object(putaway.db_v2, "save_putaway", side_effect=lambda p: p) as save, \
+         patch.object(putaway._parts9, "get_product_by_bcode", return_value=prod), \
+         patch.object(putaway, "get_stock_check_settings", return_value=settings), \
+         patch.object(putaway._parts9, "update_product_location") as upd:
+        putaway.confirm_store(receipt_id="r1", line_no=10, qty_stored=2, location1="B-02")
+        upd.assert_called_once_with("B1", location1="B-02")
+        assert save.call_args[0][0]["location1"] == "B-02"
+        upd.reset_mock()
+        putaway.confirm_store(receipt_id="r1", line_no=10, qty_stored=2, location1="A-01")
+        upd.assert_not_called()
