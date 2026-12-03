@@ -132,3 +132,12 @@ def test_api_multipart_receive_edit_cancel(monkeypatch):
     assert r.status_code == 200 and r.json()["photo_count"] == 3
     r = c.post(f"/hq-transport/api/rounds/{rid}/cancel", json={"reason": "dup"})
     assert r.status_code == 200 and r.json()["status"] == "cancelled"
+
+
+def test_recent_senders_distinct_and_optional():
+    _receive(token="tok-aaaaaaaa", note="Kerry", photos=[_photo(b"a")])
+    _receive(token="tok-bbbbbbbb", note="  ", photos=[_photo(b"b")])  # sender is optional
+    _receive(token="tok-cccccccc", note="kerry", photos=[_photo(b"c")])
+    _receive(token="tok-dddddddd", note="บริษัท ก", photos=[_photo(b"d")])
+    senders = transport.recent_senders()["senders"]
+    assert len(senders) == 2 and {s.casefold() for s in senders} == {"kerry", "บริษัท ก"}

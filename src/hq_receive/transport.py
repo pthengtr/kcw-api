@@ -227,5 +227,21 @@ def list_rounds(*, search: str = "", limit: int = 50) -> dict[str, Any]:
     return {"rounds": rounds, "count": len(rounds)}
 
 
+def recent_senders(*, limit: int = 50) -> dict[str, Any]:
+    """Distinct sender names (stored in ``note``) previously entered, most recent first."""
+    seen: set[str] = set()
+    senders: list[str] = []
+    for r in db_v2.list_transport_rounds(limit=500):
+        name = str(r.get("note") or "").strip()
+        key = name.casefold()
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        senders.append(name)
+        if len(senders) >= limit:
+            break
+    return {"senders": senders}
+
+
 def get_round(round_id: str) -> dict[str, Any]:
     return _with_urls(db_v2.get_transport_round(round_id))
