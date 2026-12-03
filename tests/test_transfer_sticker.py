@@ -202,6 +202,15 @@ def test_layout_line_helpers():
     assert SAMPLE.as_preview_dict()["site"] == "HQ"
 
 
+def test_thai_product_name_is_not_missing_glyph_boxes():
+    """DejaVu has no Thai, so a Latin fallback prints every consonant as the same box."""
+    base = dict(bcode="07051647", location="E6-3-9", brand="แท้", unit="หน่วย", qty=1)
+    for model in ("te310", "ttp244pro"):
+        ko = render_label_image(StickerLabel(descr="กกกกกก", **base), printer_model=model)
+        kho = render_label_image(StickerLabel(descr="ขขขขขข", **base), printer_model=model)
+        assert ko.tobytes() != kho.tobytes(), model
+
+
 def test_name_uses_full_width():
     assert sticker_name_lines(SAMPLE.descr, printer_model="te310") == [SAMPLE.descr]
     assert sticker_name_lines(SAMPLE.descr, printer_model="ttp244pro") == [SAMPLE.descr]

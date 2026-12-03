@@ -100,13 +100,17 @@ PRICE_DIGIT_TO_LETTER = {
 PRICE_LETTER_TO_DIGIT = {v: k for k, v in PRICE_DIGIT_TO_LETTER.items()}
 
 # Noto Sans Thai has no Latin glyphs — pair it with Noto/DejaVu for BCODE/prices.
+# Bundled first: the print host often has only DejaVu, which draws Thai as empty boxes.
+_BUNDLED_FONTS = Path(__file__).resolve().parent / "fonts"
 _FONT_THAI_CANDIDATES = (
+    _BUNDLED_FONTS / "NotoSansThai-Regular.ttf",
     Path("/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf"),
     Path("/usr/share/fonts/truetype/noto/NotoLoopedThai-Regular.ttf"),
     Path("/usr/share/fonts/truetype/tlwg/Waree.ttf"),
     Path("/usr/share/fonts/truetype/tlwg/Loma.ttf"),
 )
 _FONT_THAI_BOLD_CANDIDATES = (
+    _BUNDLED_FONTS / "NotoSansThai-Bold.ttf",
     Path("/usr/share/fonts/truetype/noto/NotoSansThai-Bold.ttf"),
     Path("/usr/share/fonts/truetype/noto/NotoLoopedThai-Bold.ttf"),
     Path("/usr/share/fonts/truetype/tlwg/Waree-Bold.ttf"),
@@ -334,21 +338,56 @@ def label_from_icmas(row: dict[str, Any], *, qty: int = 1, site: str = "") -> St
     )
 
 
-def _first_font(candidates: tuple[Path, ...], size: int) -> ImageFont.ImageFont | None:
+def _covers_thai(font: ImageFont.ImageFont) -> bool:
+    """True when ก and ข are distinct glyphs, not the same .notdef box.
+
+    Bounding boxes can match at small sizes even for real Thai outlines, so
+    compare the raster masks. A font without Thai draws both as one empty box.
+    """
+    try:
+        return bytes(font.getmask("ก")) != bytes(font.getmask("ข"))
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def _first_font(
+    candidates: tuple[Path, ...],
+    size: int,
+    *,
+    require_thai: bool = False,
+) -> ImageFont.ImageFont | None:
     for path in candidates:
-        if path.is_file():
-            try:
-                return ImageFont.truetype(str(path), size)
-            except OSError:
-                continue
+        if not path.is_file():
+            continue
+        try:
+            font = ImageFont.truetype(str(path), size)
+        except OSError:
+            continue
+        if require_thai and not _covers_thai(font):
+            logger.warning("skipping %s — no Thai glyphs", path)
+            continue
+        return font
     return None
 
 
+_thai_font_missing_logged = False
+
+
 def _load_font_pair(size: int, *, bold: bool = False) -> tuple[ImageFont.ImageFont, ImageFont.ImageFont]:
-    thai = _first_font(_FONT_THAI_BOLD_CANDIDATES if bold else _FONT_THAI_CANDIDATES, size)
+    global _thai_font_missing_logged
+    thai = _first_font(
+        _FONT_THAI_BOLD_CANDIDATES if bold else _FONT_THAI_CANDIDATES,
+        size,
+        require_thai=True,
+    )
     latin = _first_font(_FONT_LATIN_BOLD_CANDIDATES if bold else _FONT_LATIN_CANDIDATES, size)
     fallback = ImageFont.load_default()
     if thai is None:
+        if not _thai_font_missing_logged:
+            logger.warning(
+                "No Thai-capable font found; sticker names will print as empty boxes"
+            )
+            _thai_font_missing_logged = True
         thai = latin or fallback
     if latin is None:
         latin = thai or fallback
