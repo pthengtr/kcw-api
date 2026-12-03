@@ -527,6 +527,39 @@ def list_putaway(*, receipt_id: str = "") -> list[dict[str, Any]]:
         return [dict(r) for r in rows]
 
 
+# ---- Putaway closures: close the print/store backlog of a receipt without logs ----
+_MEMORY_PUTAWAY_CLOSURES: dict[str, dict[str, Any]] = {}
+
+
+def list_putaway_closures() -> dict[str, dict[str, Any]]:
+    """Closures keyed by receipt_id (best effort; empty when the table is unreachable)."""
+    if _use_memory():
+        return {k: dict(v) for k, v in _MEMORY_PUTAWAY_CLOSURES.items()}
+    try:
+        client = get_hq_receive_supabase_client()
+        rows = _rows(_table(client, "putaway_closures").select("*").limit(1000).execute())
+        return {str(r.get("receipt_id")): dict(r) for r in rows}
+    except Exception:  # noqa: BLE001 - closures only hide finished backlog; never break the queue
+        return {k: dict(v) for k, v in _MEMORY_PUTAWAY_CLOSURES.items()}
+
+
+def close_putaway(*, receipt_id: str, reason: str, closed_by: str = "") -> dict[str, Any]:
+    """Mark a receipt's barcode-print + putaway backlog as closed (no putaway/print rows written)."""
+    rid = str(receipt_id or "").strip()
+    row = {
+        "receipt_id": rid,
+        "reason": reason,
+        "closed_by": closed_by or None,
+        "closed_at": _now(),
+    }
+    _MEMORY_PUTAWAY_CLOSURES[rid] = row
+    if _use_memory():
+        return dict(row)
+    client = get_hq_receive_supabase_client()
+    saved = _first(_table(client, "putaway_closures").upsert(row, on_conflict="receipt_id").execute())
+    return dict(saved or row)
+
+
 # ---- Transport rounds (Service 1) ----
 _MEMORY_ROUNDS: dict[str, dict[str, Any]] = {}
 _MEMORY_ROUND_PHOTOS: list[dict[str, Any]] = []
