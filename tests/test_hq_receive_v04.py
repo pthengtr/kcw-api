@@ -311,3 +311,34 @@ def test_putaway_store_writes_changed_location_back():
         upd.reset_mock()
         putaway.confirm_store(receipt_id="r1", line_no=10, qty_stored=2, location1="A-01")
         upd.assert_not_called()
+
+
+def test_history_detail_is_read_only_and_reports_putaway_state():
+    receipt = {
+        "receipt_id": "r1",
+        "status": "confirmed",
+        "pimas_billno": "7KC001",
+        "lines": [
+            {"line_no": 1, "bcode": "A", "received_qty": 10, "status": "ok"},
+            {"line_no": 2, "bcode": "B", "received_qty": 4, "status": "ok"},
+            {"line_no": 3, "bcode": "C", "received_qty": 3, "status": "ok"},
+            {"line_no": 4, "bcode": "D", "received_qty": 2, "status": "hold"},
+        ],
+    }
+    logs = [
+        {"line_no": 1, "qty_stored": 10},
+        {"line_no": 2, "qty_stored": 1},
+    ]
+    with patch.object(service.db, "get_receipt", return_value=receipt), \
+         patch.object(db_v2, "list_putaway", return_value=logs):
+        out = service.history_detail_payload("r1")
+    assert "lines" not in out["receipt"]
+    assert out["receipt"]["pimas_billno"] == "7KC001"
+    assert [ln["store_status"] for ln in out["lines"]] == ["done", "partial", "waiting", "none"]
+
+
+def test_history_ui_has_table_search_sort_and_view():
+    from src.hq_receive.ui import _HTML
+
+    for token in ('id="historyTable"', 'id="historyQ"', 'id="historySort"', "data-view", "/detail", "data-bc", "data-cancel"):
+        assert token in _HTML

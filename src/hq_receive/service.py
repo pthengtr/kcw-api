@@ -364,6 +364,46 @@ def history_payload(*, limit: int = 40) -> dict[str, Any]:
     return {"receipts": db.list_history(limit=limit)}
 
 
+def history_detail_payload(receipt_id: str) -> dict[str, Any]:
+    """Read-only bill detail for the history tab (no PARTS9 / stock / PO / AP writes).
+
+    Lines carry the putaway state computed from existing putaway logs:
+    ``store_status`` is one of none | waiting | partial | done.
+    """
+    from src.hq_receive import db_v2
+    from src.hq_receive.rules import line_stock_qty
+
+    receipt = db.get_receipt(receipt_id)
+    rid = str(receipt.get("receipt_id") or receipt_id)
+    stored: dict[int, float] = {}
+    try:
+        for log in db_v2.list_putaway(receipt_id=rid):
+            no = int(log.get("line_no") or 0)
+            stored[no] = stored.get(no, 0.0) + float(log.get("qty_stored") or 0)
+    except Exception:  # noqa: BLE001 - putaway state is informational only
+        stored = {}
+    lines: list[dict[str, Any]] = []
+    for ln in receipt.get("lines") or []:
+        hold = str(ln.get("status") or "ok").lower() == "hold"
+        storable = 0.0 if hold else max(
+            0.0, line_stock_qty(ln) - float(ln.get("quarantine_qty") or 0)
+        )
+        done = stored.get(int(ln.get("line_no") or 0), 0.0)
+        if storable <= 0:
+            stage = "none"
+        elif done + 1e-9 >= storable:
+            stage = "done"
+        elif done > 0:
+            stage = "partial"
+        else:
+            stage = "waiting"
+        lines.append(
+            {**ln, "storable_qty": storable, "stored_qty": done, "store_status": stage}
+        )
+    receipt = {k: v for k, v in receipt.items() if k != "lines"}
+    return {"receipt": receipt, "lines": lines}
+
+
 def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
     from src.hq_receive import db_v2
 

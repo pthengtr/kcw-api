@@ -27,6 +27,7 @@ from src.hq_receive.service import (
     extract_invoice,
     fill_vendor_credit_note,
     get_draft,
+    history_detail_payload,
     history_payload,
     match_invoice,
     meta_payload,
@@ -577,6 +578,18 @@ def api_get_receipt(request: Request, receipt_id: str):
         return err
     try:
         return get_draft(receipt_id)
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.get("/api/receipts/{receipt_id}/detail")
+def api_receipt_detail(request: Request, receipt_id: str):
+    """Read-only bill detail for the history tab."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return history_detail_payload(receipt_id)
     except Exception as exc:
         return _err(exc)
 
