@@ -802,6 +802,7 @@ h3 { font-size:.95rem; margin:1rem 0 .35rem; color:var(--heading); }
       <button class="primary" type="submit" id="searchBtn">ค้นหา</button>
       <button type="button" id="newProductBtn" title="สร้างสินค้าใหม่ใน ICMAS (HQ)">+ สินค้าใหม่</button>
       <label class="chk"><input type="checkbox" id="skip" checked autocomplete="off"/> รวมไม่สั่งเพิ่ม</label>
+      <label class="chk" title="ติ๊กออกเพื่อค้นหาสินค้าทั้งหมด"><input type="checkbox" id="shoponly" checked autocomplete="off"/> เฉพาะร้าน</label>
     </div>
   </form>
   <div class="modes" id="modes">
@@ -1504,6 +1505,7 @@ async function go(ev, opts) {
   const q = currentQuery();
   const site = $("site").value;
   const skip = $("skip").checked ? "1" : "0";
+  const shopOnly = $("shoponly").checked ? "1" : "0";
   if (!q && KIND !== "iclow" && KIND !== "ap") return false;
   $("list").innerHTML = "<div class='empty'>กำลังค้น…</div>";
   $("detail").innerHTML = "";
@@ -1518,7 +1520,7 @@ async function go(ev, opts) {
       renderApSearch(data, { collapse });
       return false;
     }
-    let url = "/parts9/api/search?site="+encodeURIComponent(site)+"&include_skip="+skip+"&kind="+encodeURIComponent(KIND)+"&q="+encodeURIComponent(q);
+    let url = "/parts9/api/search?site="+encodeURIComponent(site)+"&include_skip="+skip+"&shop_only="+shopOnly+"&kind="+encodeURIComponent(KIND)+"&q="+encodeURIComponent(q);
     const cat = $("category");
     if (cat && cat.value && isProductMode()) url += "&category="+encodeURIComponent(cat.value);
     const sort = $("sort");
@@ -3012,6 +3014,7 @@ $("site").addEventListener("change", () => {
 $("q").addEventListener("input", scheduleGo);
 $("q").addEventListener("search", (e) => go(e, { collapse: true }));
 $("skip").addEventListener("change", () => { if (currentQuery()) go(); });
+$("shoponly").addEventListener("change", () => { if (currentQuery()) go(); });
 $("category").addEventListener("change", () => {
   updateSearchSummary();
   if (currentQuery()) go();
