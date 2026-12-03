@@ -14,7 +14,7 @@ Search / detail UI on `:8788` (`kcw-parts9-explorer`). Product discovery is read
 ## Read
 
 - `GET /parts9/` — search UI
-- `GET /parts9/api/search` — products / docs / ICLOW summary
+- `GET /parts9/api/search` — products / docs / ICLOW summary. Product filters: `include_skip` (รวมไม่สั่งเพิ่ม, QTYMIN<0; UI default on) and `shop_only` (เฉพาะร้าน = `ICMAS.STATUS = 1`; default on, send `0` to search all products — e.g. `22011604` is STATUS 8)
 - `GET /parts9/api/product/{bcode}` — detail + movement + insight + open **รอสั่ง** (`waiting`)
 - `GET /parts9/api/history/{bcode}/purchases|sales` — ประวัติซื้อ/ขาย (same payload as hq-po)
 - `GET /parts9/api/history/bills/{kind}/{billno}` — รายละเอียดบิล

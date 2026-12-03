@@ -529,6 +529,7 @@ def search_products(
     *,
     site: str,
     include_skip: bool = False,
+    shop_only: bool = True,
     limit: int = 50,
     mode: str | None = None,
     category: str | None = None,
@@ -547,6 +548,10 @@ def search_products(
     params: dict[str, Any] = {}
     # Primary-field predicates (no REMARKS) — used to rank remarks-only hits lower.
     primary_bits: list[str] = []
+    if shop_only:
+        # Legacy "เฉพาะร้าน": ICMAS.STATUS = 1 are the shop-floor SKUs; STATUS = 8
+        # (warehouse/other) only show when the filter is turned off.
+        where.append("STATUS = 1")
     if not include_skip:
         where.append(
             "(QTYMIN IS NULL OR ISNUMERIC(REPLACE(CONVERT(varchar(50), QTYMIN), ',', '')) = 0"

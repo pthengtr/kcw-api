@@ -381,6 +381,42 @@ def test_search_products_includes_remarks_and_ranks_lower(monkeypatch):
     assert captured["params"]["bcode_anyn"] == "%15001234%"
 
 
+def test_search_products_shop_only_filter(monkeypatch):
+    from src.parts9_explorer.search import search_products
+
+    captured: dict = {}
+
+    class FakeResult:
+        def mappings(self):
+            return self
+
+        def all(self):
+            return []
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params):
+            captured["sql"] = str(sql)
+            return FakeResult()
+
+    class FakeEngine:
+        def connect(self):
+            return FakeConn()
+
+    monkeypatch.setattr(
+        "src.parts9_explorer.search.get_site_engine", lambda site: FakeEngine()
+    )
+    search_products("22011604", site="hq", include_skip=True)
+    assert "STATUS = 1" in captured["sql"]
+    search_products("22011604", site="hq", include_skip=True, shop_only=False)
+    assert "STATUS = 1" not in captured["sql"]
+
+
 def test_serialize_product_remarks_only_when_matched_via_remarks():
     from src.parts9_explorer.search import _serialize_product
 
