@@ -35,7 +35,13 @@ def _err(exc: Exception) -> JSONResponse:
 _PAGE_HTML = """<!doctype html>
 <html lang="th"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>จัดเก็บสินค้า HQ</title>
-<style>body{margin:0;font-family:system-ui,sans-serif;background:#f4f7fb}header{background:#166534;color:#fff;padding:14px}.panel{background:#fff;border:1px solid #dbe3ef;border-radius:12px;padding:12px;margin-bottom:12px}</style>
+<style>
+body{margin:0;font-family:system-ui,sans-serif;background:#F6F2EB}
+header{background:#8B632F;color:#FFFFFF;padding:14px}
+.panel{background:#FFFFFF;border:1px solid #dbe3ef;border-radius:12px;padding:12px;margin-bottom:12px}
+button{border:0;border-radius:10px;padding:10px 14px;background:#8B632F;color:#FFFFFF;font-weight:600;cursor:pointer}
+.tabs button.on{background:#8B632F;color:#FFFFFF}
+</style>
 </head><body>
 <header><h1>จัดเก็บสินค้า HQ</h1><p style="opacity:.9">ผู้ใช้: __USER__ · รอพิมพ์ / รอเก็บ / เก็บบางส่วน / เสร็จแล้ว</p></header>
 <main style="padding:12px;max-width:720px;margin:auto">
@@ -47,7 +53,7 @@ async function api(path, opts){const r=await fetch('/hq-putaway/api'+path,{crede
 async function load(){
   const d=await api('/queue');const c=d.counts||{};
   document.getElementById('bar').innerHTML=`รอพิมพ์ ${c.waiting_print||0} · รอเก็บ ${c.waiting_store||0} · เก็บบางส่วน ${c.partial||0} · เสร็จ ${c.done||0}`;
-  document.getElementById('list').innerHTML=(d.receipts||[]).map(r=>`<div style="border:1px solid #ddd;padding:10px;margin:8px 0;border-radius:8px;background:#fff"><b>${r.short_id||r.receipt_id.slice(0,8)}</b> · ${r.stage} · เหลือเก็บ ${(r.storable_qty-r.stored_qty)} / ${r.storable_qty}<br/>${r.vendor_name||''} · ${r.pimas_billno||''}</div>`).join('');
+  document.getElementById('list').innerHTML=(d.receipts||[]).map(r=>`<div style="border:1px solid #ddd;padding:10px;margin:8px 0;border-radius:8px;background:#FFFFFF"><b>${r.short_id||r.receipt_id.slice(0,8)}</b> · ${r.stage} · เหลือเก็บ ${(r.storable_qty-r.stored_qty)} / ${r.storable_qty}<br/>${r.vendor_name||''} · ${r.pimas_billno||''}</div>`).join('');
 }
 load().catch(e=>{document.getElementById('bar').textContent=e.message||String(e);});
 </script>

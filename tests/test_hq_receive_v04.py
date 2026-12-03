@@ -177,6 +177,10 @@ def test_routers_auth_cookies_and_v2_receipt_fields(monkeypatch):
         r_pu = client.get(f"/hq-putaway/?t={token}")
     assert r_pu.status_code == 200
     assert "kcwShellMenuBtn" in r_pu.text
+    assert "#8B632F" in r_pu.text
+    assert "#F6F2EB" in r_pu.text
+    assert "#166534" not in r_pu.text
+    assert "#f4f7fb" not in r_pu.text
 
     # POST /hq-receive/api/receipts preserves v0.4 fields (doc_type, vat_mode, calc_mode)
     with patch("src.hq_receive.db._use_memory", return_value=True):
