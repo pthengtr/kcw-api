@@ -1088,14 +1088,18 @@ def test_fifo_benchmarks_compare_with_old_costs():
     assert insight_avg_buy({"insight": {"dashboard": {"price_margin": {"avg_buy": 12.5}}}}) == 12.5
 
 
-def test_only_admin_sees_explorer_cost(monkeypatch):
+def test_only_admin_and_exec_see_explorer_cost(monkeypatch):
+    groups = {"Uadmin": "admin", "Uexec": " EXEC ", "Ustaff": "staff"}
+
     def fake_access(_engine, uid):
-        return {"access_group": "admin" if uid == "Uadmin" else "exec"}
+        return {"access_group": groups.get(uid, "")}
 
     monkeypatch.setattr("src.access.helper.get_line_access", fake_access)
     monkeypatch.setattr("src.db.engine.get_engine", lambda: object())
     assert can_see_explorer_cost("Uadmin") is True
-    assert can_see_explorer_cost("Uexec") is False
+    assert can_see_explorer_cost("Uexec") is True
+    assert can_see_explorer_cost("Ustaff") is False
+    assert can_see_explorer_cost("Uunknown") is False
     assert can_see_explorer_cost("tailscale") is False
     assert can_see_explorer_cost("") is False
 
