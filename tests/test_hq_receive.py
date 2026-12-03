@@ -442,3 +442,60 @@ def test_hq_sticker_lan_print_failure_not_recorded(monkeypatch):
     assert ei.value.code == "print_failed"
     assert "ไม่สำเร็จ" in ei.value.message
     assert saved == []
+
+
+# ---- cancel bill before confirm ----
+
+@pytest.fixture
+def memory_receipts(monkeypatch):
+    from src.hq_receive import db
+
+    monkeypatch.setattr(db, "_use_memory", lambda: True)
+    db._MEMORY.clear()
+    yield db
+    db._MEMORY.clear()
+
+
+def _draft(db):
+    return db.create_receipt({"vendor_acctno": "V1", "lines": [{"bcode": "A1", "qty": 1}]})
+
+
+def test_cancel_draft_sets_canceled_and_blocks_confirm_edit_print(memory_receipts, monkeypatch):
+    from src.hq_receive import service
+
+    db = memory_receipts
+    rid = _draft(db)["receipt_id"]
+    out = service.cancel_receipt(rid, actor="tester")
+    assert out["receipt"]["status"] == "canceled"
+    assert db.get_receipt(rid)["status"] == "canceled"
+
+    with pytest.raises(HqReceiveError) as e:
+        service.confirm_receipt(rid, actor="tester")
+    assert e.value.code == "already_canceled"
+    with pytest.raises(HqReceiveError) as e:
+        db.update_receipt(rid, {"notes": "x"})
+    assert e.value.code == "not_draft"
+    with pytest.raises(HqReceiveError) as e:
+        service.sticker_print({"receipt_id": rid, "lines": [{"bcode": "A1", "qty": 1}]}, actor="t")
+    assert e.value.code == "receipt_canceled"
+    with pytest.raises(HqReceiveError) as e:
+        service.cancel_receipt(rid, actor="tester")
+    assert e.value.code == "already_canceled"
+
+
+def test_cancel_rejects_confirmed_receipt(memory_receipts):
+    from src.hq_receive import service
+
+    db = memory_receipts
+    rid = _draft(db)["receipt_id"]
+    db.mark_confirmed(rid, kcw_billno="BN1", pimas_billno="BN1", actor="t", dry_run=False)
+    with pytest.raises(HqReceiveError) as e:
+        service.cancel_receipt(rid, actor="tester")
+    assert e.value.code == "not_cancelable"
+    assert db.get_receipt(rid)["status"] == "confirmed"
+
+
+def test_ui_has_cancel_bill_button():
+    html = page(user_name="x", write_enabled=False)
+    assert 'id="btnCancelBill"' in html
+    assert "/cancel" in html

@@ -355,6 +355,11 @@ def get_draft(receipt_id: str) -> dict[str, Any]:
     return db.get_receipt(receipt_id)
 
 
+def cancel_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
+    """Cancel a receipt that is not confirmed yet (status only; no PARTS9 writes)."""
+    return {"receipt": db.cancel_receipt(receipt_id, actor=actor)}
+
+
 def history_payload(*, limit: int = 40) -> dict[str, Any]:
     return {"receipts": db.list_history(limit=limit)}
 
@@ -363,6 +368,8 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
     from src.hq_receive import db_v2
 
     receipt = db.get_receipt(receipt_id)
+    if receipt.get("status") == "canceled":
+        raise HqReceiveError("already_canceled", "บิลนี้ถูกยกเลิกแล้ว ยืนยันรับเข้าไม่ได้")
     if receipt.get("status") not in {"draft", "dry_run"}:
         raise HqReceiveError("already_confirmed", "ใบรับนี้ยืนยันแล้ว")
 
@@ -581,7 +588,22 @@ def sticker_preview(body: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _assert_receipt_not_canceled(receipt_id: Any) -> None:
+    rid = str(receipt_id or "").strip()
+    if not rid:
+        return
+    try:
+        receipt = db.get_receipt(rid)
+    except HqReceiveError as exc:
+        if exc.code == "not_found":
+            return
+        raise
+    if receipt.get("status") == "canceled":
+        raise HqReceiveError("receipt_canceled", "บิลนี้ถูกยกเลิกแล้ว พิมพ์บาร์โค้ดไม่ได้")
+
+
 def sticker_print(body: dict[str, Any], *, actor: str) -> dict[str, Any]:
+    _assert_receipt_not_canceled(body.get("receipt_id"))
     return sticker_svc.print_or_download(
         body.get("lines") or [],
         action=str(body.get("action") or "download"),

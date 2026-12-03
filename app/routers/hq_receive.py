@@ -18,6 +18,7 @@ from src.hq_receive.product_lookup import (
 )
 from src.hq_receive.service import (
     calc_payload,
+    cancel_receipt,
     confirm_receipt,
     create_draft,
     create_product_payload,
@@ -598,6 +599,17 @@ def api_confirm(request: Request, receipt_id: str):
         return err
     try:
         return confirm_receipt(receipt_id, actor=_actor(ident))
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/receipts/{receipt_id}/cancel")
+def api_cancel(request: Request, receipt_id: str):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return cancel_receipt(receipt_id, actor=_actor(ident))
     except Exception as exc:
         return _err(exc)
 

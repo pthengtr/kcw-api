@@ -65,6 +65,8 @@ th.num,td.num{text-align:right;white-space:nowrap}
 .chip.ok{background:#dcfce7;color:#166534}
 .note.ok{background:var(--wash);color:var(--green)}
 .chip.hold,.chip.mismatch{background:#ffedd5;color:#9a3412}
+.chip.canceled{background:#fee4e2;color:#b42318}
+button.danger{background:#fff;color:var(--bad);border:1px solid #fda29b}
 .totals{display:grid;gap:4px;font-size:14px;margin-top:8px}
 .totals div{display:flex;justify-content:space-between}
 .totals .net{font-weight:700;font-size:16px;margin-top:4px}
@@ -268,6 +270,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
       </div>
       <div id="netCheck" class="note" style="margin-top:8px"></div>
       <div class="bar" style="margin-top:12px">
+        <button type="button" class="danger" id="btnCancelBill" style="margin-right:auto">ยกเลิกบิล</button>
         <button type="button" class="ghost" id="btnSaveDraft">บันทึกร่าง</button>
         <button type="button" id="btnConfirm">ยืนยันรับเข้า</button>
         <button type="button" class="ghost" id="btnAcceptRounding" hidden>ปรับเศษสตางค์ตามบิล</button>
@@ -600,6 +603,7 @@ function resetConfirmedState(){
   state.confirmed = false;
   el('btnConfirm').disabled = false;
   el('btnSaveDraft').disabled = false;
+  el('btnCancelBill').disabled = false;
   el('btnToStickers').hidden = true;
   el('draftResult').textContent = '';
 }
@@ -1355,10 +1359,48 @@ async function confirmDraft(){
       state.confirmed = true;
       el('btnConfirm').disabled = true;
       el('btnSaveDraft').disabled = true;
+      el('btnCancelBill').disabled = true;
     }
     if(cn && (cn.status === 'awaiting_vendor_doc' || (w.credit_note||{}).is_vat)){
       /* keep receive panel; operator handles it in the รอจัดการ tab */
     }
+  }catch(e){ draftError(e.message||String(e)); }
+}
+
+/* back to the vendor picker with an empty bill (nothing is written to PARTS9) */
+function resetToVendorSelect(){
+  state.vendor = null;
+  state.selectedPos = new Set();
+  state.openPos = [];
+  state.openLines = [];
+  state.draftLines = [];
+  state.receiptId = null;
+  state.extractionId = null;
+  state.pimasBillno = null;
+  state.acceptRounding = false;
+  lastCalc = null;
+  resetConfirmedState();
+  resetBillFields();
+  el('draftErr').hidden = true;
+  el('draftPanel').hidden = true;
+  el('openPanel').hidden = true;
+  el('aiMeta').textContent = '';
+  el('invoiceFile').value = '';
+  loadVendors().catch(e=> showBanner(e.message, true));
+}
+
+async function cancelBill(){
+  if(state.confirmed) return;
+  const saved = !!state.receiptId;
+  const msg = saved
+    ? 'ยืนยันยกเลิกบิลนี้?\nบิลร่างที่บันทึกไว้จะเปลี่ยนสถานะเป็น "ยกเลิก" และยืนยันรับเข้าหรือพิมพ์บาร์โค้ดไม่ได้อีก\n(ไม่กระทบสต็อก PO ทุน เจ้าหนี้ และไม่ลบรหัสสินค้าใหม่ที่สร้างแล้ว)'
+    : 'ยืนยันยกเลิกบิลนี้?\nข้อมูลที่คีย์ไว้จะถูกล้างและกลับไปหน้าเลือกเจ้าหนี้\n(ไม่ลบรหัสสินค้าใหม่ที่สร้างแล้ว)';
+  if(!window.confirm(msg)) return;
+  el('draftErr').hidden = true;
+  try{
+    if(saved) await api('/receipts/' + encodeURIComponent(state.receiptId) + '/cancel', {method:'POST', body:'{}'});
+    resetToVendorSelect();
+    showBanner(saved ? 'ยกเลิกบิลร่างแล้ว' : 'ล้างข้อมูลบิลแล้ว — เลือกเจ้าหนี้ใหม่');
   }catch(e){ draftError(e.message||String(e)); }
 }
 
@@ -1478,10 +1520,25 @@ async function loadHistory(){
   (data.receipts||[]).forEach(r=>{
     const row = document.createElement('div');
     row.className = 'row';
-    row.innerHTML = `<div style="flex:1"><div><strong>${r.short_id||r.receipt_id}</strong> <span class="chip ${r.status==='confirmed'?'ok':'hold'}">${r.status}</span></div>
+    const canceled = r.status === 'canceled';
+    const cancelable = r.status === 'draft' || r.status === 'dry_run';
+    row.innerHTML = `<div style="flex:1"><div><strong>${r.short_id||r.receipt_id}</strong> <span class="chip ${r.status==='confirmed'?'ok':(canceled?'canceled':'hold')}">${canceled?'ยกเลิก':r.status}</span></div>
       <div class="meta">${r.vendor_name||r.vendor_acctno||''} · บิลเจ้าหนี้ ${r.vendor_billno||'-'} · PIMAS ${r.pimas_billno||'-'} · สุทธิ ${money(r.net)}</div></div>
-      <button type="button" class="ghost">บาร์โค้ด</button>`;
-    row.querySelector('button').onclick = async (e)=>{
+      ${canceled ? '' : '<button type="button" class="ghost" data-bc>บาร์โค้ด</button>'}
+      ${cancelable ? '<button type="button" class="danger" data-cancel>ยกเลิกบิล</button>' : ''}`;
+    const cancelBtn = row.querySelector('[data-cancel]');
+    if(cancelBtn) cancelBtn.onclick = async (e)=>{
+      e.stopPropagation();
+      if(!window.confirm('ยืนยันยกเลิกบิลร่าง ' + (r.short_id||r.receipt_id) + '?\nบิลที่ยกเลิกแล้วจะยืนยันรับเข้าหรือพิมพ์บาร์โค้ดไม่ได้\n(ไม่กระทบสต็อก PO ทุน เจ้าหนี้)')) return;
+      try{
+        await api('/receipts/' + encodeURIComponent(r.receipt_id) + '/cancel', {method:'POST', body:'{}'});
+        if(state.receiptId === r.receipt_id) resetToVendorSelect();
+        showBanner('ยกเลิกบิลร่าง ' + (r.short_id||r.receipt_id) + ' แล้ว');
+        loadHistory().catch(err=> showBanner(err.message, true));
+      }catch(err){ showBanner(err.message||String(err), true); }
+    };
+    const bcBtn = row.querySelector('[data-bc]');
+    if(bcBtn) bcBtn.onclick = async (e)=>{
       e.stopPropagation();
       try{
         const full = await api('/receipts/' + r.receipt_id);
@@ -1519,6 +1576,7 @@ el('photoOverlay').onclick = ()=> closePhoto();
 el('btnExtract').onclick = ()=> runExtract();
 el('btnSaveDraft').onclick = ()=> saveDraft();
 el('btnConfirm').onclick = ()=> confirmDraft();
+el('btnCancelBill').onclick = ()=> cancelBill();
 el('btnToStickers').onclick = ()=> setTab('stickers');
 el('btnHistory').onclick = ()=> loadHistory().catch(e=> showBanner(e.message, true));
 el('queueKind').onchange = ()=> loadQueue().catch(e=> showBanner(e.message, true));
