@@ -202,11 +202,11 @@ def test_inject_shell_once():
     assert "syncShellPad" in shell
     assert "--kcw-shell-h" in shell
     assert "padding-top:var(--kcw-shell-h)" in shell
-    # Outline navy icons on #EFF3F7 60px chips; current tile #E1EAF5; X close.
+    # Outline navy icons on #EFF3F7 52px chips; current tile #E1EAF5; X close.
     assert "#1D3248" in shell
     assert "#EFF3F7" in shell
     assert "#E1EAF5" in shell
-    assert "min-height:116px" in shell
+    assert "min-height:90px" in shell
     assert 'class="kcw-shell-x"' in shell
     assert "#922E40" not in shell
 
