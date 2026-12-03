@@ -44,8 +44,9 @@ label{display:block;font-size:13px;color:#475467;margin:8px 0 4px}
 <div class="panel"><h3>รับของใหม่</h3>
 <label>1. จำนวนกล่อง</label>
 <input id="boxes" type="number" inputmode="numeric" min="1" placeholder="จำนวนกล่อง"/>
-<label>หมายเหตุ</label>
-<input id="note" placeholder="หมายเหตุ (ถ้ามี)"/>
+<label>ผู้ส่งสินค้า</label>
+<input id="note" list="senders" autocomplete="off" placeholder="ชื่อขนส่ง หรือบริษัทที่มาส่งเอง"/>
+<datalist id="senders"></datalist>
 <label>2. ถ่ายรูป / เลือกรูป (อย่างน้อย 1 รูป)</label>
 <div class="row">
 <button id="btnCam" class="sec" type="button">📷 ถ่ายรูป</button>
@@ -59,7 +60,7 @@ label{display:block;font-size:13px;color:#475467;margin:8px 0 4px}
 <div id="msg" style="margin-top:8px"></div>
 </div>
 <div id="detail"></div>
-<div class="panel"><h3>ประวัติรอบรับของ</h3><input id="q" placeholder="ค้นหาคนรับ / หมายเหตุ / round id"/>
+<div class="panel"><h3>ประวัติรอบรับของ</h3><input id="q" placeholder="ค้นหาคนรับ / ผู้ส่งสินค้า / round id"/>
 <button id="search" type="button" style="margin-top:8px">ค้นหา</button>
 <div id="hist"></div></div>
 </main>
@@ -113,7 +114,7 @@ $('save').onclick=async()=>{
     draft.items.forEach((it,i)=>fd.append('files',it.blob,it.name||('photo'+i+'.jpg')));
     const d=await api('/rounds',{method:'POST',body:fd});
     resetDraft();msg('บันทึกรับของเรียบร้อย (รอบ '+d.round_id.slice(0,8)+' · '+d.photo_count+' รูป) พร้อมรับของรอบถัดไป');
-    await list();
+    await list();loadSenders();
   }catch(e){msg('บันทึกไม่สำเร็จ: '+(e.message||e)+' — ข้อมูลและรูปยังอยู่ กดบันทึกใหม่ได้เลย',false);}
   finally{saving=false;$('save').disabled=false;}
 };
@@ -126,11 +127,13 @@ async function list(){
   rows=d.rounds||[];
   $('hist').innerHTML=rows.length?rows.map(r=>`<div class="item"><b>${fmtDT(r.received_at)}</b> ${r.status==='cancelled'?'<span class="badge">ยกเลิก</span>':''}<br/>
     ${r.box_count==null?'?':esc(r.box_count)} กล่อง · ผู้รับ ${esc(r.received_by||'-')} · ${esc(r.photo_count||0)} รูป<br/>
-    <span class="muted">${esc(r.note||'')}</span><div class="muted">รอบ ${esc(String(r.round_id).slice(0,8))}</div>
+    ${r.note?`ผู้ส่งสินค้า ${esc(r.note)}<br/>`:''}<div class="muted">รอบ ${esc(String(r.round_id).slice(0,8))}</div>
     <button class="sec" type="button" style="margin-top:6px" onclick="openRound('${esc(r.round_id)}')">ดูรูป / แก้ไข</button></div>`).join(''):'<div class="muted">ไม่พบรายการ</div>';
 }
 const ACT={create:'บันทึกรับของ',edit:'แก้ไขข้อมูล',add_photos:'เพิ่มรูป',cancel:'ยกเลิกรอบ'};
-const FLD={box_count:'จำนวนกล่อง',note:'หมายเหตุ'};
+const FLD={box_count:'จำนวนกล่อง',note:'ผู้ส่งสินค้า'};
+async function loadSenders(){try{const d=await api('/senders');
+  $('senders').innerHTML=(d.senders||[]).map(s=>`<option value="${esc(s)}"></option>`).join('');}catch(e){}}
 function evText(e){const c=e.changes||{};
   if(e.action==='edit')return Object.keys(c).map(k=>(FLD[k]||k)+': '+esc(c[k].from==null?'-':c[k].from)+' → '+esc(c[k].to==null?'-':c[k].to)).join(', ');
   if(e.action==='add_photos')return 'เพิ่ม '+esc(c.photos_added)+' รูป';
@@ -143,9 +146,9 @@ function renderDetail(){
   $('detail').innerHTML=`<div class="panel"><h3>รอบ ${esc(r.round_id.slice(0,8))} ${dead?'<span class="badge">ยกเลิกแล้ว</span>':''}</h3>
   <div class="muted">${fmtDT(r.received_at)} · ผู้รับ ${esc(r.received_by||'-')}</div>
   <div class="grid">${(r.photos||[]).map(p=>p.url?`<a href="${esc(p.url)}" target="_blank" rel="noopener"><div class="th"><img src="${esc(p.url)}" alt=""/></div></a>`:'<div class="muted">โหลดรูปไม่ได้</div>').join('')}</div>
-  ${dead?`<p>จำนวนกล่อง ${esc(r.box_count)} · ${esc(r.note||'')}<br/><span class="muted">เหตุผลยกเลิก: ${esc(r.cancel_reason||'-')}</span></p>`:`
+  ${dead?`<p>จำนวนกล่อง ${esc(r.box_count)} · ผู้ส่งสินค้า ${esc(r.note||'-')}<br/><span class="muted">เหตุผลยกเลิก: ${esc(r.cancel_reason||'-')}</span></p>`:`
   <label>จำนวนกล่อง</label><input id="eBoxes" type="number" min="1" value="${esc(r.box_count==null?'':r.box_count)}"/>
-  <label>หมายเหตุ</label><input id="eNote" value="${esc(r.note||'')}"/>
+  <label>ผู้ส่งสินค้า</label><input id="eNote" list="senders" autocomplete="off" placeholder="ชื่อขนส่ง หรือบริษัทที่มาส่งเอง" value="${esc(r.note||'')}"/>
   <div class="row"><button type="button" onclick="saveEdit()">บันทึกการแก้ไข</button></div>
   <label>เพิ่มรูป</label><input id="eFiles" type="file" accept="image/*" multiple/>
   <div class="row"><button class="sec" type="button" onclick="addMore()">อัปโหลดรูปเพิ่ม</button>
@@ -171,7 +174,7 @@ async function cancelRound(){
   try{cur=await api('/rounds/'+cur.round_id+'/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reason})});
     renderDetail();await list();}catch(e){dmsg(e.message||String(e),false);}}
 $('search').onclick=list;
-renderDraft();list();
+renderDraft();list();loadSenders();
 </script>
 </body></html>"""
 
@@ -242,6 +245,17 @@ def api_list_rounds(request: Request, search: str = "", limit: int = 50):
         return err
     try:
         return transport.list_rounds(search=search, limit=max(1, min(int(limit or 50), 200)))
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.get("/api/senders")
+def api_senders(request: Request):
+    ident, err = _hr._require_api(request)
+    if err is not None:
+        return err
+    try:
+        return transport.recent_senders()
     except Exception as exc:
         return _err(exc)
 
