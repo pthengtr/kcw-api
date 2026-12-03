@@ -94,10 +94,12 @@ html.kcw-shell-pad .kcw-doc-overlay{{top:var(--kcw-shell-h) !important}}
   right:max(10px,env(safe-area-inset-right));width:min(320px,calc(100vw - 20px));
   background:#fff;color:#0f172a;border-radius:16px;box-shadow:0 18px 50px rgba(15,23,42,.28);
   transform:translateY(-6px) scale(.98);opacity:0;visibility:hidden;z-index:10055;
-  transition:opacity .15s ease,transform .15s ease;overflow:hidden}}
+  transition:opacity .15s ease,transform .15s ease;overflow:hidden;
+  display:flex;flex-direction:column;max-height:calc(100vh - var(--kcw-shell-h,56px) - 16px);
+  max-height:calc(100dvh - var(--kcw-shell-h,56px) - 16px)}}
 .kcw-shell-panel.open{{opacity:1;visibility:visible;transform:none}}
 .kcw-shell-panel-hd{{display:flex;align-items:center;justify-content:space-between;gap:8px;
-  padding:12px 14px;border-bottom:1px solid #e2e8f0}}
+  padding:8px 14px;border-bottom:1px solid #e2e8f0;flex:none}}
 .kcw-shell-panel-hd strong{{font-size:14px}}
 .kcw-shell-panel-hd .kcw-shell-hd-r{{display:flex;align-items:center;gap:6px}}
 #kcw-shell-root button.kcw-shell-x{{width:32px;height:32px;min-width:32px;min-height:32px;padding:0;
@@ -106,21 +108,22 @@ html.kcw-shell-pad .kcw-doc-overlay{{top:var(--kcw-shell-h) !important}}
 #kcw-shell-root button.kcw-shell-x:hover,
 #kcw-shell-root button.kcw-shell-x:focus-visible{{background:#EFF3F7 !important;outline:none}}
 #kcw-shell-root button.kcw-shell-x svg{{width:20px;height:20px;display:block}}
-.kcw-shell-grid{{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:8px 10px 12px}}
+.kcw-shell-grid{{display:grid;grid-template-columns:repeat(3,1fr);gap:0 4px;padding:6px 10px 6px;
+  flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}}
 .kcw-shell-tile{{appearance:none;border:0;background:transparent;border-radius:14px;
-  padding:8px 2px;min-height:116px;min-width:0;display:flex;flex-direction:column;align-items:center;
-  justify-content:center;gap:8px;cursor:pointer;font:inherit;color:#1D3248}}
+  padding:6px 2px;min-height:90px;min-width:0;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:5px;cursor:pointer;font:inherit;color:#1D3248}}
 .kcw-shell-tile:hover{{background:#F5F8FB}}
 .kcw-shell-tile:focus-visible{{outline:2px solid #1D3248;outline-offset:-2px}}
 .kcw-shell-tile.current,
 .kcw-shell-tile.current:hover{{background:#E1EAF5}}
-.kcw-shell-tile .ico{{width:60px;height:60px;flex:none;border-radius:16px;background:#EFF3F7;color:#1D3248;
+.kcw-shell-tile .ico{{width:52px;height:52px;flex:none;border-radius:16px;background:#EFF3F7;color:#1D3248;
   display:grid;place-items:center;pointer-events:none}}
 .kcw-shell-tile .ico svg{{width:30px;height:30px;display:block;fill:none;stroke:#1D3248;
   stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}}
 .kcw-shell-tile .lbl{{font-size:12px;font-weight:600;text-align:center;line-height:1.25;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;pointer-events:none}}
-.kcw-shell-foot{{display:flex;gap:8px;padding:0 12px 12px}}
+.kcw-shell-foot{{display:flex;gap:8px;padding:2px 12px 10px;flex:none}}
 #kcw-shell-root .kcw-shell-foot button{{flex:1;min-height:40px;border-radius:10px;border:1px solid #e2e8f0;
   background:#fff !important;color:#0f172a !important;font:inherit;font-weight:600;cursor:pointer}}
 #kcw-shell-root .kcw-shell-foot button.logout{{border-color:#fecaca;color:#b91c1c !important;background:#fef2f2 !important}}
