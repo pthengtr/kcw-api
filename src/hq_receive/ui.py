@@ -37,6 +37,7 @@ header p{margin:2px 0 10px;font-size:13px;opacity:.92}
 .tabs{display:flex;gap:8px;flex-wrap:wrap}
 .tabs button{flex:1;min-width:5.5rem;min-height:40px;border:1px solid rgba(255,255,255,.45);background:transparent;color:#fff;border-radius:999px;padding:8px 10px;font-size:13px;font-weight:600}
 .tabs button.on{background:#fff;color:var(--green);border-color:#fff}
+#statusBar{color:var(--text);font-size:13px;font-weight:500}
 main{padding:12px 12px calc(24px + env(safe-area-inset-bottom));max-width:960px;margin:0 auto}
 .note{background:var(--warn-bg);color:var(--warn);border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.45;margin-bottom:12px}
 .note.bad{background:var(--bad-bg);color:var(--bad)}
