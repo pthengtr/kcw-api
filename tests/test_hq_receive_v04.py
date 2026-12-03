@@ -437,3 +437,24 @@ def test_multi_bill_print_records_one_job_per_bill():
         ("r2", "7KC002", 6),
     ]
     assert saved[1]["lines"] == [{"bcode": "B", "qty": 2}, {"bcode": "A", "qty": 4}]
+
+
+def test_putaway_queue_exposes_vendor_billno_and_receive_date():
+    hist = [
+        {"receipt_id": "r1", "status": "confirmed", "pimas_billno": "BN1", "vendor_billno": " INV-9 ",
+         "receive_date": "2026-12-03"},
+        {"receipt_id": "r2", "status": "confirmed", "pimas_billno": "BN2", "confirmed_at": "2026-12-01T03:00:00+00:00"},
+    ]
+    closure = {r["receipt_id"]: {"reason": "x"} for r in hist}
+    with patch.object(putaway.db, "list_history", return_value=hist), \
+         patch.object(putaway.db_v2, "list_putaway_closures", return_value=closure):
+        out = putaway.queue_payload()["receipts"]
+    assert (out[0]["vendor_billno"], out[0]["receive_date"], out[0]["pimas_billno"]) == ("INV-9", "2026-12-03", "BN1")
+    assert (out[1]["vendor_billno"], out[1]["receive_date"]) == ("", "2026-12-01")
+
+
+def test_putaway_page_has_date_filter_and_single_line_bill():
+    from app.routers.hq_putaway import _PAGE_HTML
+
+    for token in ('id="dm"', 'id="d1"', 'id="d2"', "ทุกวันที่", "วันที่รับสินค้าเข้า", "vendor_billno", "inDateFilter"):
+        assert token in _PAGE_HTML

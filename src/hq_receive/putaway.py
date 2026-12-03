@@ -94,6 +94,18 @@ def _stored_for_receipt(receipt_id: str) -> dict[Any, float]:
     return totals
 
 
+def _received_date(row: dict[str, Any]) -> str:
+    """ISO date (YYYY-MM-DD) the goods were received; same fallback as the receive history tab."""
+    return str(row.get("receive_date") or row.get("confirmed_at") or row.get("updated_at") or "")[:10]
+
+
+def _bill_fields(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "vendor_billno": str(row.get("vendor_billno") or "").strip(),
+        "receive_date": _received_date(row),
+    }
+
+
 def queue_payload() -> dict[str, Any]:
     """Rollup for the Service 2 top bar + putaway list.
 
@@ -115,6 +127,7 @@ def queue_payload() -> dict[str, Any]:
                 "vendor_acctno": r.get("vendor_acctno"),
                 "vendor_name": r.get("vendor_name"),
                 "pimas_billno": r.get("pimas_billno"),
+                **_bill_fields(r),
                 "storable_qty": 0.0,
                 "stored_qty": 0.0,
                 "stage": "closed",
@@ -149,6 +162,7 @@ def queue_payload() -> dict[str, Any]:
             "vendor_acctno": r.get("vendor_acctno"),
             "vendor_name": r.get("vendor_name"),
             "pimas_billno": r.get("pimas_billno"),
+            **_bill_fields(r),
             "storable_qty": storable,
             "stored_qty": stored,
             "stage": stage,

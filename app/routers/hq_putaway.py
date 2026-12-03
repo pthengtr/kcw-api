@@ -47,6 +47,9 @@ header p{margin:2px 0 0;font-size:13px;opacity:.92}
 .card.on{border-color:#8B632F;background:#8B632F;color:#FFFFFF}
 .card.on span{color:#FFFFFF;opacity:.92}
 #q{width:100%;box-sizing:border-box;border:1px solid #d0d5dd;border-radius:10px;padding:8px 11px;margin-bottom:10px;font:inherit;background:#fff}
+.df{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;font-size:13px;color:#475569}
+.df select,.df input{border:1px solid #d0d5dd;border-radius:10px;padding:6px 9px;font:inherit;background:#fff}
+.nw{white-space:nowrap}
 .tw{overflow-x:auto;background:#FFFFFF;border:1px solid #dbe3ef;border-radius:12px}
 .tbl{width:100%;border-collapse:collapse;font-size:13px}
 .tbl th,.tbl td{padding:6px 10px;text-align:left;border-bottom:1px solid #eef1f6}
@@ -70,6 +73,9 @@ button{border:0;border-radius:10px;padding:10px 14px;background:#8B632F;color:#F
 <div id="listWrap">
 <div id="bar" class="cards"></div>
 <input id="q" type="search" placeholder="ค้นหาเลขที่บิล / รหัสบริษัท" autocomplete="off"/>
+<div class="df"><label for="dm">วันที่รับสินค้า</label>
+<select id="dm"><option value="all">ทุกวันที่</option><option value="day">วันเดียว</option><option value="range">ช่วงวันที่</option></select>
+<span id="dwrap" style="display:none"><input id="d1" type="date"/><span id="dto" style="display:none"> ถึง <input id="d2" type="date"/></span></span></div>
 <div id="list"><div class="panel">กำลังโหลด...</div></div>
 </div>
 <div id="detail" style="display:none"></div>
@@ -120,14 +126,26 @@ async function uploadPhoto(input){
 }
 const TABS=[['print','รอพิมพ์'],['store','รอเก็บ'],['history','ประวัติ']];
 const TAB_OF={waiting_print:'print',waiting_store:'store',partial:'store',done:'history',closed:'history'};
-const Q={rows:[],tab:'store',q:'',sort:{key:'bill',dir:'desc'}};
+const Q={rows:[],tab:'store',q:'',dm:'all',d1:'',d2:'',sort:{key:'bill',dir:'desc'}};
 function fq(n){n=Number(n)||0;return String(Math.round(n*1000)/1000);}
 const SORT_VAL={
-  bill:r=>String(r.pimas_billno||r.short_id||'').toLowerCase(),
+  bill:r=>billNo(r).toLowerCase(),
+  date:r=>String(r.receive_date||''),
   vendor:r=>String(r.vendor_acctno||r.vendor_name||'').toLowerCase(),
   status:r=>(STAGE_TH[r.stage]||r.stage||''),
   qty:r=>Number(r.storable_qty)>0?Number(r.stored_qty)/Number(r.storable_qty):0
 };
+// Show the AP (vendor) bill number; fall back to the BN number when there is none.
+function billNo(r){return String(r.vendor_billno||'').trim()||String(r.pimas_billno||r.short_id||String(r.receipt_id||'').slice(0,8));}
+function fmtDate(iso){const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso||''));return m?m[3]+'/'+m[2]+'/'+m[1]:'-';}
+function inDateFilter(r){
+  if(Q.dm==='all'||!Q.d1)return true;
+  const d=String(r.receive_date||'');
+  if(!d)return false;
+  if(Q.dm==='day')return d===Q.d1;
+  const lo=Q.d2&&Q.d2<Q.d1?Q.d2:Q.d1,hi=Q.d2?(Q.d2<Q.d1?Q.d1:Q.d2):'';
+  return d>=lo&&(!hi||d<=hi);
+}
 function statusText(r){
   if(r.stage==='closed')return 'ปิดงานแล้ว'+(r.closed_reason?' · '+r.closed_reason:'');
   return STAGE_TH[r.stage]||r.stage||'';
@@ -135,7 +153,8 @@ function statusText(r){
 function visibleRows(){
   const q=Q.q.trim().toLowerCase();
   let rows=Q.rows.filter(r=>TAB_OF[r.stage]===Q.tab);
-  if(q)rows=rows.filter(r=>[r.pimas_billno,r.vendor_acctno].join(' ').toLowerCase().includes(q));
+  rows=rows.filter(inDateFilter);
+  if(q)rows=rows.filter(r=>[r.vendor_billno,r.pimas_billno,r.short_id,r.vendor_acctno].join(' ').toLowerCase().includes(q));
   const sign=Q.sort.dir==='desc'?-1:1,val=SORT_VAL[Q.sort.key]||SORT_VAL.bill;
   rows.sort((a,b)=>{const x=val(a),y=val(b);return sign*(x<y?-1:x>y?1:0);});
   return rows;
@@ -148,8 +167,8 @@ function renderCards(){
 function renderRows(){
   const rows=visibleRows(),s=Q.sort;
   const th=(k,l,cls)=>`<th class="sortable${cls?' '+cls:''}" data-sort="${k}">${l}<span class="sort-arrow">${s.key===k?(s.dir==='desc'?'↓':'↑'):''}</span></th>`;
-  const body=rows.map(r=>`<tr class="rc" data-rid="${esc(r.receipt_id)}"><td><b style="word-break:break-all">${esc(r.pimas_billno||r.short_id||String(r.receipt_id).slice(0,8))}</b></td><td>${esc(r.vendor_acctno||r.vendor_name)}</td><td>${esc(statusText(r))}</td><td class="num">${r.stage==='closed'?'-':fq(r.stored_qty)+'/'+fq(r.storable_qty)}</td></tr>`).join('');
-  document.getElementById('list').innerHTML=`<div class="tw"><table class="tbl"><thead><tr>${th('bill','เลขที่บิล')}${th('vendor','รหัสบริษัท')}${th('status','สถานะ')}${th('qty','เก็บแล้ว/ทั้งหมด','num')}</tr></thead><tbody>${body||'<tr><td colspan="4" style="text-align:center;color:#64748b">ไม่มีรายการ</td></tr>'}</tbody></table></div>`;
+  const body=rows.map(r=>`<tr class="rc" data-rid="${esc(r.receipt_id)}"><td class="nw"><b>${esc(billNo(r))}</b></td><td class="nw">${esc(fmtDate(r.receive_date))}</td><td>${esc(r.vendor_acctno||r.vendor_name)}</td><td>${esc(statusText(r))}</td><td class="num">${r.stage==='closed'?'-':fq(r.stored_qty)+'/'+fq(r.storable_qty)}</td></tr>`).join('');
+  document.getElementById('list').innerHTML=`<div class="tw"><table class="tbl"><thead><tr>${th('bill','เลขที่บิล')}${th('date','วันที่รับสินค้าเข้า')}${th('vendor','รหัสบริษัท')}${th('status','สถานะ')}${th('qty','เก็บแล้ว/ทั้งหมด','num')}</tr></thead><tbody>${body||'<tr><td colspan="5" style="text-align:center;color:#64748b">ไม่มีรายการ</td></tr>'}</tbody></table></div>`;
 }
 function render(){renderCards();renderRows();}
 async function load(){
@@ -170,7 +189,7 @@ async function openReceipt(rid){
     const d=await api('/receipts/'+encodeURIComponent(rid));
     const rc=d.receipt||{};
     const rows=(d.lines||[]).filter(l=>String(l.status||'ok').toLowerCase()!=='hold'&&(l.storable_qty||0)>0).map(l=>`<div class="panel ln" data-line="${esc(l.line_no)}" data-bcode="${esc(l.bcode)}"><div style="display:flex;gap:10px;align-items:flex-start"><div class="ph" style="flex:0 0 84px;text-align:center">${photoHtml(l.photo)}</div><div style="flex:1;min-width:0"><b>${esc(l.bcode)}</b> ${esc(l.descr)}</div></div><div style="height:6px"></div>เก็บแล้ว ${l.stored_qty} / ${l.storable_qty} · เหลือ ${l.remaining_qty}`+(l.remaining_qty>0&&!d.closure?`<div style="margin-top:8px"><input class="q" type="number" min="0" step="any" value="${l.remaining_qty}" style="width:80px;padding:8px"/> <input class="loc" maxlength="10" placeholder="ตำแหน่ง (กรอกถ้ายังไม่มี)" value="${esc(l.location1)}" style="width:140px;padding:8px"/> <button class="st">จัดเก็บ</button></div>`:' · ✓')+`</div>`).join('');
-    box.innerHTML=`<div class="panel"><button id="back">← กลับ</button> <b>${esc(rc.short_id||rid)}</b> ${esc(rc.vendor_name)} · ${esc(rc.pimas_billno)}</div>`+(d.closure?`<div class="panel">ปิดงานแล้ว: ${esc(d.closure.reason)}</div>`:'')+(rows||'<div class="panel">ไม่มีรายการให้จัดเก็บ</div>');
+    box.innerHTML=`<div class="panel"><button id="back">← กลับ</button> <b>${esc(rc.short_id||rid)}</b> ${esc(rc.vendor_name)} · ${esc(String(rc.vendor_billno||'').trim()||rc.pimas_billno)}</div>`+(d.closure?`<div class="panel">ปิดงานแล้ว: ${esc(d.closure.reason)}</div>`:'')+(rows||'<div class="panel">ไม่มีรายการให้จัดเก็บ</div>');
     document.getElementById('back').onclick=showList;
     box.dataset.rid=rid;
   }catch(e){
@@ -200,11 +219,20 @@ document.addEventListener('click',async ev=>{
   if(sh){
     const k=sh.dataset.sort;
     if(Q.sort.key===k)Q.sort.dir=Q.sort.dir==='asc'?'desc':'asc';
-    else{Q.sort.key=k;Q.sort.dir=(k==='bill')?'desc':'asc';}
+    else{Q.sort.key=k;Q.sort.dir=(k==='bill'||k==='date')?'desc':'asc';}
     renderRows();return;
   }
   const rc=t.closest&&t.closest('.rc');
   if(rc)openReceipt(rc.dataset.rid);
+});
+function syncDateUi(){
+  document.getElementById('dwrap').style.display=Q.dm==='all'?'none':'';
+  document.getElementById('dto').style.display=Q.dm==='range'?'':'none';
+}
+document.addEventListener('change',ev=>{
+  const id=ev.target&&ev.target.id;
+  if(id==='dm'){Q.dm=ev.target.value;if(Q.dm==='all'){Q.d1='';Q.d2='';}syncDateUi();renderRows();}
+  else if(id==='d1'||id==='d2'){Q[id]=ev.target.value||'';renderRows();}
 });
 document.addEventListener('input',ev=>{
   if(ev.target&&ev.target.id==='q'){Q.q=ev.target.value||'';renderRows();}
