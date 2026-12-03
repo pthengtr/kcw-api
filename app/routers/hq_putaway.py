@@ -70,7 +70,7 @@ async function openReceipt(rid){
   try{
     const d=await api('/receipts/'+encodeURIComponent(rid));
     const rc=d.receipt||{};
-    const rows=(d.lines||[]).filter(l=>String(l.status||'ok').toLowerCase()!=='hold'&&(l.storable_qty||0)>0).map(l=>`<div class="panel ln" data-line="${esc(l.line_no)}"><b>${esc(l.bcode)}</b> ${esc(l.descr)}<br/>เก็บแล้ว ${l.stored_qty} / ${l.storable_qty} · เหลือ ${l.remaining_qty}`+(l.remaining_qty>0?`<div style="margin-top:8px"><input class="q" type="number" min="0" step="any" value="${l.remaining_qty}" style="width:80px;padding:8px"/> <input class="loc" maxlength="10" placeholder="ตำแหน่ง" value="${esc(l.location1)}" style="width:100px;padding:8px"/> <button class="st">จัดเก็บ</button></div>`:' · ✓')+`</div>`).join('');
+    const rows=(d.lines||[]).filter(l=>String(l.status||'ok').toLowerCase()!=='hold'&&(l.storable_qty||0)>0).map(l=>`<div class="panel ln" data-line="${esc(l.line_no)}"><b>${esc(l.bcode)}</b> ${esc(l.descr)}<br/>เก็บแล้ว ${l.stored_qty} / ${l.storable_qty} · เหลือ ${l.remaining_qty}`+(l.remaining_qty>0?`<div style="margin-top:8px"><input class="q" type="number" min="0" step="any" value="${l.remaining_qty}" style="width:80px;padding:8px"/> <input class="loc" maxlength="10" placeholder="ตำแหน่ง (กรอกถ้ายังไม่มี)" value="${esc(l.location1)}" style="width:140px;padding:8px"/> <button class="st">จัดเก็บ</button></div>`:' · ✓')+`</div>`).join('');
     box.innerHTML=`<div class="panel"><button id="back">← กลับ</button> <b>${esc(rc.short_id||rid)}</b> ${esc(rc.vendor_name)} · ${esc(rc.pimas_billno)}</div>`+(rows||'<div class="panel">ไม่มีรายการให้จัดเก็บ</div>');
     document.getElementById('back').onclick=showList;
     box.dataset.rid=rid;

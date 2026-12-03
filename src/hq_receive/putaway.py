@@ -11,6 +11,40 @@ from typing import Any
 from src.hq_receive import db, db_v2
 from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.rules import line_stock_qty
+from src.stock_check import parts9 as _parts9
+from src.stock_check.config import get_stock_check_settings
+
+
+def _current_locations(bcodes: list[str]) -> dict[str, str]:
+    """Latest HQ ICMAS.LOCATION1 per bcode (best effort; empty map if PARTS9 is unreachable)."""
+    codes = [str(b).strip() for b in bcodes if str(b or "").strip()]
+    if not codes:
+        return {}
+    try:
+        return {p.bcode: p.location1 for p in _parts9.get_products_by_bcodes(codes)}
+    except Exception:  # noqa: BLE001 - location default is optional; never block putaway view
+        return {}
+
+
+def _sync_product_location(bcode: str, location1: str) -> None:
+    """Write a changed/added location back to ICMAS, same rules as stock-check update_location.
+
+    Only LOCATION1 is touched (never stock). Blank input never clears an existing location.
+    """
+    new_loc = _parts9.normalize_location1(location1)
+    if not new_loc:
+        return
+    product = _parts9.get_product_by_bcode(bcode)
+    if not product:
+        raise HqReceiveError("product_not_found", "ไม่พบสินค้าในข้อมูลสินค้าหลัก")
+    if new_loc == (product.location1 or "").strip():
+        return
+    if not get_stock_check_settings().pos_mssql_writer_username:
+        raise HqReceiveError("no_writer", "ยังไม่ได้ตั้งค่า writer สำหรับแก้ Location")
+    try:
+        _parts9.update_product_location(product.bcode, location1=new_loc)
+    except (ValueError, RuntimeError) as exc:
+        raise HqReceiveError("location_update_failed", str(exc)) from exc
 
 
 def _storable_for_line(line: dict[str, Any]) -> float:
@@ -81,12 +115,15 @@ def detail_payload(receipt_id: str) -> dict[str, Any]:
     receipt = db.get_receipt(receipt_id)
     stored_map = _stored_for_receipt(receipt_id)
     lines = []
+    current = _current_locations([str(ln.get("bcode") or "") for ln in receipt.get("lines") or []])
     for ln in receipt.get("lines") or []:
         key = (receipt_id, int(ln.get("line_no") or 0))
         storable = _storable_for_line(ln)
         stored = stored_map.get(key, 0.0)
+        bcode = str(ln.get("bcode") or "").strip()
         lines.append({
             **ln,
+            "location1": current.get(bcode) or ln.get("location1") or "",
             "storable_qty": storable,
             "stored_qty": stored,
             "remaining_qty": max(0.0, storable - stored),
@@ -113,11 +150,16 @@ def confirm_store(*, receipt_id: str, line_no: int, qty_stored: float,
         raise HqReceiveError("bad_qty", "จำนวนจัดเก็บต้องมากกว่า 0")
     if already + qty > storable + 1e-9:
         raise HqReceiveError("over_store", "จำนวนจัดเก็บเกินยอดค้างจัดเก็บ")
-    loc = (location1 or target.get("location1") or "")[:10] or None
+    bcode = str(target.get("bcode") or "")
+    if location1 is not None and str(location1).strip():
+        loc = _parts9.normalize_location1(location1) or None
+        _sync_product_location(bcode, loc or "")
+    else:
+        loc = (_current_locations([bcode]).get(bcode.strip()) or target.get("location1") or "")[:10] or None
     return db_v2.save_putaway({
         "receipt_id": str(receipt_id),
         "line_no": int(line_no),
-        "bcode": str(target.get("bcode") or ""),
+        "bcode": bcode,
         "qty_stored": qty,
         "location1": loc,
         "stored_by": (stored_by or "")[:80],
