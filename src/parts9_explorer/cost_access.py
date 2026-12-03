@@ -1,4 +1,4 @@
-"""Cost figures in the explorer are visible to LINE access_group admin only."""
+"""Cost figures in the explorer are visible to LINE access_group admin and exec only."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import logging
 from typing import Any
 
 log = logging.getLogger(__name__)
+
+_COST_ACCESS_GROUPS = frozenset({"admin", "exec"})
 
 _INSIGHT_COST_KEYS = frozenset(
     {
@@ -56,7 +58,7 @@ def can_see_explorer_cost(line_user_id: str | None) -> bool:
         log.exception("explorer cost access lookup failed")
         return False
     group = ((access or {}).get("access_group") or "").strip().lower()
-    return group == "admin"
+    return group in _COST_ACCESS_GROUPS
 
 
 def redact_insight(payload: dict[str, Any] | None) -> dict[str, Any] | None:
