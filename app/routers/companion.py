@@ -74,6 +74,7 @@ def _http_error(
         "voucher_already_completed",
         "not_pendingapproval",
         "already_cancelled",
+        "bill_canceled",
     }:
         status = 409
     elif exc.code in {

@@ -156,6 +156,23 @@ def list_active_payment_attempts(engine: Engine) -> list[dict[str, Any]]:
     return [_row_to_attempt(row) for row in rows]
 
 
+def list_successful_attempts_for_biz_day(
+    engine: Engine, biz_day: Any
+) -> list[dict[str, Any]]:
+    sql = text(
+        """
+        select *
+        from tiger_pay.payment_attempt
+        where status = 'success'
+          and (timezone('Asia/Bangkok', created_at))::date = :biz_day
+        order by created_at asc
+        """
+    )
+    with engine.connect() as conn:
+        rows = conn.execute(sql, {"biz_day": biz_day}).all()
+    return [_row_to_attempt(row) for row in rows]
+
+
 def list_unknown_attempts_with_tiger_id(
     engine: Engine,
     *,

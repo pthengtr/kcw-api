@@ -11,7 +11,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.engine import Engine
 
 from src.companion.bill_mapping import BANGKOK_TZ
-from src.companion.bills import get_open_bill, list_cn_bills, list_open_bills
+from src.companion.bills import (
+    get_open_bill,
+    list_canceled_bill_ids,
+    list_cn_bills,
+    list_open_bills,
+)
 from src.tiger_pay import cloud_qr_repos, external_transfer_repos, repos
 from src.tiger_pay import voucher_repos
 from src.tiger_pay.cloud_qr_service import (
@@ -274,6 +279,16 @@ def list_bills_with_payment_status(
     orphan_vouchers = _orphan_voucher_bill_rows(engine, seen_ids)
     results.extend(orphan_vouchers)
 
+    # Part9-canceled bills drop off the list above; cancel their unpaid Tiger
+    # requests and keep paid ones visible (flagged) for review.
+    seen_ids = {str(row.get("id")) for row in results}
+    canceled_review = [
+        row
+        for row in reconcile_canceled_pos_bills(engine)
+        if str(row.get("id")) not in seen_ids
+    ]
+    results.extend(canceled_review)
+
     results.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
     # Collect + CN each use TOP(limit); without a combined cap the UI dropdown
     # (e.g. 10) can show ~2× that many rows. Paid non-KCN vouchers stay visible
@@ -282,7 +297,7 @@ def list_bills_with_payment_status(
     if cap is not None:
         kept = results[:cap]
         kept_ids = {str(row.get("id")) for row in kept}
-        for row in orphan_vouchers:
+        for row in [*orphan_vouchers, *canceled_review]:
             if str(row.get("id")) not in kept_ids:
                 kept.append(row)
         results = kept
@@ -335,6 +350,162 @@ def _orphan_voucher_bill_rows(
                 "submitted_by": attempt.get("submitted_by"),
                 "submitted_by_name": attempt.get("submitted_by_name"),
             }
+        )
+    return rows
+
+
+POS_BILL_CANCELED_PAID_WARNING = (
+    "บิลถูกยกเลิกใน PARTS9 แต่มีการชำระเงินแล้ว — กรุณาตรวจสอบ/คืนเงิน"
+)
+POS_BILL_CANCELED_CANCEL_FAILED_WARNING = (
+    "บิลถูกยกเลิกใน PARTS9 แต่ยกเลิกคำขอชำระเงินไม่สำเร็จ — กรุณาตรวจสอบที่ตู้ Tiger"
+)
+_warned_canceled_bills: set[str] = set()
+
+
+def _canceled_bill_review_row(
+    *,
+    bill_id: str,
+    source: str,
+    row: dict[str, Any],
+    warning: str,
+) -> dict[str, Any]:
+    """History row for a Part9-canceled bill that still has a Tiger payment."""
+    status = str(row.get("status") or "")
+    if source == "cloud_qr":
+        payment_type = CLOUD_QR_PAYMENT_TYPE
+        active = cloud_qr_repos.is_cloud_qr_active_status(status)
+        payment_no = row.get("ref1")
+        payment_id = None
+    else:
+        payment_type = payment_type_from_attempt(row)
+        active = is_active_status(status)
+        payment_no = row.get("tiger_payment_no")
+        payment_id = row.get("tiger_payment_id")
+    return {
+        "id": bill_id,
+        "bill_number": row.get("pos_bill_number"),
+        "amount": float(row.get("amount") or 0),
+        "created_at": row.get("created_at"),
+        "pos_status": "canceled",
+        "salesperson": row.get("submitted_by_name"),
+        "kind": "collect",
+        "canceled": True,
+        "cancel_warning": warning,
+        "tiger_payment_status": status or None,
+        "tiger_payment_no": payment_no,
+        "tiger_payment_id": payment_id,
+        "payment_attempt_id": row.get("id"),
+        "payment_attempt_active": active,
+        "payment_type": payment_type,
+        "voucher": None,
+        "submitted_by": row.get("submitted_by"),
+        "submitted_by_name": row.get("submitted_by_name"),
+    }
+
+
+def reconcile_canceled_pos_bills(
+    engine: Engine,
+    *,
+    open_api: TigerPayOpenApiClient | None = None,
+) -> list[dict[str, Any]]:
+    """Re-check Part9 status for bills that already have a Tiger payment row.
+
+    * Unpaid (active) cash/QR requests on a canceled bill are cancelled.
+    * Paid (success) payments stay in history and are returned as flagged rows
+      so staff verify the refund.
+    * Requests that could not be cancelled are returned flagged too, so the
+      till does not lose sight of an open payment.
+
+    Returns the rows to merge into the companion bill list. Never raises.
+    """
+    try:
+        today = datetime.now(BANGKOK_TZ).date()
+        candidates: list[tuple[str, dict[str, Any]]] = []
+        candidates += [
+            ("attempt", r) for r in repos.list_successful_attempts_for_biz_day(engine, today)
+        ]
+        candidates += [
+            ("cloud_qr", r)
+            for r in cloud_qr_repos.list_successful_cloud_qr_for_biz_day(engine, today)
+        ]
+        candidates += [
+            ("attempt", r)
+            for r in repos.list_active_payment_attempts(engine)
+            if str(r.get("status")) != "cancelling"
+        ]
+        candidates += [
+            ("cloud_qr", r) for r in cloud_qr_repos.list_active_cloud_qr_payments(engine)
+        ]
+        bill_ids = sorted({str(r.get("pos_bill_id") or "") for _, r in candidates} - {""})
+        if not bill_ids:
+            return []
+        canceled_ids = list_canceled_bill_ids(bill_ids)
+    except Exception:
+        logger.exception("Failed re-checking Part9 canceled bills for Tiger payments")
+        return []
+    if not canceled_ids:
+        return []
+
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for source, row in candidates:
+        bill_id = str(row.get("pos_bill_id") or "")
+        if bill_id not in canceled_ids or bill_id in seen:
+            continue
+        status = str(row.get("status") or "")
+        paid = status in {"success", "C"}
+        warning = POS_BILL_CANCELED_PAID_WARNING
+        if not paid:
+            try:
+                if source == "cloud_qr":
+                    cancel_cloud_qr_payment(engine, str(row["id"]))
+                else:
+                    cancel_payment_attempt(
+                        engine,
+                        str(row["id"]),
+                        open_api=open_api,
+                        submitted_by=None,
+                        submitted_by_name=None,
+                    )
+                logger.warning(
+                    "cancelled unpaid Tiger payment for Part9-canceled bill %s (%s)",
+                    row.get("pos_bill_number"),
+                    row.get("id"),
+                )
+                continue
+            except Exception:
+                logger.exception(
+                    "failed cancelling Tiger payment %s for canceled bill %s",
+                    row.get("id"),
+                    row.get("pos_bill_number"),
+                )
+                warning = POS_BILL_CANCELED_CANCEL_FAILED_WARNING
+        elif bill_id not in _warned_canceled_bills:
+            _warned_canceled_bills.add(bill_id)
+            logger.warning(
+                "PAID Tiger payment on Part9-canceled bill %s (%s, amount=%s) — needs review",
+                row.get("pos_bill_number"),
+                row.get("id"),
+                row.get("amount"),
+            )
+            if source == "attempt":
+                try:
+                    repos.insert_payment_event(
+                        engine,
+                        payment_attempt_id=str(row["id"]),
+                        source="api",
+                        status=status,
+                        payload={"action": "pos_bill_canceled_after_paid"},
+                        event_key=f"api:pos_bill_canceled_after_paid:{row['id']}",
+                    )
+                except Exception:
+                    logger.exception("failed recording canceled-after-paid event")
+        seen.add(bill_id)
+        rows.append(
+            _canceled_bill_review_row(
+                bill_id=bill_id, source=source, row=row, warning=warning
+            )
         )
     return rows
 
@@ -723,6 +894,11 @@ def send_payment_for_bill(
         bill = get_open_bill(pos_bill_id)
         if bill is None:
             raise PaymentServiceError("POS bill not found", code="bill_not_found")
+        if bill.canceled:
+            raise PaymentServiceError(
+                "บิลนี้ถูกยกเลิกใน PARTS9 แล้ว ห้ามส่งยอดหรือสร้าง QR",
+                code="bill_canceled",
+            )
         if bill.kind == "payout":
             raise PaymentServiceError(
                 "CN payout bills use voucher cash-return, not payment",

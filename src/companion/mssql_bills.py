@@ -6,10 +6,11 @@ from functools import lru_cache
 from urllib.parse import quote_plus
 
 import pandas as pd
-from sqlalchemy import create_engine, text
+from sqlalchemy import bindparam, create_engine, text
 from sqlalchemy.engine import Engine
 
 from src.companion.bill_mapping import (
+    OPTIONAL_STATUS_COLUMNS,
     OPTIONAL_TENDER_COLUMNS,
     REQUIRED_COLUMNS,
     frames_to_bills,
@@ -66,12 +67,19 @@ def _select_columns_sql() -> str:
     # Same shape as the SIMAS CSV export; SALE is optional at the app layer
     # but expected on the bill-header table/view (NULL is fine).
     # CASHAMT/CHKAMT drive Companion cash vs QR list split (Part9 tender).
-    cols = list(REQUIRED_COLUMNS) + ["SALE"] + list(OPTIONAL_TENDER_COLUMNS)
+    cols = (
+        list(REQUIRED_COLUMNS)
+        + ["SALE"]
+        + list(OPTIONAL_TENDER_COLUMNS)
+        + list(OPTIONAL_STATUS_COLUMNS)
+    )
     return ", ".join(f"[{c}]" for c in cols)
 
 
 def _base_where_sql(*, today_only: bool, payout: bool = False) -> str:
     clauses = [
+        # Voided in Part9 — never list as unsent / returnable.
+        "UPPER(LTRIM(RTRIM(COALESCE([CANCELED], '')))) <> 'Y'",
         "UPPER(LTRIM(RTRIM(COALESCE([BILLNO], '')))) NOT LIKE 'TF%'",
         "UPPER(LTRIM(RTRIM(COALESCE([BILLNO], '')))) NOT LIKE 'SA%'",
         "UPPER(LTRIM(RTRIM(COALESCE([BILLNO], '')))) NOT LIKE '3SA%'",
@@ -192,3 +200,34 @@ def get_mssql_bill(
     if frame.empty:
         return None
     return row_to_bill(frame.iloc[0])
+
+
+def list_mssql_canceled_bill_ids(
+    pos_bill_ids: list[str],
+    settings: CompanionBillSettings | None = None,
+    *,
+    engine: Engine | None = None,
+) -> set[str]:
+    """Subset of ``pos_bill_ids`` that Part9 now marks CANCELED = 'Y'."""
+    ids = [str(i).strip() for i in pos_bill_ids if str(i).strip()]
+    if not ids:
+        return set()
+    settings = settings or get_companion_bill_settings()
+    if not settings.pos_mssql_bills_table:
+        raise ValueError("POS_MSSQL_BILLS_TABLE is required when POS_BILL_SOURCE=mssql")
+
+    table_sql = _quote_table_name(settings.pos_mssql_bills_table)
+    sql = text(
+        f"""
+        SELECT LTRIM(RTRIM(CONVERT(varchar(64), [ID]))) AS [ID]
+        FROM {table_sql}
+        WHERE LTRIM(RTRIM(CONVERT(varchar(64), [ID]))) IN :ids
+          AND UPPER(LTRIM(RTRIM(COALESCE([CANCELED], '')))) = 'Y'
+        """
+    ).bindparams(bindparam("ids", expanding=True))
+
+    eng = engine or get_mssql_engine()
+    frame = pd.read_sql(sql, eng, params={"ids": ids})
+    if frame.empty:
+        return set()
+    return {str(v).strip() for v in frame["ID"].tolist()}
