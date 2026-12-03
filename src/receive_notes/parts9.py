@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -48,6 +49,25 @@ def _format_bill_rows(rows) -> list[dict[str, Any]]:
             item["AFTERTAX"] = _to_float(item.get("AFTERTAX"))
         out.append(item)
     return out
+
+
+def _natural_key(value: Any) -> list[tuple[int, Any]]:
+    parts = re.split(r"(\d+)", str(value or "").strip())
+    return [(0, int(p)) if p.isdigit() else (1, p) for p in parts if p != ""]
+
+
+def sort_bills_for_display(bills: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Display/print order: BILLDATE oldest first, then BILLNO ascending.
+
+    Presentation only: callers that allocate amounts keep their own order.
+    """
+    return sorted(
+        bills,
+        key=lambda b: (
+            str(b.get("BILLDATE") or "")[:10],
+            _natural_key(b.get("BILLNO")),
+        ),
+    )
 
 
 def search_debtors(site: str, q: str, *, limit: int = 30) -> list[dict[str, Any]]:

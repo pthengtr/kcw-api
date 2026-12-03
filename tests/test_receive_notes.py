@@ -10,7 +10,7 @@ from src.receive_notes.company_banks import (
     resolve_company_receive_account,
 )
 from src.receive_notes.noteno import buddhist_yymm, note_stem
-from src.receive_notes.parts9 import infer_settle_method
+from src.receive_notes.parts9 import infer_settle_method, sort_bills_for_display
 from src.receive_notes.tiger import ar_pos_bill_id, is_ar_pos_bill_id, receipt_id_from_pos_bill_id
 from src.receive_notes.writer import voucher_stem
 from src.staff_shell.catalog import get_service
@@ -1214,3 +1214,13 @@ def test_billing_note_print_footer_has_three_sign_boxes():
     assert blank.count('<span class="line"></span>') == 9
     assert "ผู้ใช้ปัจจุบัน" not in blank
     assert "A &amp; B &lt;C&gt;" in out["escaped"]
+
+
+def test_sort_bills_for_display_oldest_first_then_billno():
+    bills = [
+        {"BILLNO": "IV10", "BILLDATE": "2026-02-01"},
+        {"BILLNO": "IV9", "BILLDATE": "2026-02-01"},
+        {"BILLNO": "IV99", "BILLDATE": "2026-01-15"},
+        {"BILLNO": "IV2", "BILLDATE": "2026-03-01"},
+    ]
+    assert [b["BILLNO"] for b in sort_bills_for_display(bills)] == ["IV99", "IV9", "IV10", "IV2"]
