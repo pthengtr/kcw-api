@@ -3,6 +3,8 @@ from __future__ import annotations
 import html as html_lib
 import json
 
+from src.parts9_explorer.product_form import PRODUCT_FORM_CSS, PRODUCT_FORM_JS
+
 APP = "kcw-hq-receive"
 SESSION_COOKIE = "kcw_hq_receive"
 
@@ -10,7 +12,9 @@ SESSION_COOKIE = "kcw_hq_receive"
 def page(*, user_name: str = "", write_enabled: bool = False) -> str:
     who = (user_name or "operator").strip()
     return (
-        _HTML.replace("__USER_JSON__", json.dumps(who, ensure_ascii=False))
+        _HTML.replace("/*__PRODUCT_FORM_CSS__*/", PRODUCT_FORM_CSS)
+        .replace("/*__PRODUCT_FORM_JS__*/", PRODUCT_FORM_JS)
+        .replace("__USER_JSON__", json.dumps(who, ensure_ascii=False))
         .replace("__USER__", html_lib.escape(who))
         .replace("__WRITE__", "true" if write_enabled else "false")
     )
@@ -80,6 +84,23 @@ dialog h3{margin:0 0 10px;font-size:16px}
 #photoOverlay{position:fixed;inset:0;z-index:40;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;padding:16px}
 #photoOverlay[hidden]{display:none}
 #photoOverlay img{max-width:min(92vw,28rem);max-height:80vh;border-radius:12px;background:#fff}
+.hit{display:grid;gap:6px}
+.hit .acts{display:flex;gap:6px;flex-wrap:wrap}
+.hit .acts button{padding:6px 10px;font-size:12px}
+#addProductDlg,#newProductDlg{max-width:40rem;max-height:92vh;overflow:auto}
+/* central PARTS9 product form (shared with the explorer) */
+.edit-grid{display:grid;gap:.45rem;grid-template-columns:1fr}
+@media (min-width:560px){.edit-grid{grid-template-columns:1fr 1fr}}
+.edit-grid .span2{grid-column:1 / -1}
+.edit-grid input,.edit-grid select,.edit-grid textarea{width:100%}
+.edit-msg{font-size:.8rem;margin:.35rem 0 0;min-height:1.1em}
+.edit-msg.ok{color:var(--green)}.edit-msg.err{color:var(--bad)}
+.field-lbl{font-size:12px;color:#475467}
+.copy-btn{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;background:transparent;color:var(--bronze);cursor:pointer}
+.copy-btn svg{width:14px;height:14px;pointer-events:none}
+.mini-btn{font-size:.76rem;padding:.28rem .5rem;line-height:1.2}
+/*__PRODUCT_FORM_CSS__*/
+:root{--acc:var(--bronze);--chip:#f2f4f7;--inset:#fff;--ok:var(--green);--down:var(--bad);--card:#fff}
 @media (max-width:720px){.grid{grid-template-columns:1fr}}
 </style>
 </head>
@@ -116,7 +137,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
       <div id="openPos" class="list"></div>
       <div class="bar" style="margin-top:10px">
         <button type="button" id="btnUsePos" disabled>ดึงรายการจาก PO ที่เลือก</button>
-        <button type="button" class="ghost" id="btnNewProduct">สร้างสินค้าใหม่</button>
+        <button type="button" class="ghost" id="btnNewProduct">+ เพิ่มสินค้า</button>
       </div>
       <details style="margin-top:12px">
         <summary class="meta" style="cursor:pointer">ตัวเลือก: อ่านหัวบิลจากรูป (ไม่ match สินค้า)</summary>
@@ -128,27 +149,29 @@ dialog h3{margin:0 0 10px;font-size:16px}
       </details>
     </div>
 
-    <dialog id="newProductDlg">
-      <h3>สร้างรหัสสินค้าใหม่</h3>
-      <div class="grid">
-        <label class="field"><span>รหัสสินค้า *</span><input id="npBcode" autocomplete="off"/></label>
-        <label class="field"><span>หน่วย</span><input id="npUi" value="ชิ้น"/></label>
-        <label class="field" style="grid-column:1/-1"><span>ชื่อสินค้า *</span><input id="npDescr"/></label>
-        <label class="field"><span>ยี่ห้อ</span><input id="npBrand"/></label>
-        <label class="field"><span>รุ่น</span><input id="npModel"/></label>
-        <label class="field"><span>เบอร์แท้</span><input id="npPcode"/></label>
-        <label class="field"><span>เบอร์โรงงาน</span><input id="npMcode"/></label>
-        <label class="field"><span>ที่เก็บ</span><input id="npLoc1" placeholder="LOCATION1" autocomplete="off"/></label>
-        <label class="field"><span>รหัสคุม</span><input id="npCode1" maxlength="1" placeholder="เช่น I / C / O" autocomplete="off"/></label>
-        <label class="field"><span>ราคา</span><input id="npPrice" inputmode="decimal" value="0"/></label>
-        <label class="field"><span>ค่า</span><input id="npCost" inputmode="decimal" value="0"/></label>
-        <label class="field"><span>จุดสั่ง (L)</span><input id="npQtymin" inputmode="decimal" value="0"/></label>
+    <dialog id="addProductDlg">
+      <h3>+ เพิ่มสินค้า</h3>
+      <p class="meta" id="apVendor" style="margin:0 0 8px"></p>
+      <div class="bar">
+        <input id="apQ" placeholder="ค้นหารหัส / ชื่อ / เบอร์ / ยี่ห้อ / รุ่น (ระบบเดียวกับ PARTS9)" style="flex:1" autocomplete="off"/>
+        <button type="button" id="apGo">ค้นหา</button>
       </div>
-      <div id="npErr" class="err" hidden></div>
+      <div id="apList" class="list"></div>
+      <div id="apMsg" class="edit-msg"></div>
       <div class="bar" style="margin-top:12px">
-        <button type="button" id="btnCreateProduct">สร้างแล้วใส่รายการ</button>
-        <button type="button" class="ghost" id="btnCancelProduct">ยกเลิก</button>
+        <button type="button" class="ghost" id="apCreate">สร้างสินค้าใหม่ (ยังไม่มีรหัส)</button>
+        <button type="button" class="ghost" id="apClose">เสร็จสิ้น</button>
       </div>
+    </dialog>
+
+    <dialog id="newProductDlg">
+      <h3>สร้างสินค้าใหม่ (PARTS9)</h3>
+      <div id="npHost"></div>
+      <div class="bar" style="margin-top:12px">
+        <button type="button" id="npSave">สร้างและเพิ่มเข้าบิล</button>
+        <button type="button" class="ghost" id="npCancel">ยกเลิก</button>
+      </div>
+      <div class="edit-msg" id="npMsg"></div>
     </dialog>
 
     <dialog id="editProductDlg">
@@ -209,7 +232,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
         จำนวนตามบิล ≠ รับจริง — เลือกว่าจะทำใบลดหนี้ / รอของตามมา / เปลี่ยนสินค้า
       </div>
       <div class="bar" style="margin-top:10px;margin-bottom:0">
-        <button type="button" class="ghost" id="btnDraftNewProduct">+ สินค้าใหม่</button>
+        <button type="button" class="ghost" id="btnDraftNewProduct">+ เพิ่มสินค้า</button>
         <span class="meta" style="flex:1">คีย์ราคา/หน่วย หรือยอดรวมต่อรายการก็ได้ — ระบบคำนวณทุน/หน่วยหลังหักส่วนลดและถอด VAT ให้</span>
       </div>
       <div style="overflow:auto;margin-top:10px">
@@ -314,6 +337,7 @@ const state = {
   pimasBillno: null,
   stickerSource: [],
   editIdx: null,
+  addHits: [],
   acceptRounding: false,
   confirmed: false,
 };
@@ -671,8 +695,12 @@ async function useSelectedPos(){
   try{
     const data = await api('/open-lines?acctno=' + encodeURIComponent(state.vendor.acctno) + '&po=' + po);
     state.openLines = data.lines || [];
-    state.draftLines = state.openLines.map(lineFromOpen);
-    if(state.confirmed){ state.receiptId = null; state.pimasBillno = null; resetConfirmedState(); }
+    if(state.confirmed){ state.draftLines = []; state.receiptId = null; state.pimasBillno = null; resetConfirmedState(); }
+    /* keep items added via + เพิ่มสินค้า (in-PO and off-PO) next to the pulled PO lines */
+    const kept = state.draftLines.filter(l => l.manual);
+    const pulled = state.openLines.map(lineFromOpen)
+      .filter(l => !kept.some(k => k.iclow_id && Number(k.iclow_id) === Number(l.iclow_id)));
+    state.draftLines = pulled.concat(kept);
     if(!state.draftLines.length){
       showBanner('PO ที่เลือกไม่มีรายการค้างรับ', true);
       return;
@@ -682,62 +710,192 @@ async function useSelectedPos(){
   }catch(e){ showBanner(e.message||String(e), true); }
 }
 
-function openNewProductDlg(){
-  if(!state.vendor){ showBanner('เลือกเจ้าหนี้ก่อน', true); return; }
-  el('npErr').hidden = true;
-  el('npBcode').value = '';
-  el('npDescr').value = '';
-  el('npUi').value = 'ชิ้น';
-  el('npBrand').value = '';
-  el('npModel').value = '';
-  el('npPcode').value = '';
-  el('npMcode').value = '';
-  el('npLoc1').value = '';
-  el('npCode1').value = '';
-  el('npPrice').value = '0';
-  el('npCost').value = '0';
-  el('npQtymin').value = '0';
-  el('newProductDlg').showModal();
+/* ---- + เพิ่มสินค้า: shared PARTS9 search / product form / BCODE allocation ----
+   (src/parts9_explorer/product_form.py is the same form the explorer uses) */
+const $ = (id)=> document.getElementById(id);
+const CAN_SEE_COST = true;            /* receiving staff already see cost on this page */
+const CATEGORY_LABELS = {};
+const PF_CATEGORIES_URL = '/hq-receive/api/categories';
+const PF_PRODUCT_URL = '/hq-receive/api/product/';
+const COPY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
+function setEditMsg(id, text, ok){
+  const m = $(id);
+  if(!m) return;
+  m.className = 'edit-msg' + (text ? (ok ? ' ok' : ' err') : '');
+  m.textContent = text || '';
+}
+async function apiJson(url, opts){
+  const r = await fetch(url, {credentials:'same-origin', ...(opts||{})});
+  let d = {};
+  try{ d = await r.json(); }catch(e){}
+  if(!r.ok) throw new Error(d.detail || d.message || ('HTTP ' + r.status));
+  return d;
+}
+document.addEventListener('click', (ev)=>{
+  const b = ev.target.closest && ev.target.closest('[data-copy]');
+  if(!b) return;
+  const v = b.getAttribute('data-copy') || '';
+  if(v && navigator.clipboard) navigator.clipboard.writeText(v).catch(()=>{});
+});
+/*__PRODUCT_FORM_JS__*/
+
+/* a new bill starts when the operator adds items after the previous one was confirmed */
+function beginNewBillIfConfirmed(){
+  if(!state.confirmed) return;
+  state.draftLines = [];
+  state.receiptId = null;
+  state.pimasBillno = null;
+  resetConfirmedState();
+  resetBillFields();
+}
+function lineFromProduct(p, flags){
+  const cost = Number(p.costlast || p.cost || 0) || 0;   /* latest cost, shown as the price hint */
+  return {
+    iclow_id: null, bcode: p.bcode, descr: p.descr || '',
+    brand: p.brand || '', model: p.model || '', pcode: p.pcode || '', mcode: p.mcode || '',
+    photo: p.photo || '', location1: p.location1 || '', code1: p.code1 || '',
+    price1: p.price1 != null && p.price1 !== '' ? Number(p.price1) : null,
+    qty: 1, bill_qty: 1, received_qty: 1, open_qty: null, variance_action: null,
+    ui: p.ui || 'ชิ้น', cost: cost, po_cost: cost,
+    bill_price: null, line_total: null, drv: 'price', disc_type: 'baht', disc_value: 0,
+    po_docno: '', status: 'ok', flags: flags || [], manual: true
+  };
+}
+function addDraftLine(ln){
+  beginNewBillIfConfirmed();
+  state.draftLines.push(ln);
+  state.acceptRounding = false;
+  openDraft();
+}
+/* off-PO add: never carries iclow_id, so ICLOW ค้างรับ is untouched when the bill posts */
+function addDirect(p){
+  beginNewBillIfConfirmed();
+  const dup = state.draftLines.find(l => !l.iclow_id && l.bcode === p.bcode);
+  if(dup){
+    dup.bill_qty = Number(dup.bill_qty||0) + 1;
+    dup.received_qty = Number(dup.received_qty||0) + 1;
+    dup.qty = dup.bill_qty;
+    openDraft();
+    return 'เพิ่มจำนวน ' + p.bcode + ' เป็น ' + dup.bill_qty + ' (ไม่ผูก PO)';
+  }
+  addDraftLine(lineFromProduct(p));
+  return 'เพิ่ม ' + p.bcode + ' เข้าบิลแล้ว (ไม่ผูก PO)';
+}
+function addWithPo(p, openRow){
+  const id = Number(openRow.iclow_id);
+  if(state.draftLines.some(l => Number(l.iclow_id) === id)) return 'รายการ PO นี้อยู่ในบิลแล้ว';
+  const ln = lineFromOpen(openRow);
+  ln.manual = true;
+  if(!ln.photo) ln.photo = p.photo || '';
+  addDraftLine(ln);
+  return 'เพิ่ม ' + p.bcode + ' เข้าบิลแล้ว · ผูก PO ' + (ln.po_docno || '');
 }
 
-async function createNewProduct(){
-  el('npErr').hidden = true;
-  const body = {
-    bcode: el('npBcode').value.trim(),
-    descr: el('npDescr').value.trim(),
-    ui: el('npUi').value.trim() || 'ชิ้น',
-    vendor: state.vendor ? state.vendor.acctno : '',
-    brand: el('npBrand').value.trim(),
-    model: el('npModel').value.trim(),
-    pcode: el('npPcode').value.trim(),
-    mcode: el('npMcode').value.trim(),
-    location1: el('npLoc1').value.trim(),
-    code1: el('npCode1').value.trim().toUpperCase(),
-    price1: Number(String(el('npPrice').value||'0').replace(/,/g,'')) || 0,
-    cost: Number(String(el('npCost').value||'0').replace(/,/g,'')) || 0,
-    qtymin: Number(String(el('npQtymin').value||'0').replace(/,/g,'')) || 0,
-  };
+function openAddProductDlg(){
+  if(!state.vendor){ showBanner('เลือกเจ้าหนี้ก่อน', true); return; }
+  el('apVendor').textContent = 'เจ้าหนี้: ' + (state.vendor.name||state.vendor.acctno) + ' (' + state.vendor.acctno + ') — ค้นหาสินค้าที่มี/ไม่มี PO แล้วเพิ่มเข้าบิล';
+  setEditMsg('apMsg', '');
+  if(!el('addProductDlg').open) el('addProductDlg').showModal();
+  el('apQ').focus();
+}
+async function searchAddProducts(){
+  const q = el('apQ').value.trim();
+  if(!q){ setEditMsg('apMsg', 'พิมพ์คำค้นก่อน', false); return; }
+  setEditMsg('apMsg', 'กำลังค้นหา…', true);
   try{
-    const data = await api('/products', {method:'POST', body: JSON.stringify(body)});
-    const p = data.product || {};
-    const cost = Number(p.cost || body.cost || 0);
-    state.draftLines.push({
-      iclow_id: null, bcode: p.bcode, descr: p.descr || body.descr,
-      brand: p.brand || body.brand, model: p.model || body.model,
-      pcode: p.pcode || body.pcode, mcode: p.mcode || body.mcode,
-      location1: p.location1 || body.location1, code1: p.code1 || body.code1,
-      photo: '', price1: Number(p.price1 || body.price1 || 0) || null,
-      qty: 1, bill_qty: 1, received_qty: 1, open_qty: null, variance_action: null,
-      ui: p.ui || body.ui, cost: cost, po_cost: cost,
-      bill_price: null, line_total: null, drv: 'price', disc_type: 'baht', disc_value: 0,
-      po_docno: '', status: 'ok', flags: ['new_product']
+    const data = await api('/product-search?q=' + encodeURIComponent(q) + '&acctno=' + encodeURIComponent(state.vendor.acctno));
+    state.addHits = data.products || [];
+    renderAddHits();
+    if(data.error) setEditMsg('apMsg', String(data.error), false);
+    else if(!state.addHits.length) setEditMsg('apMsg', 'ไม่พบสินค้า — กด "สร้างสินค้าใหม่" ถ้ายังไม่มีรหัส', false);
+    else setEditMsg('apMsg', '');
+  }catch(e){ setEditMsg('apMsg', e.message || String(e), false); }
+}
+function renderAddHits(){
+  const box = el('apList');
+  box.innerHTML = '';
+  (state.addHits || []).forEach((p, i)=>{
+    const row = document.createElement('div');
+    row.className = 'row';
+    const bits = productBits(p);
+    const poLines = p.open_po_lines || [];
+    const poBtns = poLines.map((o, j)=>{
+      const inDraft = state.draftLines.some(l => Number(l.iclow_id) === Number(o.iclow_id));
+      const doc = o.hq_po_docno || o.docno || '';
+      return `<button type="button" data-po="${j}" ${inDraft?'disabled':''}>${inDraft?'อยู่ในบิลแล้ว · ':'ผูก PO '}${esc(doc)} · ค้าง ${Number(o.qty||0).toLocaleString('th-TH')}${p.ui?' '+esc(p.ui):''}</button>`;
+    }).join('');
+    row.innerHTML = `${thumbHtml(p)}
+      <div class="hit" style="flex:1;min-width:0">
+        <div><strong>${esc(p.bcode)}</strong> ${esc(p.descr)}</div>
+        ${bits ? `<div class="meta">${esc(bits)}</div>` : ''}
+        <div class="meta">คงเหลือ ${p.qtyoh2 != null ? Number(p.qtyoh2).toLocaleString('th-TH') : '—'}${p.costlast ? ' · ทุนล่าสุด ' + money(p.costlast) : ''}${p.open_qty ? ' · ค้างรับ PO ' + Number(p.open_qty).toLocaleString('th-TH') : ' · ไม่มี PO ค้างรับของเจ้าหนี้นี้'}</div>
+        <div class="acts">${poBtns}
+          <button type="button" class="ghost" data-direct>${poLines.length ? 'เพิ่มโดยไม่ผูก PO' : '+ เพิ่มเข้าบิล'}</button>
+          <button type="button" class="linkish" data-copy-new>คัดลอกสร้างรหัสใหม่</button>
+        </div>
+      </div>`;
+    row.querySelectorAll('button[data-photo]').forEach(btn=>{
+      btn.onclick = (e)=>{ e.preventDefault(); openPhoto(btn.dataset.photo); };
     });
-    el('newProductDlg').close();
-    openDraft();
+    row.querySelectorAll('button[data-po]').forEach(btn=>{
+      btn.onclick = ()=>{ const msg = addWithPo(p, poLines[Number(btn.dataset.po)]); renderAddHits(); setEditMsg('apMsg', msg, true); };
+    });
+    row.querySelector('[data-direct]').onclick = ()=>{ const msg = addDirect(p); renderAddHits(); setEditMsg('apMsg', msg, true); };
+    row.querySelector('[data-copy-new]').onclick = ()=> openNewProductDlg({copyFrom: p.bcode});
+    box.appendChild(row);
+  });
+}
+
+function closeNewProductDlg(){ if(el('newProductDlg').open) el('newProductDlg').close(); }
+function openNewProductDlg(opts){
+  opts = opts || {};
+  if(!state.vendor){ showBanner('เลือกเจ้าหนี้ก่อน', true); return; }
+  el('npHost').innerHTML = productFormHtml('np', {mode:'new'});
+  setEditMsg('npMsg', '');
+  el('npSave').disabled = false;
+  wireProductForm('np', 'npMsg');
+  pfSet('np', 'Vendor', state.vendor.acctno);   /* default vendor = the bill being keyed */
+  if(!el('newProductDlg').open) el('newProductDlg').showModal();
+  if(opts.copyFrom){
+    el('npCopyBox').hidden = false;
+    el('npCopySrc').value = opts.copyFrom;
+    pfCopyFrom('np', opts.copyFrom).then(()=>{
+      if(!pfVal('np', 'Vendor')) pfSet('np', 'Vendor', state.vendor.acctno);
+    });
+  }else{
+    $('npCategory').focus();
+  }
+}
+async function createNewProduct(){
+  const body = pfRead('np');
+  if(!body.category){ setEditMsg('npMsg', 'เลือกหมวดสินค้าก่อนสร้างสินค้า', false); return; }
+  if(!body.descr){ setEditMsg('npMsg', 'กรอกชื่อสินค้า', false); return; }
+  if(!body.vendor) body.vendor = state.vendor.acctno;
+  const seen = new Set([normPartNo(body.pcode), normPartNo(body.mcode)].filter(Boolean));
+  for(const x of body.extra_numbers){
+    const k = normPartNo(x);
+    if(seen.has(k)){ el('npMore').open = true; setEditMsg('npMsg', 'เบอร์ซ้ำในรหัสสินค้าเดียวกัน: ' + x, false); return; }
+    seen.add(k);
+  }
+  const btn = el('npSave');
+  btn.disabled = true;
+  try{
+    setEditMsg('npMsg', 'กำลังสร้าง…', true);
+    const data = await api('/products/new', {method:'POST', body: JSON.stringify(body)});
+    const p = data.product || {};
+    const cost = Number(p.costlast || p.cost || body.cost || 0);
+    /* straight onto the bill — no second search */
+    addDraftLine(lineFromProduct({
+      bcode: p.bcode, descr: p.descr || body.descr, brand: p.brand || body.brand, model: p.model || body.model,
+      pcode: p.pcode || body.pcode, mcode: p.mcode || body.mcode, location1: p.location1 || body.location1,
+      code1: p.code1 || body.code1, price1: p.price1 || body.price1 || null, ui: p.ui || body.ui, costlast: cost
+    }, ['new_product']));
+    closeNewProductDlg();
+    setEditMsg('apMsg', 'สร้างรหัส ' + p.bcode + ' แล้ว — เพิ่มเข้าบิลเรียบร้อย', true);
     showBanner('สร้างรหัส ' + p.bcode + ' แล้ว — ใส่ในรายการรับเข้า');
   }catch(e){
-    el('npErr').hidden = false;
-    el('npErr').textContent = e.message || String(e);
+    btn.disabled = false;
+    setEditMsg('npMsg', e.message || 'สร้างไม่สำเร็จ', false);
   }
 }
 
@@ -889,7 +1047,7 @@ function renderDraft(){
     const c = ln._c || {};
     const priceVal = ln.drv === 'price' ? fmtPrice(ln.bill_price) : (ln.line_total == null ? '' : fmtPrice(c.bill_price));
     const totalVal = ln.drv === 'total' ? fmtMoneyIn(ln.line_total) : (ln.bill_price == null ? '' : fmtMoneyIn(c.line_total));
-    const ph = ln.po_cost ? ('PO ' + fmtPrice(ln.po_cost)) : '';
+    const ph = ln.po_cost ? ((ln.po_docno ? 'PO ' : 'ทุนล่าสุด ') + fmtPrice(ln.po_cost)) : '';
     tr.innerHTML = `<td>
         <div style="display:flex;gap:8px;align-items:flex-start">
           ${thumbHtml(ln)}
@@ -1347,10 +1505,14 @@ el('btnVendors').onclick = ()=> loadVendors().catch(e=> showBanner(e.message, tr
 el('vendorQ').addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); el('btnVendors').click(); }});
 el('btnReloadPos').onclick = ()=> loadOpenPos().catch(e=> showBanner(e.message, true));
 el('btnUsePos').onclick = ()=> useSelectedPos();
-el('btnNewProduct').onclick = ()=> openNewProductDlg();
-el('btnDraftNewProduct').onclick = ()=> openNewProductDlg();
-el('btnCreateProduct').onclick = ()=> createNewProduct();
-el('btnCancelProduct').onclick = ()=> el('newProductDlg').close();
+el('btnNewProduct').onclick = ()=> openAddProductDlg();
+el('btnDraftNewProduct').onclick = ()=> openAddProductDlg();
+el('apGo').onclick = ()=> searchAddProducts();
+el('apQ').addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); searchAddProducts(); }});
+el('apCreate').onclick = ()=> openNewProductDlg();
+el('apClose').onclick = ()=> el('addProductDlg').close();
+el('npSave').onclick = ()=> createNewProduct();
+el('npCancel').onclick = ()=> closeNewProductDlg();
 el('btnSaveProduct').onclick = ()=> saveEditProduct();
 el('btnCancelEditProduct').onclick = ()=> { state.editIdx = null; el('editProductDlg').close(); };
 el('photoOverlay').onclick = ()=> closePhoto();

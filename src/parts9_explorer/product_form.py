@@ -1,0 +1,259 @@
+"""Central PARTS9 product form (markup + behaviour), shared by every page that creates products.
+
+Hosts: ``src/parts9_explorer/ui.py`` and ``src/hq_receive/ui.py``. The JS needs these globals from
+the host page: ``$``, ``esc``, ``COPY_ICON``, ``setEditMsg``, ``apiJson``, ``CAN_SEE_COST``,
+``CATEGORY_LABELS``, ``PF_CATEGORIES_URL`` (GET -> ``{categories}``) and ``PF_PRODUCT_URL``
+(GET ``<url><bcode>?site=hq`` -> ``{product}``), plus the base form CSS classes
+(``edit-grid``, ``edit-msg``, ``field``, ``field-lbl``, ``copy-btn`` ...).
+"""
+
+PRODUCT_FORM_CSS = r"""/* Compact manage form (Minimal Classic): tight 2-col grid, no group frames. */
+.edit-compact .edit-grid { gap:.3rem .5rem; }
+.edit-compact .edit-grid input, .edit-compact .edit-grid select, .edit-compact .edit-grid textarea {
+  min-height:2.1rem; padding:.3rem .5rem; font-size:.88rem; }
+.pf input[readonly] { opacity:.8; cursor:default; font-weight:600; }
+.edit-compact .edit-grid textarea { width:100%; font:inherit; font-size:.88rem; line-height:1.35;
+  border-radius:.5rem; border:1px solid var(--line); background:var(--card); color:var(--text);
+  resize:none; overflow:hidden; min-height:0; }
+.edit-compact .field-lbl { font-size:.66rem; }
+.edit-compact .edit-actions { margin-top:.45rem; }
+[hidden] { display:none !important; }
+.xnum-row, .price-row { display:flex; gap:.3rem; align-items:center; margin-top:.25rem; }
+.xnum-row input, .price-row input { flex:1; min-width:0; }
+.price-row .price-lbl { font-size:.72rem; color:var(--muted); min-width:3.2rem; }
+.mini-btn { font-size:.76rem; padding:.28rem .5rem; line-height:1.2; }
+.mini-btn.ghost { background:transparent; border-style:dashed; color:var(--acc); }
+.pf-copy { display:flex; flex-wrap:wrap; gap:.3rem; align-items:center; }
+.pf-copy-box { display:flex; gap:.3rem; align-items:center; flex:1; min-width:11rem; }
+.pf-copy-box input { flex:1; min-width:0; min-height:2.1rem; padding:.3rem .5rem; font-size:.88rem; }
+.pf .edit-msg { margin:.2rem 0 .3rem; min-height:0; }
+.pf-more { margin-top:.5rem; border-top:1px solid var(--line); padding-top:.35rem; }
+.pf-more summary { cursor:pointer; font-size:.82rem; color:var(--acc); padding:.2rem 0; }
+.pf-more .edit-grid { margin-top:.3rem; }
+.pf-hint { color:var(--muted); font-size:.74rem; }
+.pf-inline { display:flex; gap:.25rem; align-items:center; }
+.pf-inline input { flex:1; min-width:0; }
+.pf-more .photo-manage { margin-top:.4rem; }
+.edit-inline-actions { display:flex; flex-wrap:wrap; gap:.3rem; margin-top:.25rem; }
+"""
+
+PRODUCT_FORM_JS = r"""function normPartNo(v) { return String(v || "").replace(/[-\s]+/g, "").toUpperCase(); }
+function xnumRowHtml(v) {
+  return "<div class='xnum-row'><input class='xnum' maxlength='60' placeholder='เบอร์เพิ่มเติม' value='"+esc(v||"")+"'/>"
+    +"<button type='button' class='mini-btn' data-xnum-del aria-label='ลบเบอร์' title='ลบเบอร์'>✕</button></div>";
+}
+function growTextarea(el) {
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = el.scrollHeight + "px";
+}
+
+/* Central product form (Minimal Classic, 2 columns) shared by create / copy / edit.
+   `px` is the element-id prefix; opts.mode = "new" (create + copy) or "edit". */
+// Edit mode shows these but never submits them: PUT /parts9/api/products/{bcode} does not accept a
+// change of unit / vendor / category, and L (QTYMIN) has its own rules in the order panel.
+const PF_EDIT_LOCKED = ["Ui", "Vendor", "L"];
+const PF_LOCK_HINT = "แก้ไขไม่ได้ในฟอร์มนี้";
+function pfInput(px, k, lbl, attrs, cls, after) {
+  const inp = "<input id='"+px+k+"' autocomplete='off' "+(attrs||"")+"/>";
+  if (after) {
+    return "<div class='field"+(cls ? " "+cls : "")+"'><span class='field-lbl'>"+lbl+"</span>"
+      +"<span class='pf-inline'>"+inp+after+"</span></div>";
+  }
+  return "<label class='field"+(cls ? " "+cls : "")+"'><span class='field-lbl'>"+lbl+"</span>"+inp+"</label>";
+}
+function pfBcodeCopyHtml(px, code) {
+  const c = String(code || "").trim();
+  return "<button type='button' class='copy-btn' id='"+px+"BcodeCopy' data-copy='"+esc(c)+"'"
+    +(c ? "" : " hidden")+" title='คัดลอกรหัส' aria-label='คัดลอกรหัสสินค้า'>"+COPY_ICON+"</button>";
+}
+function pfSetBcode(px, code) {
+  pfSet(px, "Bcode", code);
+  const btn = $(px+"BcodeCopy");
+  if (btn) {
+    btn.setAttribute("data-copy", String(code || "").trim());
+    btn.hidden = !String(code || "").trim();
+  }
+}
+function productFormHtml(px, opts) {
+  opts = opts || {};
+  const edit = opts.mode === "edit";
+  const star = edit ? "" : " *";
+  const lock = (k) => (edit && PF_EDIT_LOCKED.indexOf(k) >= 0)
+    ? " readonly tabindex='-1' title='"+PF_LOCK_HINT+"'" : "";
+  let prices = "";
+  for (let n = 2; n <= 5; n++) {
+    prices += pfInput(px, "Price"+n, "ราคาขาย "+n, "type='number' step='any' min='0'");
+  }
+  const topBar = edit
+    ? "<div class='pf-copy'><button type='button' class='mini-btn' id='"+px+"CopyToNew' "
+      +"title='สร้างสินค้าใหม่จากข้อมูลสินค้านี้ (ไม่คัดลอกสต๊อก/ประวัติ)'>คัดลอกเพื่อสร้างสินค้าใหม่</button></div>"
+    : "<div class='pf-copy'><button type='button' class='mini-btn' id='"+px+"CopyBtn'>คัดลอกข้อมูลจากสินค้าเดิม</button>"
+      +"<span class='pf-copy-box' id='"+px+"CopyBox' hidden>"
+      +"<input id='"+px+"CopySrc' placeholder='รหัสสินค้าเดิม' autocomplete='off'/>"
+      +"<button type='button' class='mini-btn' id='"+px+"CopyGo'>ดึงข้อมูล</button></span></div>"
+      +"<div class='edit-msg' id='"+px+"CopyMsg'></div>";
+  const categoryField = edit
+    ? "<label class='field'><span class='field-lbl'>หมวดสินค้า</span>"
+      +"<input id='"+px+"Category' readonly tabindex='-1' title='"+PF_LOCK_HINT+"'/></label>"
+    : "<label class='field'><span class='field-lbl'>หมวดสินค้า"+star+"</span>"
+      +"<select id='"+px+"Category'><option value=''>— เลือกหมวดสินค้า —</option></select></label>";
+  return "<div class='edit-compact pf' id='"+px+"Form'>"
+    +topBar
+    +"<div class='edit-grid'>"
+    +"<div class='span2'>"+categoryField+"</div>"
+    +pfInput(px, "Bcode", "รหัสสินค้า",
+      "readonly tabindex='-1' placeholder='สร้างอัตโนมัติเมื่อกดสร้าง'", "", pfBcodeCopyHtml(px, ""))
+    +pfInput(px, "Ui", "หน่วย", "value='ชิ้น'"+lock("Ui"))
+    +"<div class='span2'>"+pfInput(px, "Descr", "ชื่อสินค้า"+star)+"</div>"
+    +pfInput(px, "Model", "รุ่น")
+    +pfInput(px, "Brand", "ยี่ห้อ")
+    +pfInput(px, "Pcode", "เบอร์แท้")
+    +pfInput(px, "Mcode", "เบอร์โรงงาน")
+    +pfInput(px, "Vendor", "เจ้าหนี้", lock("Vendor"))
+    +pfInput(px, "Code1", "กลุ่มสินค้า (CODE1)", "maxlength='1'")
+    +(CAN_SEE_COST ? pfInput(px, "Cost", "ทุน", "type='number' step='any' min='0'") : "")
+    +pfInput(px, "Price1", "ราคาขาย 1", "type='number' step='any' min='0'", CAN_SEE_COST ? "" : "span2")
+    +pfInput(px, "Loc", "ที่เก็บ")
+    +pfInput(px, "L", "จุดสั่ง L", "type='number' min='0' step='any' value='0'"+lock("L"))
+    +"</div>"
+    +"<details class='pf-more' id='"+px+"More'><summary>ข้อมูลเพิ่มเติม (เบอร์เพิ่มเติม / หมายเหตุ / ราคาขายอื่น 2–5)"
+    +"<span class='pf-hint' id='"+px+"MoreHint'></span></summary>"
+    +"<div class='edit-grid'>"
+    +"<div class='span2'><span class='field-lbl'>เบอร์เพิ่มเติม</span><div id='"+px+"XnumList'></div>"
+    +"<div class='edit-inline-actions'><button type='button' class='mini-btn ghost' id='"+px+"XnumAdd'>+ เบอร์เพิ่มเติม</button></div></div>"
+    +"<div class='span2'><label class='field'><span class='field-lbl'>หมายเหตุ</span>"
+    +"<textarea id='"+px+"Remarks' rows='2'></textarea></label></div>"
+    +prices
+    +"</div></details>"
+    +(opts.photosHtml
+      ? "<details class='pf-more' id='"+px+"Photos'><summary>จัดการรูปสินค้า</summary>"+opts.photosHtml+"</details>"
+      : "")
+    +"</div>";
+}
+function pfVal(px, k) { const el = $(px+k); return el ? (el.value || "").trim() : ""; }
+function pfSet(px, k, v) { const el = $(px+k); if (el) el.value = (v == null ? "" : v); }
+// Category list comes from the legacy ICMAIN master; the central form can be mounted on
+// other pages (purchase / receive) with its own prefix.
+let PF_CATEGORIES = null;
+async function pfLoadCategories(px) {
+  const sel = $(px+"Category");
+  if (!sel || sel.tagName !== "SELECT") return;
+  if (!PF_CATEGORIES) {
+    try { PF_CATEGORIES = (await apiJson(PF_CATEGORIES_URL)).categories || []; }
+    catch (e) { PF_CATEGORIES = Object.keys(CATEGORY_LABELS).sort().map(c => ({code: c, name: CATEGORY_LABELS[c]})); }
+  }
+  const want = sel.dataset.want || sel.value || "";
+  sel.innerHTML = "<option value=''>— เลือกหมวดสินค้า —</option>"
+    + PF_CATEGORIES.map(c => "<option value='"+esc(c.code)+"'>"+esc(c.code+" — "+(c.name||""))+"</option>").join("");
+  sel.value = want;
+}
+function pfSetCategory(px, code) {
+  const sel = $(px+"Category");
+  if (!sel) return;
+  if (sel.tagName !== "SELECT") {  // edit mode: read-only "code — name"
+    sel.value = code ? code + " — " + (CATEGORY_LABELS[code] || "") : "";
+    return;
+  }
+  sel.dataset.want = code || "";
+  sel.value = code || "";
+}
+function pfExtras(px) {
+  return Array.from(document.querySelectorAll("#"+px+"XnumList input.xnum"))
+    .map(i => (i.value || "").trim()).filter(Boolean);
+}
+function pfSetExtras(px, nums) {
+  const list = $(px+"XnumList");
+  if (list) list.innerHTML = (nums || []).filter(Boolean).map(xnumRowHtml).join("");
+}
+function pfFill(px, v) {
+  v = v || {};
+  pfSetBcode(px, v.bcode || "");
+  pfSetCategory(px, v.category || "");
+  pfSet(px, "Ui", v.ui == null ? "ชิ้น" : v.ui);
+  pfSet(px, "Descr", v.descr); pfSet(px, "Model", v.model); pfSet(px, "Brand", v.brand);
+  pfSet(px, "Pcode", v.pcode); pfSet(px, "Mcode", v.mcode);
+  pfSet(px, "Vendor", v.vendor); pfSet(px, "Code1", v.code1);
+  pfSet(px, "Cost", v.cost); pfSet(px, "Price1", v.price1);
+  pfSet(px, "Loc", v.location1);
+  pfSet(px, "L", v.qtymin != null ? v.qtymin : 0);
+  pfSet(px, "Remarks", v.remarks);
+  for (let n = 2; n <= 5; n++) pfSet(px, "Price"+n, v["price"+n]);
+  pfSetExtras(px, v.extra_numbers);
+  // "More" stays collapsed by default; the hint tells the user it holds data (values stay in the DOM).
+  const hasMore = !!(v.remarks || (v.extra_numbers || []).some(Boolean)
+    || [2,3,4,5].some(n => v["price"+n] != null && v["price"+n] !== ""));
+  const hint = $(px+"MoreHint");
+  if (hint) hint.textContent = hasMore ? " · มีข้อมูล" : "";
+  growTextarea($(px+"Remarks"));
+}
+function pfRead(px) {
+  const num = (k) => { const s = pfVal(px, k); return s === "" ? 0 : (Number(s) || 0); };
+  const body = {
+    category: pfVal(px, "Category"), descr: pfVal(px, "Descr"), ui: pfVal(px, "Ui") || "ชิ้น",
+    vendor: pfVal(px, "Vendor"), pcode: pfVal(px, "Pcode"), mcode: pfVal(px, "Mcode"),
+    brand: pfVal(px, "Brand"), model: pfVal(px, "Model"), location1: pfVal(px, "Loc"),
+    code1: pfVal(px, "Code1"), qtymin: num("L"), price1: num("Price1"),
+    remarks: ($(px+"Remarks") || {}).value ? $(px+"Remarks").value.trim() : "",
+    extra_numbers: pfExtras(px),
+  };
+  for (let n = 2; n <= 5; n++) body["price"+n] = num("Price"+n) > 0 ? num("Price"+n) : null;
+  if (CAN_SEE_COST && pfVal(px, "Cost") !== "") body.cost = Number(pfVal(px, "Cost"));
+  return body;
+}
+// Copy source → form values. Code and cost are never copied; L restarts at 0.
+// Category defaults to the source product's (first 2 digits of its BCODE) and can be changed.
+function pfValuesFromProduct(p) {
+  const pr = p.prices || {};
+  const v = {
+    bcode: "", category: (String(p.bcode || "").match(/^\d{2}/) || [""])[0], ui: p.ui1 || "ชิ้น", descr: p.descr, model: p.model, brand: p.brand,
+    pcode: p.pcode, mcode: p.mcode, vendor: p.vendor, code1: p.code1,
+    price1: pr.PRICE1, location1: p.location1 != null ? p.location1 : p.location,
+    qtymin: 0, remarks: p.remarks_text || "", extra_numbers: (p.extra_numbers || []).filter(Boolean),
+  };
+  for (let n = 2; n <= 5; n++) v["price"+n] = pr["PRICE"+n];
+  return v;
+}
+async function pfLoadSource(code) {
+  const c = String(code || "").trim().toUpperCase();
+  if (!c) throw new Error("กรอกรหัสสินค้าเดิม");
+  const d = await apiJson(PF_PRODUCT_URL+encodeURIComponent(c)+"?site=hq");
+  if (!d.product) throw new Error("ไม่พบสินค้า "+c+" ใน HQ");
+  return d.product;
+}
+async function pfCopyFrom(px, code) {
+  setEditMsg(px+"CopyMsg", "กำลังดึงข้อมูล…", true);
+  try {
+    const src = await pfLoadSource(code);
+    pfFill(px, pfValuesFromProduct(src));
+    setEditMsg(px+"CopyMsg", "คัดลอกจาก "+src.bcode+" แล้ว — ตรวจหมวดสินค้าและกรอกทุนใหม่ (รหัสใหม่สร้างอัตโนมัติ)", true);
+    return true;
+  } catch (e) {
+    setEditMsg(px+"CopyMsg", e.message || "ดึงข้อมูลไม่สำเร็จ", false);
+    return false;
+  }
+}
+function wireProductForm(px, msgId) {
+  const copyBtn = $(px+"CopyBtn"), box = $(px+"CopyBox"), src = $(px+"CopySrc");
+  if (copyBtn && box && src) {
+    copyBtn.onclick = () => { box.hidden = !box.hidden; if (!box.hidden) src.focus(); };
+    const go = () => pfCopyFrom(px, src.value);
+    $(px+"CopyGo").onclick = go;
+    src.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); go(); } });
+  }
+  const list = $(px+"XnumList");
+  $(px+"XnumAdd").onclick = () => {
+    list.insertAdjacentHTML("beforeend", xnumRowHtml(""));
+    const inputs = list.querySelectorAll("input.xnum");
+    inputs[inputs.length - 1].focus();
+  };
+  list.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-xnum-del]");
+    if (btn) btn.closest(".xnum-row").remove();
+  });
+  const rem = $(px+"Remarks");
+  rem.addEventListener("input", () => growTextarea(rem));
+  $(px+"More").addEventListener("toggle", () => growTextarea(rem));
+  pfLoadCategories(px);
+}
+"""
