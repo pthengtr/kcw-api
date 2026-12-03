@@ -102,6 +102,13 @@ dialog h3{margin:0 0 10px;font-size:16px}
 .copy-btn svg{width:14px;height:14px;pointer-events:none}
 .mini-btn{font-size:.76rem;padding:.28rem .5rem;line-height:1.2}
 /*__PRODUCT_FORM_CSS__*/
+.hist-wrap{overflow-x:auto}
+.hist-wrap td.nowrap{white-space:nowrap}
+.hist-wrap td .acts{display:flex;gap:6px;justify-content:flex-end;white-space:nowrap}
+.hist-wrap td .acts button{padding:5px 10px;font-size:12px}
+.hist-dlg{max-width:min(78rem,calc(100% - 24px))}
+.hist-dlg table{font-size:12px}
+@media (min-width:1000px){main:has(#tab-history:not([hidden])){max-width:1100px}}
 :root{--acc:var(--bronze);--chip:#f2f4f7;--inset:#fff;--ok:var(--green);--down:var(--bad);--card:#fff}
 @media (max-width:720px){.grid{grid-template-columns:1fr}}
 </style>
@@ -323,10 +330,47 @@ dialog h3{margin:0 0 10px;font-size:16px}
 
   <section id="tab-history" hidden>
     <div class="panel">
-      <div class="bar"><button type="button" class="ghost" id="btnHistory">รีเฟรช</button></div>
-      <div id="historyList" class="list"></div>
+      <div class="bar">
+        <input id="historyQ" placeholder="ค้นหา เลขที่บิล / บิลเจ้าหนี้ / รหัสบริษัท / สถานะ" style="flex:1;min-width:14rem"/>
+        <select id="historySort" aria-label="จัดเรียง">
+          <option value="date_desc">วันที่ ใหม่→เก่า</option>
+          <option value="date_asc">วันที่ เก่า→ใหม่</option>
+          <option value="bill_asc">เลขที่บิล ก→ฮ</option>
+          <option value="bill_desc">เลขที่บิล ฮ→ก</option>
+          <option value="vendor_asc">รหัสบริษัท A→Z</option>
+          <option value="net_desc">ยอดสุทธิ มาก→น้อย</option>
+          <option value="net_asc">ยอดสุทธิ น้อย→มาก</option>
+          <option value="status_asc">สถานะ</option>
+        </select>
+        <button type="button" class="ghost" id="btnHistory">รีเฟรช</button>
+      </div>
+      <div class="hist-wrap">
+        <table id="historyTable">
+          <thead><tr>
+            <th>วันที่</th><th>เลขที่บิล</th><th>รหัสบริษัท</th><th>เลขที่บิลเจ้าหนี้</th>
+            <th class="num">ยอดสุทธิ</th><th>สถานะ</th><th></th>
+          </tr></thead>
+          <tbody id="historyList"></tbody>
+        </table>
+      </div>
+      <div id="historyEmpty" class="meta" hidden>ยังไม่มีประวัติ</div>
     </div>
   </section>
+  <dialog id="historyDlg" class="hist-dlg">
+    <h3 id="hdTitle">รายละเอียดบิลรับสินค้า</h3>
+    <div class="note ok" id="hdNote">ดูอย่างเดียว — ไม่เปลี่ยนแปลงสต็อก PO ทุน หรือเจ้าหนี้</div>
+    <div id="hdHead" class="grid" style="font-size:13px;margin-bottom:10px"></div>
+    <div class="hist-wrap"><table>
+      <thead><tr>
+        <th>#</th><th>สินค้า</th><th class="num">จำนวนบิล</th><th class="num">แถม</th><th class="num">รับเข้า</th>
+        <th>หน่วย</th><th class="num">ราคา</th><th class="num">ส่วนลด</th><th class="num">ทุน/หน่วย</th>
+        <th class="num">ยอดรวม</th><th class="num">VAT</th><th>PO</th><th>สถานะจัดเก็บ</th>
+      </tr></thead>
+      <tbody id="hdLines"></tbody>
+    </table></div>
+    <div id="hdTotals" class="totals"></div>
+    <div class="bar" style="margin-top:12px;justify-content:flex-end"><button type="button" class="ghost" id="hdClose">ปิด</button></div>
+  </dialog>
 </main>
 <script>
 const USER = __USER_JSON__;
@@ -1542,31 +1586,68 @@ async function loadStickerJobs(){
   });
 }
 
-async function loadHistory(){
-  const data = await api('/history');
+const HIST_STATUS = {draft:'ร่าง', dry_run:'ร่าง (ทดสอบ)', confirming:'กำลังยืนยัน', confirmed:'รับเข้าแล้ว', canceled:'ยกเลิก'};
+const STORE_STATUS = {none:'ไม่ต้องจัดเก็บ', waiting:'รอจัดเก็บ', partial:'จัดเก็บบางส่วน', done:'จัดเก็บแล้ว'};
+const histState = {rows: []};
+function histStatusLabel(s){ return HIST_STATUS[s] || s || '-'; }
+function histBillNo(r){ return r.pimas_billno || r.kcw_billno || ''; }
+function histDate(r){ return String(r.receive_date || r.confirmed_at || r.updated_at || '').slice(0,10); }
+function histCmp(a, b){ return a < b ? -1 : (a > b ? 1 : 0); }
+function histVisibleRows(){
+  const q = (el('historyQ').value || '').trim().toLowerCase();
+  let rows = histState.rows.slice();
+  if(q){
+    rows = rows.filter(r => [
+      histBillNo(r), r.vendor_billno, r.vendor_acctno, r.vendor_name, histStatusLabel(r.status), r.status,
+      isoToDmy(histDate(r)), r.short_id, money(r.net)
+    ].join(' ').toLowerCase().includes(q));
+  }
+  const [key, dir] = (el('historySort').value || 'date_desc').split('_');
+  const sign = dir === 'desc' ? -1 : 1;
+  const val = {
+    date: r => histDate(r),
+    bill: r => histBillNo(r),
+    vendor: r => String(r.vendor_acctno || '').toLowerCase(),
+    net: r => Number(r.net || 0),
+    status: r => histStatusLabel(r.status),
+  }[key] || (r => histDate(r));
+  rows.sort((a, b) => sign * histCmp(val(a), val(b)) || histCmp(String(b.updated_at||''), String(a.updated_at||'')));
+  return rows;
+}
+function renderHistory(){
   const box = el('historyList');
   box.innerHTML = '';
-  (data.receipts||[]).forEach(r=>{
-    const row = document.createElement('div');
-    row.className = 'row';
+  const rows = histVisibleRows();
+  el('historyEmpty').hidden = rows.length > 0;
+  el('historyEmpty').textContent = histState.rows.length ? 'ไม่พบรายการที่ค้นหา' : 'ยังไม่มีประวัติ';
+  rows.forEach(r=>{
+    const tr = document.createElement('tr');
     const canceled = r.status === 'canceled';
     const cancelable = r.status === 'draft' || r.status === 'dry_run';
-    row.innerHTML = `<div style="flex:1"><div><strong>${r.short_id||r.receipt_id}</strong> <span class="chip ${r.status==='confirmed'?'ok':(canceled?'canceled':'hold')}">${canceled?'ยกเลิก':r.status}</span></div>
-      <div class="meta">${r.vendor_name||r.vendor_acctno||''} · บิลเจ้าหนี้ ${r.vendor_billno||'-'} · PIMAS ${r.pimas_billno||'-'} · สุทธิ ${money(r.net)}</div></div>
-      ${canceled ? '' : '<button type="button" class="ghost" data-bc>บาร์โค้ด</button>'}
-      ${cancelable ? '<button type="button" class="danger" data-cancel>ยกเลิกบิล</button>' : ''}`;
-    const cancelBtn = row.querySelector('[data-cancel]');
+    const label = histBillNo(r) || r.short_id || r.receipt_id;
+    const chip = r.status==='confirmed' ? 'ok' : (canceled ? 'canceled' : 'hold');
+    tr.innerHTML = `<td class="nowrap">${esc(isoToDmy(histDate(r)) || '-')}</td>
+      <td class="nowrap"><strong>${esc(histBillNo(r) || '-')}</strong></td>
+      <td title="${esc(r.vendor_name||'')}">${esc(r.vendor_acctno || '-')}</td>
+      <td>${esc(r.vendor_billno || '-')}</td>
+      <td class="num">${money(r.net)}</td>
+      <td><span class="chip ${chip}">${esc(histStatusLabel(r.status))}</span></td>
+      <td><div class="acts"><button type="button" class="ghost" data-view>ดู</button>
+        ${canceled ? '' : '<button type="button" class="ghost" data-bc>บาร์โค้ด</button>'}
+        ${cancelable ? '<button type="button" class="danger" data-cancel>ยกเลิกบิล</button>' : ''}</div></td>`;
+    tr.querySelector('[data-view]').onclick = (e)=>{ e.stopPropagation(); openHistoryDetail(r).catch(err=> showBanner(err.message||String(err), true)); };
+    const cancelBtn = tr.querySelector('[data-cancel]');
     if(cancelBtn) cancelBtn.onclick = async (e)=>{
       e.stopPropagation();
-      if(!window.confirm('ยืนยันยกเลิกบิลร่าง ' + (r.short_id||r.receipt_id) + '?\nบิลที่ยกเลิกแล้วจะยืนยันรับเข้าหรือพิมพ์บาร์โค้ดไม่ได้\n(ไม่กระทบสต็อก PO ทุน เจ้าหนี้)')) return;
+      if(!window.confirm('ยืนยันยกเลิกบิลร่าง ' + label + '?\nบิลที่ยกเลิกแล้วจะยืนยันรับเข้าหรือพิมพ์บาร์โค้ดไม่ได้\n(ไม่กระทบสต็อก PO ทุน เจ้าหนี้)')) return;
       try{
         await api('/receipts/' + encodeURIComponent(r.receipt_id) + '/cancel', {method:'POST', body:'{}'});
         if(state.receiptId === r.receipt_id) resetToVendorSelect();
-        showBanner('ยกเลิกบิลร่าง ' + (r.short_id||r.receipt_id) + ' แล้ว');
+        showBanner('ยกเลิกบิลร่าง ' + label + ' แล้ว');
         loadHistory().catch(err=> showBanner(err.message, true));
       }catch(err){ showBanner(err.message||String(err), true); }
     };
-    const bcBtn = row.querySelector('[data-bc]');
+    const bcBtn = tr.querySelector('[data-bc]');
     if(bcBtn) bcBtn.onclick = async (e)=>{
       e.stopPropagation();
       try{
@@ -1582,9 +1663,73 @@ async function loadHistory(){
         setTab('stickers');
       }catch(err){ showBanner(err.message||String(err), true); }
     };
-    box.appendChild(row);
+    box.appendChild(tr);
   });
-  if(!(data.receipts||[]).length) box.innerHTML = '<div class="meta">ยังไม่มีประวัติ</div>';
+}
+async function loadHistory(){
+  const data = await api('/history?limit=100');
+  histState.rows = data.receipts || [];
+  renderHistory();
+}
+function histQty(n){ return Number(n||0).toLocaleString('th-TH',{maximumFractionDigits:4}); }
+function histLineDiscount(ln){
+  const v = Number(ln.line_discount_value != null && ln.line_discount_value !== '' ? ln.line_discount_value : ln.discount || 0);
+  if(!v) return '-';
+  return String(ln.line_discount_type||'').toLowerCase().startsWith('p') ? histQty(v) + '%' : money(v);
+}
+async function openHistoryDetail(r){
+  /* read-only: GET only; never touches stock / PO / cost / AP */
+  const data = await api('/receipts/' + encodeURIComponent(r.receipt_id) + '/detail');
+  const h = data.receipt || {};
+  const confirmed = h.status === 'confirmed';
+  el('hdTitle').textContent = 'รายละเอียดบิลรับสินค้า ' + (histBillNo(h) || histBillNo(r) || h.short_id || '');
+  el('hdNote').textContent = confirmed
+    ? 'บิลที่ยืนยันรับเข้าแล้ว — ดูอย่างเดียว ไม่เปลี่ยนแปลงสต็อก PO ทุน หรือเจ้าหนี้'
+    : 'ดูอย่างเดียว — ไม่เปลี่ยนแปลงสต็อก PO ทุน หรือเจ้าหนี้';
+  const vatMode = {inclusive:'รวม VAT', exclusive:'แยก VAT', non_vat:'ไม่มี VAT'}[h.vat_mode] || (h.vat_mode || '-');
+  const fields = [
+    ['เลขที่บิล', histBillNo(h) || '-'],
+    ['สถานะ', histStatusLabel(h.status)],
+    ['วันที่รับ', isoToDmy(h.receive_date) || '-'],
+    ['เจ้าหนี้', ((h.vendor_acctno||'') + (h.vendor_name ? ' · ' + h.vendor_name : '')) || '-'],
+    ['เลขที่บิลเจ้าหนี้', h.vendor_billno || '-'],
+    ['วันที่บิลเจ้าหนี้', isoToDmy(h.vendor_bill_date) || '-'],
+    ['ผู้รับเข้า', h.receiver || h.created_by || '-'],
+    ['VAT', vatMode],
+    ['PO', (h.po_docnos||[]).join(', ') || '-'],
+    ['หมายเหตุ', h.notes || '-'],
+  ];
+  el('hdHead').innerHTML = fields.map(([k,v])=> `<div><span class="meta">${esc(k)}</span><div>${esc(v)}</div></div>`).join('');
+  const body = el('hdLines');
+  body.innerHTML = '';
+  (data.lines||[]).forEach(ln=>{
+    const tr = document.createElement('tr');
+    const unitCost = ln.unit_cost_4dp != null ? ln.unit_cost_4dp : ln.cost;
+    const billQty = ln.bill_qty != null ? ln.bill_qty : ln.qty;
+    const recvQty = ln.received_qty != null ? ln.received_qty : billQty;
+    const total = ln.line_total_2dp != null ? ln.line_total_2dp : (ln.entry_total_inc_vat != null ? ln.entry_total_inc_vat : ln.amount);
+    const price = Number(billQty) > 0 && total != null ? Number(total) / Number(billQty) : unitCost;
+    const hold = ln.status === 'hold';
+    tr.innerHTML = `<td>${esc(ln.line_no ?? '')}</td>
+      <td><strong>${esc(ln.bcode||'')}</strong><div class="meta">${esc(ln.descr||'')}${hold ? ' · <span class="chip hold">ค้างตรวจ' + (ln.hold_reason ? ': ' + esc(ln.hold_reason) : '') + '</span>' : ''}</div></td>
+      <td class="num">${histQty(billQty)}</td>
+      <td class="num">${histQty(ln.free_qty)}</td>
+      <td class="num">${histQty(recvQty)}</td>
+      <td>${esc(ln.ui||'')}</td>
+      <td class="num">${price != null ? money(price) : '-'}</td>
+      <td class="num">${histLineDiscount(ln)}</td>
+      <td class="num">${unitCost != null ? Number(unitCost).toLocaleString('th-TH',{minimumFractionDigits:2,maximumFractionDigits:4}) : '-'}</td>
+      <td class="num">${money(total)}</td>
+      <td class="num">${ln.line_vat_2dp != null ? money(ln.line_vat_2dp) : '-'}</td>
+      <td>${esc(ln.po_docno||'-')}</td>
+      <td><span class="chip ${ln.store_status==='done'?'ok':(ln.store_status==='none'?'':'hold')}">${esc(STORE_STATUS[ln.store_status]||'-')}</span>${ln.store_status==='partial' ? `<div class="meta">${histQty(ln.stored_qty)} / ${histQty(ln.storable_qty)}</div>` : ''}</td>`;
+    body.appendChild(tr);
+  });
+  if(!(data.lines||[]).length) body.innerHTML = '<tr><td colspan="13" class="meta">ไม่มีรายการสินค้า</td></tr>';
+  const tot = [['ยอดก่อนส่วนลด', h.subtotal], ['ส่วนลด', h.discount], ['VAT', h.vat]];
+  el('hdTotals').innerHTML = tot.map(([k,v])=> `<div><span>${esc(k)}</span><span>${money(v)}</span></div>`).join('')
+    + `<div class="net"><span>ยอดสุทธิ</span><span>${money(h.net)}</span></div>`;
+  el('historyDlg').showModal();
 }
 
 el('btnVendors').onclick = ()=> loadVendors().catch(e=> showBanner(e.message, true));
@@ -1614,6 +1759,9 @@ el('selAll').onchange = ()=>{
 el('btnCancelBill').onclick = ()=> cancelBill();
 el('btnToStickers').onclick = ()=> setTab('stickers');
 el('btnHistory').onclick = ()=> loadHistory().catch(e=> showBanner(e.message, true));
+el('historyQ').addEventListener('input', renderHistory);
+el('historySort').onchange = renderHistory;
+el('hdClose').onclick = ()=> el('historyDlg').close();
 el('queueKind').onchange = ()=> loadQueue().catch(e=> showBanner(e.message, true));
 el('btnPreview').onclick = ()=> previewStickers().catch(e=> showBanner(e.message, true));
 el('btnPrintDl').onclick = ()=> printStickers('download').catch(e=> showBanner(e.message, true));
