@@ -1154,11 +1154,11 @@ def test_ui_edit_receipt_bank_allows_multi():
     assert "bankPay" in html
 
 
-def test_billing_note_print_footer_has_three_sign_boxes():
-    """BN print footer matches the full tax invoice: issuer, approver, receiver.
+def test_billing_note_and_receipt_print_footer_has_three_sign_boxes():
+    """BN and receipt print footer match the full tax invoice: issuer, approver, receiver.
 
     Signature images stay off. Only the issuer name and note date are filled.
-    Receipts keep the previous two-column footer.
+    Receipts use the same footer; issuer name falls back to the current user.
     """
     import json
     import shutil
@@ -1176,11 +1176,11 @@ def test_billing_note_print_footer_has_three_sign_boxes():
     assert "<img" not in signs
     call = html[html.index("const issuerStored") : html.index("$('printSheet').innerHTML")]
     assert "header.NOTEDATE" in call
+    assert "header.VOUCDATE" in call
     assert "todayISO" not in call
-    assert "billingNoteSigns(issuerStored, issuerDate)" in call
-    assert "ผู้รับเงิน" in call
-    assert "ผู้จัดทำ" in call
-    assert "issuerStored || USER_NAME" in call
+    assert "billingNoteSigns(voucno ? (issuerStored || USER_NAME || '') : issuerStored, issuerDate)" in call
+    assert "ผู้รับเงิน" not in call
+    assert "ผู้จัดทำ" not in call
 
     script = "\n".join(
         [
