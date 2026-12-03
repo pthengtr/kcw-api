@@ -1782,11 +1782,53 @@
       return STATUS_LABEL[status] || status;
     }
 
+    // Spell amounts out in Thai words: browser voices read a bare "1100"
+    // as digit chunks (e.g. "eleven ten") instead of the whole amount.
+    function thaiNumberWords(value) {
+      const digits = ["ศูนย์", "หนึ่ง", "สอง", "สาม", "สี่", "ห้า", "หก", "เจ็ด", "แปด", "เก้า"];
+      let n = Math.trunc(Number(value));
+      if (!Number.isFinite(n)) return "";
+      if (n === 0) return "ศูนย์";
+      if (n < 0) return "ลบ" + thaiNumberWords(-n);
+      if (n >= 1000000) {
+        const high = Math.floor(n / 1000000);
+        const low = n % 1000000;
+        let words = thaiNumberWords(high) + "ล้าน";
+        if (low) words += thaiNumberWords(low);
+        return words;
+      }
+      let words = "";
+      let remaining = n;
+      for (const [place, unit] of [[100000, "แสน"], [10000, "หมื่น"], [1000, "พัน"], [100, "ร้อย"], [10, "สิบ"]]) {
+        const digit = Math.floor(remaining / place);
+        remaining %= place;
+        if (!digit) continue;
+        if (place === 10) {
+          if (digit === 1) words += "สิบ";
+          else if (digit === 2) words += "ยี่สิบ";
+          else words += digits[digit] + "สิบ";
+        } else {
+          words += digits[digit] + unit;
+        }
+      }
+      if (remaining) {
+        // 1 is เอ็ด only right after a non-zero tens digit (สิบเอ็ด), else หนึ่ง.
+        words += (remaining === 1 && Math.floor(n / 10) % 10) ? "เอ็ด" : digits[remaining];
+      }
+      return words;
+    }
+
     function formatAmountForSpeech(amount) {
+      if (amount === null || amount === undefined || amount === "") return "";
       const n = Number(amount);
       if (!Number.isFinite(n)) return String(amount ?? "");
-      if (Math.abs(n - Math.round(n)) < 0.005) return String(Math.round(n));
-      return n.toFixed(2);
+      const totalSatang = Math.round(Math.abs(n) * 100);
+      const baht = Math.floor(totalSatang / 100);
+      const satang = totalSatang % 100;
+      const prefix = n < 0 ? "ลบ" : "";
+      if (satang === 0) return `${prefix}${thaiNumberWords(baht)}บาท`;
+      if (baht === 0) return `${prefix}${thaiNumberWords(satang)}สตางค์`;
+      return `${prefix}${thaiNumberWords(baht)}บาท${thaiNumberWords(satang)}สตางค์`;
     }
 
     function pickThaiVoice() {
@@ -1798,8 +1840,10 @@
 
     function announceCloudQrSuccess(bill) {
       if (!window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return;
-      const amount = formatAmountForSpeech(bill?.amount);
-      const text = `ชำระเงินผ่าน QR สำเร็จ จำนวน ${amount} บาท`;
+      const spoken = formatAmountForSpeech(bill?.amount);
+      const text = spoken
+        ? `ชำระเงินผ่าน QR สำเร็จ จำนวน ${spoken}`
+        : "ชำระเงินผ่าน QR สำเร็จ";
       try {
         window.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(text);
