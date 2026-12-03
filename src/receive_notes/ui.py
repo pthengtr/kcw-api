@@ -725,7 +725,7 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
 .pv-sign { display:flex; justify-content:space-between; margin-top:1.6rem; font-size:10.5pt; }
 .pv-sign .col { width:48%; }
 .pv-sign .line { border-bottom:1px dotted #333; min-height:1.6rem; margin:.15rem 0 .35rem; }
-/* Billing note (BN) only — same three-box footer as the full tax invoice, without signature images. */
+/* Billing note and receipt — same three-box footer as the full tax invoice, without signature images. */
 .pv-sign3 {
   display:grid; grid-template-columns:1fr 1fr 1fr; gap:16px;
   margin-top:28px; font-size:12px;
@@ -2449,17 +2449,15 @@ function fillPrintSheet(det, row) {
           <tbody>${payRows}</tbody>
         </table>` : ''}
       </div>` : bankHint;
-  // Billing note: three wet-sign boxes. Receipts keep the previous two-column footer.
+  // Billing note and receipt share the same three wet-sign boxes (no signature images).
+  // Billing note: issuer date = note date. Receipt: issuer name falls back to the current user, date = receipt date.
   const issuerStored = String(rem.issuer_label || '').trim();
-  const issuerDateIso = String(header.NOTEDATE || (row && row.NOTEDATE) || '').slice(0, 10);
+  const issuerDateIso = String(
+    (voucno ? (header.VOUCDATE || (row && row.VOUCDATE)) : '') || header.NOTEDATE || (row && row.NOTEDATE) || ''
+  ).slice(0, 10);
   const issuerDate = (issuerDateIso.length === 10 && issuerDateIso.charAt(4) === '-' && issuerDateIso.charAt(7) === '-')
     ? fmtDate(issuerDateIso) : '';
-  const signBlock = voucno
-    ? `<div class="pv-sign">
-        <div class="col">ผู้รับเงิน<div class="line"></div>วันที่<div class="line"></div></div>
-        <div class="col" style="text-align:right">ผู้จัดทำ<div class="line">${esc(issuerStored || USER_NAME || '')}</div></div>
-      </div>`
-    : billingNoteSigns(issuerStored, issuerDate);
+  const signBlock = billingNoteSigns(voucno ? (issuerStored || USER_NAME || '') : issuerStored, issuerDate);
   $('printSheet').innerHTML = `
     <div class="pv">
       ${canceled ? '<div class="pv-void">ยกเลิก</div>' : ''}
