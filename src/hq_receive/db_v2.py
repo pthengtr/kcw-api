@@ -526,6 +526,7 @@ def list_putaway(*, receipt_id: str = "") -> list[dict[str, Any]]:
 # ---- Transport rounds (Service 1) ----
 _MEMORY_ROUNDS: dict[str, dict[str, Any]] = {}
 _MEMORY_ROUND_PHOTOS: list[dict[str, Any]] = []
+_MEMORY_ROUND_EVENTS: list[dict[str, Any]] = []
 
 
 def create_transport_round(payload: dict[str, Any]) -> dict[str, Any]:
@@ -565,32 +566,57 @@ def get_transport_round(round_id: str) -> dict[str, Any]:
         photos = [dict(p) for p in _MEMORY_ROUND_PHOTOS if str(p.get("round_id") or "") == rid]
         out = dict(row)
         out["photos"] = photos
+        out["events"] = [dict(e) for e in _MEMORY_ROUND_EVENTS if str(e.get("round_id") or "") == rid]
         return out
     client = get_hq_receive_supabase_client()
     row = _first(_table(client, "transport_rounds").select("*").eq("round_id", rid).limit(1).execute())
     if not row:
         raise HqReceiveError("not_found", "ไม่พบรอบรับของ")
     row["photos"] = _rows(_table(client, "transport_round_photos").select("*").eq("round_id", rid).order("created_at").execute())
-    _MEMORY_ROUNDS[rid] = row
+    try:
+        row["events"] = _rows(
+            _table(client, "transport_round_events").select("*").eq("round_id", rid).order("created_at").execute()
+        )
+    except Exception:
+        row["events"] = []
+    _MEMORY_ROUNDS[rid] = {k: v for k, v in row.items() if k not in ("photos", "events")}
     return dict(row)
 
 
 def list_transport_rounds(*, search: str = "", limit: int = 50) -> list[dict[str, Any]]:
     rows = sorted(_MEMORY_ROUNDS.values(), key=lambda r: r.get("received_at") or "", reverse=True)
     needle = (search or "").strip().lower()
+    def _match(r: dict[str, Any]) -> bool:
+        hay = " ".join(str(r.get(k) or "") for k in ("round_id", "received_by", "note")).lower()
+        return needle in hay
+
     if needle:
-        rows = [r for r in rows if needle in str(r.get("round_id") or "").lower() or needle in str(r.get("received_by") or "").lower()]
+        rows = [r for r in rows if _match(r)]
     if _use_memory():
-        return [dict(r) for r in rows[:limit]]
+        out = [dict(r) for r in rows[:limit]]
+        for r in out:
+            r["photo_count"] = sum(1 for p in _MEMORY_ROUND_PHOTOS if p.get("round_id") == r.get("round_id"))
+        return out
     try:
         client = get_hq_receive_supabase_client()
-        q = _table(client, "transport_rounds").select("*").order("received_at", desc=True).limit(limit)
-        db_rows = _rows(q.execute())
-        if needle and db_rows:
-            db_rows = [r for r in db_rows if needle in str(r) or needle in str(r.get("received_by") or "").lower()]
+        q = _table(client, "transport_rounds").select("*").order("received_at", desc=True)
+        # Search is applied in Python, so widen the window when searching.
+        db_rows = _rows(q.limit(1000 if needle else limit).execute())
+        if needle:
+            db_rows = [r for r in db_rows if _match(r)][:limit]
+        ids = [str(r.get("round_id")) for r in db_rows if r.get("round_id")]
+        counts: dict[str, int] = {}
+        if ids:
+            for p in _rows(_table(client, "transport_round_photos").select("round_id").in_("round_id", ids).execute()):
+                counts[str(p.get("round_id"))] = counts.get(str(p.get("round_id")), 0) + 1
+        for r in db_rows:
+            r["photo_count"] = counts.get(str(r.get("round_id")), 0)
         return db_rows
     except Exception:
-        return [dict(r) for r in rows[:limit]]
+        out = [dict(r) for r in rows[:limit]]
+        for r in out:
+            r["photo_count"] = sum(1 for p in _MEMORY_ROUND_PHOTOS if p.get("round_id") == r.get("round_id"))
+        return out
 
 
 def add_transport_photo(payload: dict[str, Any]) -> dict[str, Any]:
@@ -614,3 +640,128 @@ def add_transport_photo(payload: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         pass
     return dict(row)
+
+
+# ---- Transport rounds: strict writes (no silent fallback) ----
+# The legacy helpers above swallow DB errors. The receive flow must only report
+# success when data really persisted, so these raise ``HqReceiveError``.
+
+def find_transport_round(round_id: str) -> dict[str, Any] | None:
+    try:
+        return get_transport_round(round_id)
+    except HqReceiveError as exc:
+        if exc.code == "not_found":
+            return None
+        raise
+    except Exception as exc:
+        raise HqReceiveError("db_failed", f"อ่านข้อมูลรอบรับของไม่สำเร็จ: {exc}") from exc
+
+
+def insert_transport_round_strict(row: dict[str, Any]) -> dict[str, Any]:
+    now = _now()
+    data = {**row, "created_at": row.get("created_at") or now, "updated_at": now}
+    if _use_memory():
+        _MEMORY_ROUNDS[str(data["round_id"])] = dict(data)
+        return dict(data)
+    try:
+        client = get_hq_receive_supabase_client()
+        inserted = _first(_table(client, "transport_rounds").insert(data).execute())
+    except Exception as exc:
+        raise HqReceiveError("db_failed", f"บันทึกรอบรับของไม่สำเร็จ: {exc}") from exc
+    if not inserted:
+        raise HqReceiveError("db_failed", "บันทึกรอบรับของไม่สำเร็จ")
+    return dict(inserted)
+
+
+def update_transport_round_strict(round_id: str, values: dict[str, Any]) -> dict[str, Any]:
+    data = {**values, "updated_at": _now()}
+    if _use_memory():
+        row = _MEMORY_ROUNDS.get(round_id)
+        if not row:
+            raise HqReceiveError("not_found", "ไม่พบรอบรับของ")
+        row.update(data)
+        return dict(row)
+    try:
+        client = get_hq_receive_supabase_client()
+        updated = _first(_table(client, "transport_rounds").update(data).eq("round_id", round_id).execute())
+    except Exception as exc:
+        raise HqReceiveError("db_failed", f"แก้ไขรอบรับของไม่สำเร็จ: {exc}") from exc
+    if not updated:
+        raise HqReceiveError("not_found", "ไม่พบรอบรับของ")
+    return dict(updated)
+
+
+def delete_transport_round_strict(round_id: str) -> None:
+    """Roll back a half-saved round (cascades to photos/events)."""
+    if _use_memory():
+        _MEMORY_ROUNDS.pop(round_id, None)
+        _MEMORY_ROUND_PHOTOS[:] = [p for p in _MEMORY_ROUND_PHOTOS if p.get("round_id") != round_id]
+        _MEMORY_ROUND_EVENTS[:] = [e for e in _MEMORY_ROUND_EVENTS if e.get("round_id") != round_id]
+        return
+    try:
+        client = get_hq_receive_supabase_client()
+        _table(client, "transport_rounds").delete().eq("round_id", round_id).execute()
+    except Exception:
+        pass
+
+
+def insert_transport_photos_strict(photos: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not photos:
+        return []
+    now = _now()
+    rows = [
+        {
+            "photo_id": str(p.get("photo_id") or _uuid.uuid4()),
+            "round_id": p.get("round_id"),
+            "storage_path": p.get("storage_path"),
+            "mime": p.get("mime"),
+            "sha256": p.get("sha256"),
+            "size_bytes": p.get("size_bytes"),
+            "created_at": now,
+        }
+        for p in photos
+    ]
+    if _use_memory():
+        _MEMORY_ROUND_PHOTOS.extend(rows)
+        return [dict(r) for r in rows]
+    try:
+        client = get_hq_receive_supabase_client()
+        inserted = _rows(_table(client, "transport_round_photos").insert(rows).execute())
+    except Exception as exc:
+        raise HqReceiveError("db_failed", f"บันทึกรูปไม่สำเร็จ: {exc}") from exc
+    if len(inserted) != len(rows):
+        raise HqReceiveError("db_failed", "บันทึกรูปไม่ครบ")
+    return inserted
+
+
+def add_transport_event_strict(round_id: str, *, action: str, actor: str, actor_id: str = "",
+                               changes: dict[str, Any] | None = None) -> dict[str, Any]:
+    row = {
+        "event_id": str(_uuid.uuid4()),
+        "round_id": round_id,
+        "action": action,
+        "actor": (actor or "")[:80],
+        "actor_id": (actor_id or "")[:80],
+        "changes": changes or {},
+        "created_at": _now(),
+    }
+    if _use_memory():
+        _MEMORY_ROUND_EVENTS.append(row)
+        return dict(row)
+    try:
+        client = get_hq_receive_supabase_client()
+        inserted = _first(_table(client, "transport_round_events").insert(row).execute())
+    except Exception as exc:
+        raise HqReceiveError("db_failed", f"บันทึกประวัติการแก้ไขไม่สำเร็จ: {exc}") from exc
+    return dict(inserted or row)
+
+
+def delete_transport_event(event_id: str) -> None:
+    if _use_memory():
+        _MEMORY_ROUND_EVENTS[:] = [e for e in _MEMORY_ROUND_EVENTS if e.get("event_id") != event_id]
+        return
+    try:
+        client = get_hq_receive_supabase_client()
+        _table(client, "transport_round_events").delete().eq("event_id", event_id).execute()
+    except Exception:
+        pass

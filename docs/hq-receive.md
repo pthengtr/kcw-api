@@ -88,10 +88,14 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 ### `/hq-transport` (Service 1)
 
 - `GET /` UI (mobile)
-- `POST /api/rounds {box_count, note}` — creates a transport round with receiver/branch/time from the auth identity
-- `GET /api/rounds?search=` — searchable history
-- `GET /api/rounds/{id}` — round detail + signed photo URLs
-- `POST /api/rounds/{id}/photos` (multipart, multi-photo) — stored in private bucket `hq-receive-proofs` as AP evidence
+- Flow: กรอกจำนวนกล่อง → ถ่ายรูป/เลือกรูป (หลายรูป, ลบก่อนบันทึกได้) → บันทึกรับของ. The round is created **only** when the save succeeds with >= 1 photo.
+- `POST /api/rounds` (multipart: `client_token`, `box_count` >= 1, `note`, `files[]`) — uploads photos, then creates the round (`status=received`, receiver/branch/time from auth). `client_token` makes retries idempotent (same token → same `round_id`, no duplicate); on failure nothing is left behind and the client retries with the same photos. `round_id` is kept for future Service 2 linkage.
+- `GET /api/rounds?search=` — history (time, boxes, receiver, note, `photo_count`)
+- `GET /api/rounds/{id}` — round detail + signed photo URLs + `events` (edit history)
+- `PATCH /api/rounds/{id} {box_count?, note?}` — edit; change recorded in `transport_round_events`
+- `POST /api/rounds/{id}/photos` (multipart `files[]`) — add photos to a saved round
+- `POST /api/rounds/{id}/cancel {reason?}` — cancel (status `cancelled`, kept in history; no further edits)
+- Photos live in private bucket `hq-receive-proofs` as AP evidence
 
 ### `/hq-putaway` (Service 3)
 
@@ -113,7 +117,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 - `tax_invoice_docs` / `tax_invoice_allocations` — DO → Tax Invoice (N:1, 1:N), variance → รอจัดการ, never double stock/AP
 - `follow_ups` — unified รอจัดการ queue
 - `putaway_logs` — partial/batch storing audit (never writes KSS)
-- `transport_rounds` / `transport_round_photos` — Service 1 standalone rounds + photo metadata (blob in `hq-receive-proofs`)
+- `transport_rounds` / `transport_round_photos` / `transport_round_events` — Service 1 standalone rounds, photo metadata (blob in `hq-receive-proofs`) and edit/cancel history (migration `20261207100000_hq_transport_receive_flow.sql`)
 
 Migrations:
 
