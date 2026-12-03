@@ -40,6 +40,8 @@ body{margin:0;font-family:system-ui,sans-serif;background:#F6F2EB}
 header{background:#8B632F;color:#FFFFFF;padding:14px}
 .panel{background:#FFFFFF;border:1px solid #dbe3ef;border-radius:12px;padding:12px;margin-bottom:12px}
 button{border:0;border-radius:10px;padding:10px 14px;background:#8B632F;color:#FFFFFF;font-weight:600;cursor:pointer}
+.pbtn{display:block;margin:3px 0;padding:7px 4px;border-radius:10px;background:#8B632F;color:#FFFFFF;font-size:12px;font-weight:600;cursor:pointer}
+.pbtn.alt{background:#FFFFFF;color:#8B632F;border:1px solid #8B632F}
 .tabs button.on{background:#8B632F;color:#FFFFFF}
 </style>
 </head><body>
@@ -53,6 +55,46 @@ button{border:0;border-radius:10px;padding:10px 14px;background:#8B632F;color:#F
 async function api(path, opts){const r=await fetch('/hq-putaway/api'+path,{credentials:'same-origin',...opts});const j=await r.json();if(!r.ok)throw new Error(j.message||j.error||'error');return j;}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 const STAGE_TH={waiting_print:'รอพิมพ์',waiting_store:'รอเก็บ',partial:'เก็บบางส่วน',done:'เสร็จแล้ว'};
+function photoHtml(src){
+  if(src)return `<img class="pimg" src="${esc(src)}" alt="รูปสินค้า" loading="lazy" style="width:84px;height:84px;object-fit:cover;border-radius:8px;border:1px solid #dbe3ef;background:#f3f3f3" onerror="this.outerHTML='<div style=&quot;font-size:12px;color:#a33&quot;>โหลดรูปไม่ได้</div>'"/>`;
+  return `<div style="font-size:12px;color:#8a6d3b;margin-bottom:4px">ยังไม่มีรูป</div>`
+    +`<label class="pbtn">📷 ถ่ายรูป<input class="pf" type="file" accept="image/*" capture="environment" hidden/></label>`
+    +`<label class="pbtn alt">🖼 เลือกรูป<input class="pf" type="file" accept="image/*" hidden/></label>`;
+}
+// Downscale big phone photos before upload (faster on LINE/mobile data); falls back to the original file.
+function shrink(file){
+  return new Promise(res=>{
+    if(!file.type||!file.type.startsWith('image/')||file.type==='image/gif'){res(file);return;}
+    const url=URL.createObjectURL(file),im=new Image();
+    im.onload=()=>{
+      URL.revokeObjectURL(url);
+      const m=1600,s=Math.min(1,m/Math.max(im.naturalWidth,im.naturalHeight));
+      if(s>=1&&file.size<1500000){res(file);return;}
+      const c=document.createElement('canvas');c.width=Math.round(im.naturalWidth*s);c.height=Math.round(im.naturalHeight*s);
+      c.getContext('2d').drawImage(im,0,0,c.width,c.height);
+      c.toBlob(b=>res(b||file),'image/jpeg',0.85);
+    };
+    im.onerror=()=>{URL.revokeObjectURL(url);res(file);};
+    im.src=url;
+  });
+}
+async function uploadPhoto(input){
+  const file=input.files&&input.files[0];
+  if(!file)return;
+  const ln=input.closest('.ln'),bcode=ln.dataset.bcode,ph=ln.querySelector('.ph');
+  ph.innerHTML='<div style="font-size:12px">กำลังอัปโหลด...</div>';
+  try{
+    const blob=await shrink(file);
+    const fd=new FormData();fd.append('file',blob,'photo.jpg');
+    const j=await api('/products/'+encodeURIComponent(bcode)+'/photo',{method:'POST',body:fd});
+    const src=j.photo||(j.photos||[])[0]||'';
+    // show on every line of the same product immediately
+    document.querySelectorAll('.ln').forEach(x=>{if(x.dataset.bcode===bcode)x.querySelector('.ph').innerHTML=photoHtml(src);});
+  }catch(e){
+    ph.innerHTML=photoHtml('');
+    alert(e.message||e);
+  }
+}
 async function load(){
   const d=await api('/queue');const c=d.counts||{};
   document.getElementById('bar').innerHTML=`รอพิมพ์ ${c.waiting_print||0} · รอเก็บ ${c.waiting_store||0} · เก็บบางส่วน ${c.partial||0} · เสร็จ ${c.done||0}`;
@@ -70,7 +112,7 @@ async function openReceipt(rid){
   try{
     const d=await api('/receipts/'+encodeURIComponent(rid));
     const rc=d.receipt||{};
-    const rows=(d.lines||[]).filter(l=>String(l.status||'ok').toLowerCase()!=='hold'&&(l.storable_qty||0)>0).map(l=>`<div class="panel ln" data-line="${esc(l.line_no)}"><b>${esc(l.bcode)}</b> ${esc(l.descr)}<br/>เก็บแล้ว ${l.stored_qty} / ${l.storable_qty} · เหลือ ${l.remaining_qty}`+(l.remaining_qty>0?`<div style="margin-top:8px"><input class="q" type="number" min="0" step="any" value="${l.remaining_qty}" style="width:80px;padding:8px"/> <input class="loc" maxlength="10" placeholder="ตำแหน่ง (กรอกถ้ายังไม่มี)" value="${esc(l.location1)}" style="width:140px;padding:8px"/> <button class="st">จัดเก็บ</button></div>`:' · ✓')+`</div>`).join('');
+    const rows=(d.lines||[]).filter(l=>String(l.status||'ok').toLowerCase()!=='hold'&&(l.storable_qty||0)>0).map(l=>`<div class="panel ln" data-line="${esc(l.line_no)}" data-bcode="${esc(l.bcode)}"><div style="display:flex;gap:10px;align-items:flex-start"><div class="ph" style="flex:0 0 84px;text-align:center">${photoHtml(l.photo)}</div><div style="flex:1;min-width:0"><b>${esc(l.bcode)}</b> ${esc(l.descr)}</div></div><div style="height:6px"></div>เก็บแล้ว ${l.stored_qty} / ${l.storable_qty} · เหลือ ${l.remaining_qty}`+(l.remaining_qty>0?`<div style="margin-top:8px"><input class="q" type="number" min="0" step="any" value="${l.remaining_qty}" style="width:80px;padding:8px"/> <input class="loc" maxlength="10" placeholder="ตำแหน่ง (กรอกถ้ายังไม่มี)" value="${esc(l.location1)}" style="width:140px;padding:8px"/> <button class="st">จัดเก็บ</button></div>`:' · ✓')+`</div>`).join('');
     box.innerHTML=`<div class="panel"><button id="back">← กลับ</button> <b>${esc(rc.short_id||rid)}</b> ${esc(rc.vendor_name)} · ${esc(rc.pimas_billno)}</div>`+(rows||'<div class="panel">ไม่มีรายการให้จัดเก็บ</div>');
     document.getElementById('back').onclick=showList;
     box.dataset.rid=rid;
@@ -79,6 +121,10 @@ async function openReceipt(rid){
     document.getElementById('back').onclick=showList;
   }
 }
+document.addEventListener('change',ev=>{
+  const t=ev.target;
+  if(t&&t.classList&&t.classList.contains('pf'))uploadPhoto(t);
+});
 document.addEventListener('click',async ev=>{
   const t=ev.target;
   const st=t.closest&&t.closest('button.st');

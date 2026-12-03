@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date
 from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.hq_receive_app import app
@@ -257,9 +258,42 @@ def test_putaway_detail_defaults_location_from_icmas():
     prod = MagicMock(bcode="B1", location1="A-01")
     with patch.object(putaway.db, "get_receipt", return_value=_putaway_receipt()), \
          patch.object(putaway.db_v2, "list_putaway", return_value=[]), \
-         patch.object(putaway._parts9, "get_products_by_bcodes", return_value=[prod]):
+         patch.object(putaway._parts9, "get_products_by_bcodes", return_value=[prod]), \
+         patch.object(putaway, "_product_photos", return_value={}):
         out = putaway.detail_payload("r1")
     assert out["lines"][0]["location1"] == "A-01"
+    assert out["lines"][0]["photo"] == "" and out["lines"][0]["photos"] == []
+
+
+def test_putaway_detail_includes_existing_photo():
+    with patch.object(putaway.db, "get_receipt", return_value=_putaway_receipt()), \
+         patch.object(putaway.db_v2, "list_putaway", return_value=[]), \
+         patch.object(putaway, "_current_locations", return_value={}), \
+         patch.object(putaway, "_photo_urls", return_value=["https://x/B1.jpg"]):
+        out = putaway.detail_payload("r1")
+    assert out["lines"][0]["photo"] == "https://x/B1.jpg"
+
+
+def test_putaway_photo_lookup_failure_means_no_photo():
+    with patch.object(putaway, "_photo_urls", side_effect=RuntimeError("down")):
+        assert putaway._product_photos(["B1", " ", "B1"]) == {"B1": []}
+
+
+def test_putaway_upload_photo_returns_first_photo_and_maps_errors():
+    from src.parts9_explorer import writes
+
+    with patch.object(writes, "upload_product_image_bytes", return_value={"photos": ["u1", "u2"]}):
+        assert putaway.upload_missing_product_photo(bcode="B1", image_bytes=b"x")["photo"] == "u1"
+    err = writes.ExplorerWriteError("empty_image", "ไม่มีไฟล์รูป")
+    with patch.object(writes, "upload_product_image_bytes", side_effect=err):
+        with pytest.raises(putaway.HqReceiveError):
+            putaway.upload_missing_product_photo(bcode="B1", image_bytes=b"")
+
+
+def test_putaway_page_has_photo_capture_ui():
+    from app.routers.hq_putaway import _PAGE_HTML as html
+
+    assert "ยังไม่มีรูป" in html and 'capture="environment"' in html and "/photo" in html
 
 
 def test_putaway_store_writes_changed_location_back():
