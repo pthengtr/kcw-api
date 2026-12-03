@@ -26,6 +26,38 @@ def _current_locations(bcodes: list[str]) -> dict[str, str]:
         return {}
 
 
+def _photo_urls(bcode: str) -> list[str]:
+    """Public URLs of the photos that actually exist for ``bcode`` (same storage as the explorer)."""
+    from src.handlers.image import (
+        SUPABASE_IMAGE_BUCKET,
+        _list_expected_image_items,
+        build_public_storage_url,
+    )
+
+    return [
+        build_public_storage_url(SUPABASE_IMAGE_BUCKET, it["path"], version=it.get("version") or None)
+        for it in _list_expected_image_items(bcode)
+    ]
+
+
+def _product_photos(bcodes: list[str]) -> dict[str, list[str]]:
+    """Existing photo URLs per bcode (best effort; storage failures just mean 'no photo')."""
+    codes = sorted({str(b).strip() for b in bcodes if str(b or "").strip()})
+    if not codes:
+        return {}
+
+    def one(code: str) -> list[str]:
+        try:
+            return _photo_urls(code)
+        except Exception:  # noqa: BLE001 - photos are optional; never block the putaway view
+            return []
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=min(8, len(codes))) as pool:
+        return dict(zip(codes, pool.map(one, codes)))
+
+
 def _sync_product_location(bcode: str, location1: str) -> None:
     """Write a changed/added location back to ICMAS, same rules as stock-check update_location.
 
@@ -115,7 +147,9 @@ def detail_payload(receipt_id: str) -> dict[str, Any]:
     receipt = db.get_receipt(receipt_id)
     stored_map = _stored_for_receipt(receipt_id)
     lines = []
-    current = _current_locations([str(ln.get("bcode") or "") for ln in receipt.get("lines") or []])
+    codes = [str(ln.get("bcode") or "") for ln in receipt.get("lines") or []]
+    current = _current_locations(codes)
+    photos = _product_photos(codes)
     for ln in receipt.get("lines") or []:
         key = (receipt_id, int(ln.get("line_no") or 0))
         storable = _storable_for_line(ln)
@@ -124,6 +158,8 @@ def detail_payload(receipt_id: str) -> dict[str, Any]:
         lines.append({
             **ln,
             "location1": current.get(bcode) or ln.get("location1") or "",
+            "photos": photos.get(bcode, []),
+            "photo": (photos.get(bcode) or [""])[0],
             "storable_qty": storable,
             "stored_qty": stored,
             "remaining_qty": max(0.0, storable - stored),
@@ -182,6 +218,11 @@ def confirm_store_batch(*, receipt_id: str, items: list[dict[str, Any]], stored_
 
 def upload_missing_product_photo(*, bcode: str, image_bytes: bytes, content_type: str = "image/jpeg") -> dict[str, Any]:
     """Optional photo capture for products without a photo. Never blocks storing."""
-    from src.parts9_explorer.writes import upload_product_image_bytes
+    from src.parts9_explorer.writes import ExplorerWriteError, upload_product_image_bytes
 
-    return upload_product_image_bytes(bcode, image_bytes, content_type=content_type)
+    try:
+        out = upload_product_image_bytes(bcode, image_bytes, content_type=content_type)
+    except ExplorerWriteError as exc:
+        raise HqReceiveError(exc.code, exc.message) from exc
+    photos = out.get("photos") or []
+    return {**out, "photo": photos[0] if photos else ""}
