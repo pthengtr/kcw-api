@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
-from datetime import date
+from datetime import date, datetime
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -39,6 +39,8 @@ from src.tiger_pay.external_transfer_service import (
 )
 from src.tiger_pay import voucher_repos
 from src.tiger_pay.cash_inventory import cached_or_live_cash
+from src.tiger_pay.normalize import BANGKOK_TZ
+from src.tiger_pay.reconciliation import build_daily_reconciliation
 from src.tiger_pay.force_auth import can_force_complete
 from src.tiger_pay.submitter import submitter_from_identity
 from src.staff_shell.auth import STAFF_COOKIE
@@ -454,6 +456,18 @@ def companion_cash(
             "live": False,
             "error": "อ่านสถานะเงินทอนไม่สำเร็จ",
         }
+
+
+@router.get("/daily-reconciliation")
+async def companion_daily_reconciliation(
+    request: Request,
+    day: str | None = Query(default=None, description="Bangkok business day, YYYY-MM-DD (default today)."),
+) -> dict:
+    """Read-only Tiger ↔ sales-system reconciliation for the daily summary."""
+    _require_companion_user(request)
+    biz_day = _parse_day(day, "day") or datetime.now(BANGKOK_TZ).date()
+    engine = get_engine()
+    return await asyncio.to_thread(build_daily_reconciliation, engine, biz_day)
 
 
 @router.get("/vouchers/{attempt_id}")
