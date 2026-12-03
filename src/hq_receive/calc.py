@@ -8,9 +8,13 @@ totals, and PARTS9 writer agree exactly:
 - Same-SKU free blending: 23 buy + 1 free (same BCODE) → stock qty
   is 24, unit cost is line_base / 24. Free qty never adds AP debt and
   never consumes PO open qty (PO consumes bill/paid qty only).
+- Bill-style entry: key price/unit (`bill_price`) or the printed line
+  total (`line_total`) in the bill's own basis, plus line discount
+  (% or baht); unit cost is derived after discount and VAT removal.
 - Exact document totals: line bases are rounded to 2dp for display,
   but the header base/VAT/net are derived from the *document* total
-  so 13 × 10,000 Baht stays 10,000.00 (never 9,999.99 from 2dp unit cost).
+  (discounted in the bill's basis) so 13 × 10,000 Baht stays 10,000.00
+  and 765 inc-VAT less 10% is 643.46 + 45.04 = 688.50.
 - Rounding delta (เศษสตางค์) is kept separately from discount and
   never double-deducted (7TYI / B 337657 → rounding_adj = -0.01).
 
@@ -24,9 +28,12 @@ Test case 7TYI / B 337657 (inclusive VAT):
 
 from __future__ import annotations
 
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 VAT_RATE = 0.07
+# Largest เศษสตางค์ the operator may absorb to match the vendor's printed net.
+MAX_NET_ADJUST = 0.10
 
 
 def _f(v: Any) -> float:
@@ -36,21 +43,55 @@ def _f(v: Any) -> float:
         return 0.0
 
 
-def header_discount(lines_subtotal: float, payload: dict[str, Any]) -> float:
-    """Header discount amount from payload. Supports baht or percent."""
-    kind = str(payload.get("header_discount_type") or payload.get("discount_type") or "").lower()
-    value = _f(payload.get("header_discount_value", payload.get("discount", 0)))
-    if kind == "pct" or kind == "percent" or kind == "%":
-        return round(max(0.0, lines_subtotal) * value / 100.0, 2)
-    return round(value, 2)
+def r2(v: Any) -> float:
+    """Round half-up to 2dp (bill style), immune to binary float artefacts."""
+    try:
+        d = Decimal(repr(round(float(v or 0), 8)))
+    except Exception:
+        return 0.0
+    return float(d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def _is_pct(kind: Any) -> bool:
+    return str(kind or "").lower() in {"pct", "percent", "%"}
+
+
+def _line_disc_value(line: dict[str, Any]) -> float:
+    raw = line.get("line_discount_value")
+    if raw is None or raw == "":
+        raw = line.get("discount", 0)
+    return _f(raw)
+
+
+def header_discount(
+    lines_subtotal: float, payload: dict[str, Any], *, legacy_factor: float = 1.0
+) -> float:
+    """Header discount amount from payload. Supports baht or percent.
+
+    `lines_subtotal` must be in the bill's own price basis (inc-VAT for
+    inclusive bills) so the discount matches what the vendor printed.
+    The legacy plain `discount` key was an ex-VAT baht amount; pass
+    `legacy_factor` (1.07 on inclusive bills) to lift it into bill basis.
+    """
+    kind = payload.get("header_discount_type") or payload.get("discount_type")
+    raw = payload.get("header_discount_value")
+    legacy = raw is None or raw == ""
+    if legacy:
+        raw = payload.get("discount", 0)
+    value = max(0.0, _f(raw))
+    if _is_pct(kind):
+        amount = r2(max(0.0, lines_subtotal) * min(value, 100.0) / 100.0)
+    else:
+        amount = r2(value * (legacy_factor if legacy else 1.0))
+    return min(amount, r2(max(0.0, lines_subtotal)))
 
 
 def line_discount_amount(line: dict[str, Any], line_gross: float) -> float:
-    kind = str(line.get("line_discount_type") or line.get("discount_type") or "").lower()
-    value = _f(line.get("line_discount_value", line.get("discount", 0)))
-    if kind == "pct" or kind == "percent" or kind == "%":
-        return round(max(0.0, line_gross) * value / 100.0, 2)
-    return round(value, 2)
+    kind = line.get("line_discount_type") or line.get("discount_type")
+    value = _line_disc_value(line)
+    if _is_pct(kind):
+        return r2(max(0.0, line_gross) * value / 100.0)
+    return r2(value)
 
 
 def is_inclusive_vat(vat_mode: str | None, has_vat: bool) -> bool:
@@ -64,6 +105,43 @@ def is_inclusive_vat(vat_mode: str | None, has_vat: bool) -> bool:
     return bool(has_vat)
 
 
+def line_entry(line: dict[str, Any]) -> dict[str, float] | None:
+    """Resolve a line keyed from the vendor bill (price/unit or line total).
+
+    Both are in the bill's own basis (inc-VAT / ex-VAT / Non-VAT):
+    - entry_mode "price" (default when `bill_price` is present):
+      total = bill_qty * bill_price - line discount
+    - entry_mode "total" (`line_total` = amount printed after discount):
+      price is derived back as (total + discount) / bill_qty.
+    Returns None for legacy lines that carry neither field.
+    """
+    mode = str(line.get("entry_mode") or "").lower()
+    if mode not in {"price", "total"}:
+        if "bill_price" in line:
+            mode = "price"
+        elif line.get("line_total") is not None:
+            mode = "total"
+        else:
+            return None
+    qty = max(0.0, _f(line.get("bill_qty", line.get("qty"))))
+    kind = line.get("line_discount_type") or line.get("discount_type")
+    value = max(0.0, _line_disc_value(line))
+    if mode == "total":
+        total = r2(max(0.0, _f(line.get("line_total"))))
+        if _is_pct(kind):
+            pct = min(value, 99.99)
+            disc = r2(total * pct / (100.0 - pct))
+        else:
+            disc = r2(value)
+        price = (total + disc) / qty if qty > 0 else 0.0
+    else:
+        price = max(0.0, _f(line.get("bill_price")))
+        gross = qty * price
+        disc = line_discount_amount(line, gross)
+        total = r2(max(0.0, gross - disc))
+    return {"total": total, "discount": disc, "price": price}
+
+
 def compute_line(
     line: dict[str, Any],
     *,
@@ -75,9 +153,11 @@ def compute_line(
 
     Resolution order for line base (ex-VAT money):
     1. explicit entry totals (entry_total_inc_vat / entry_total_ex_vat)
-    2. amount - header-discount share (legacy forward calc)
-    3. bill_qty * cost - line discount
+    2. bill entry (`bill_price` x qty - discount, or `line_total`)
+    3. amount - header-discount share (legacy forward calc)
+    4. bill_qty * cost - line discount
     Unit cost (4dp+) is base / stock_qty where stock_qty = bill + free.
+    `header_discount` / `header_subtotal` are ex-VAT money.
     """
     bill_qty = max(0.0, _f(line.get("bill_qty", line.get("qty"))))
     free_qty = max(0.0, _f(line.get("free_qty")))
@@ -92,20 +172,38 @@ def compute_line(
     cost = _f(line.get("cost"))
     has_vat = str(vat_mode or "").lower() not in {"non_vat", "nonvat", "none"}
     inclusive = is_inclusive_vat(vat_mode, has_vat)
+    divisor = 1.0 + VAT_RATE
 
-    # --- base amount (ex-VAT) ---
+    # --- base amount (ex-VAT) and the same line in the bill's own basis ---
     entry_inc = line.get("entry_total_inc_vat")
     entry_ex = line.get("entry_total_ex_vat")
-    if entry_inc is not None and str(entry_inc) != "":
+    has_inc = entry_inc is not None and str(entry_inc) != ""
+    has_ex = entry_ex is not None and str(entry_ex) != ""
+    entry = None if (has_inc or has_ex) else line_entry(line)
+    disc_amt = max(0.0, _f(line.get("discount")))
+    if has_inc:
         inc = _f(entry_inc)
-        base = inc / 1.07 if inclusive else inc
-    elif entry_ex is not None and str(entry_ex) != "":
+        base = inc / divisor if inclusive else inc
+        bill_total = inc if inclusive else base
+    elif has_ex:
         base = _f(entry_ex)
+        bill_total = r2(base * divisor) if inclusive else base
+    elif entry is not None:
+        total = entry["total"]
+        base = total / divisor if inclusive else total
+        bill_total = total
+        disc_amt = entry["discount"]
     elif _f(line.get("amount")) > 0:
         base = _f(line.get("amount"))
+        bill_total = r2(base * divisor) if inclusive else base
     else:
-        disc = line_discount_amount(line, bill_qty * cost)
-        base = max(0.0, bill_qty * cost - disc)
+        disc_amt = line_discount_amount(line, bill_qty * cost)
+        base = max(0.0, bill_qty * cost - disc_amt)
+        bill_total = r2(base * divisor) if inclusive else base
+    if entry is not None:
+        bill_price = entry["price"]
+    else:
+        bill_price = (bill_total + disc_amt) / bill_qty if bill_qty > 0 else 0.0
 
     # Header discount share (pro-rata by base) when header discount > 0.
     share = 0.0
@@ -113,9 +211,9 @@ def compute_line(
         share = round(base / header_subtotal * header_discount, 4) if header_subtotal else 0.0
 
     base_net = max(0.0, base - share)
-    base_2dp = round(base_net, 2)
-    vat_2dp = round(base_net * VAT_RATE, 2) if has_vat else 0.0
-    total_2dp = round(base_2dp + vat_2dp, 2)
+    base_2dp = r2(base_net)
+    vat_2dp = r2(base_net * VAT_RATE) if has_vat else 0.0
+    total_2dp = r2(base_2dp + vat_2dp)
 
     unit_cost = (base_net / stock_qty) if stock_qty > 0 else 0.0
     return {
@@ -131,6 +229,9 @@ def compute_line(
         "unit_cost": unit_cost,
         "unit_cost_4dp": round(unit_cost, 4),
         "discount_share": share,
+        "bill_total": bill_total,
+        "bill_price": bill_price,
+        "line_discount_amount": disc_amt,
     }
 
 
@@ -138,12 +239,21 @@ def compute_totals(
     lines: list[dict[str, Any]],
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    """Header totals from computed lines. Exact-doc rounding.
+    """Header totals from computed lines, matching the vendor's own bill.
 
-    Header base = round(doc_base, 2), VAT = round(doc_base * 7%, 2),
-    net = base + VAT. Lines rounded to 2dp may sum to ±0.01 off the
-    header; that delta is reported as `rounding_adj` (never folded into
-    discount).
+    The header is derived from the document total in the bill's basis:
+    - inclusive: net = sum(line totals) - discount; base = round(net / 1.07);
+      VAT = net - base (765 inc-VAT less 10% -> 643.46 + 45.04 = 688.50)
+    - exclusive: base = sum(line totals) - discount; VAT = round(base * 7%)
+    - non_vat:   base = net = sum(line totals) - discount
+    The header discount (% or baht) applies in that same basis. Lines
+    rounded to 2dp may sum to ±0.01 off the header; that delta is reported
+    as `rounding_adj` (never folded into discount).
+
+    `net_adjust` (or `bill_net` + `accept_rounding`) absorbs a small
+    เศษสตางค์ difference (|x| <= MAX_NET_ADJUST) so the net equals the
+    vendor's printed net. It lands in VAT (exclusive), base+VAT (inclusive)
+    or base (non-VAT) — never in the lines.
     """
     vat_mode = str(payload.get("vat_mode") or "inclusive").lower()
     has_vat = vat_mode not in {"non_vat", "nonvat", "none"}
@@ -151,19 +261,65 @@ def compute_totals(
     if payload.get("vat_rate") in (7, "7", 7.0) and not payload.get("vat_mode"):
         vat_mode = "inclusive"
         has_vat = True
+    inclusive = is_inclusive_vat(vat_mode, has_vat)
+    divisor = 1.0 + VAT_RATE
 
-    # First pass: bases without header discount, to get subtotal.
-    pre = [
-        compute_line(ln, vat_mode=vat_mode)
-        for ln in lines
+    active_idx = [
+        i for i, ln in enumerate(lines)
         if str(ln.get("status") or "ok").lower() != "hold"
     ]
-    subtotal = sum(p["base"] for p in pre)
-    h_disc = header_discount(subtotal, payload)
+    pre = {i: compute_line(lines[i], vat_mode=vat_mode) for i in active_idx}
+    subtotal_bill = r2(sum(p["bill_total"] for p in pre.values()))
+    discount_bill = header_discount(
+        subtotal_bill, payload, legacy_factor=divisor if inclusive else 1.0
+    )
+    net_bill = r2(subtotal_bill - discount_bill)
+
+    # ex-VAT figures for line cost allocation
+    subtotal_ex = sum(p["base"] for p in pre.values())
+    discount_ex = discount_bill / divisor if inclusive else discount_bill
+
+    if has_vat and inclusive:
+        base0 = r2(net_bill / divisor)
+        vat0 = r2(net_bill - base0)
+        net0 = net_bill
+    elif has_vat:
+        base0 = net_bill
+        vat0 = r2(base0 * VAT_RATE)
+        net0 = r2(base0 + vat0)
+    else:
+        base0, vat0, net0 = net_bill, 0.0, net_bill
+
+    adj = 0.0
+    raw_adj = payload.get("net_adjust")
+    bill_net = payload.get("bill_net")
+    has_bill_net = bill_net is not None and str(bill_net) != ""
+    if raw_adj is not None and str(raw_adj) != "":
+        adj = r2(_f(raw_adj))
+    elif payload.get("accept_rounding") and has_bill_net:
+        adj = r2(_f(bill_net) - net0)
+    if abs(adj) > MAX_NET_ADJUST + 1e-9:
+        adj = 0.0
+
+    header_base, header_vat, header_net = base0, vat0, net0
+    if adj:
+        header_net = r2(net0 + adj)
+        if has_vat and inclusive:
+            header_base = r2(header_net / divisor)
+            header_vat = r2(header_net - header_base)
+        elif has_vat:
+            header_vat = r2(vat0 + adj)
+        else:
+            header_base = header_net
 
     computed: list[dict[str, Any]] = []
-    for ln in lines:
-        c = compute_line(ln, vat_mode=vat_mode, header_discount=h_disc, header_subtotal=subtotal)
+    for i, ln in enumerate(lines):
+        c = compute_line(
+            ln,
+            vat_mode=vat_mode,
+            header_discount=discount_ex,
+            header_subtotal=subtotal_ex,
+        )
         out = dict(ln)
         out.update({
             "bill_qty": c["bill_qty"],
@@ -173,36 +329,47 @@ def compute_totals(
             "cost": round(c["unit_cost"], 4),
             "unit_cost": c["unit_cost"],
             "unit_cost_4dp": c["unit_cost_4dp"],
-            "amount": round(c["base_before_hdisc"], 2),
+            "amount": r2(c["base_before_hdisc"]),
             "line_base_2dp": c["base_2dp"],
             "line_vat_2dp": c["vat_2dp"],
             "line_total_2dp": c["total_2dp"],
+            "bill_price": c["bill_price"],
+            "line_total": c["bill_total"],
+            "line_discount_amount": c["line_discount_amount"],
             "is_free_separate": bool(ln.get("is_free_separate")),
             "qty": c["bill_qty"] if c["bill_qty"] > 0 else c["received_qty"],
             "doc_type": str(payload.get("doc_type") or "tax_invoice"),
         })
         computed.append(out)
 
-    hold_ids = {id(ln) for ln in lines if str(ln.get("status") or "ok").lower() == "hold"}
-    active = [c for c, ln in zip(computed, lines) if id(ln) not in hold_ids]
-    doc_base_exact = sum(c["base"] for c in
-                         [compute_line(ln, vat_mode=vat_mode, header_discount=h_disc, header_subtotal=subtotal)
-                          for ln in lines if str(ln.get("status") or "ok").lower() != "hold"])
-    header_base = round(doc_base_exact, 2)
-    header_vat = round(header_base * VAT_RATE, 2) if has_vat else 0.0
-    header_net = round(header_base + header_vat, 2)
-    sum_line_bases = round(sum(float(c.get("line_base_2dp") or 0) for c in active), 2)
-    rounding_adj = round(header_base - sum_line_bases, 2)
+    active = [c for i, c in enumerate(computed) if i in pre]
+    sum_line_amounts = round(sum(float(c.get("amount") or 0) for c in active), 2)
+    subtotal_ex_2dp = r2(subtotal_ex)
+    # PIMAS.DISCOUNT: ex-VAT discount chosen so SUM(PIDET.AMOUNT) - DISCOUNT
+    # = BEFORETAX to the satang (line rounding folds into it only when a
+    # header discount exists; without one `rounding_adj` carries the delta).
+    if discount_bill > 0:
+        discount_ex_2dp = max(0.0, r2(sum_line_amounts - header_base))
+    else:
+        discount_ex_2dp = 0.0
+    rounding_adj = r2(header_base - (sum_line_amounts - discount_ex_2dp))
 
     return {
         "lines": computed,
-        "subtotal": round(subtotal, 2),
-        "discount": h_disc,
-        "header_discount": h_disc,
+        # ex-VAT money (what PIDET.AMOUNT / PIMAS.DISCOUNT carry)
+        "subtotal": subtotal_ex_2dp,
+        "discount": discount_ex_2dp,
+        "header_discount": discount_ex_2dp,
+        # bill-basis money (what the vendor printed / the desktop shows)
+        "subtotal_bill": subtotal_bill,
+        "discount_bill": discount_bill,
         "vat": header_vat,
         "tax": header_vat,
         "beforetax": header_base,
         "net": header_net,
+        "net_calc": net0,
+        "net_adjust": adj,
+        "bill_net": _f(bill_net) if has_bill_net else None,
         "rounding_adj": rounding_adj,
         "vat_mode": vat_mode,
         "calc_mode": str(payload.get("calc_mode") or "reverse"),

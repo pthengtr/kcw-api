@@ -258,6 +258,10 @@ def credit_note_lines(receipt: dict[str, Any]) -> list[dict[str, Any]]:
         bill = line_bill_qty(line)
         disc = float(line.get("discount") or 0)
         cn_disc = round(disc * (cn_qty / bill), 2) if bill > 0 and disc else 0.0
+        if line.get("unit_cost_4dp") is not None:
+            # Calc-engine lines: `cost` is already the unit cost after line
+            # discount and VAT removal — never deduct the discount twice.
+            cn_disc = 0.0
         amount = round(max(0.0, cn_qty * cost - cn_disc), 2)
         out.append(
             {

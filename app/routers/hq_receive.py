@@ -11,6 +11,7 @@ from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.net import is_private_lan
 from src.hq_receive.service import (
+    calc_payload,
     confirm_receipt,
     create_draft,
     create_product_payload,
@@ -79,6 +80,8 @@ class ReceiptBody(BaseModel):
     calc_mode: str | None = None
     header_discount_type: str | None = None
     header_discount_value: float | None = None
+    bill_net: float | None = None
+    accept_rounding: bool = False
 
 
 class MatchBody(BaseModel):
@@ -475,6 +478,17 @@ def api_create_receipt(request: Request, body: ReceiptBody):
         return err
     try:
         return create_draft(body.model_dump(), actor=_actor(ident))
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/calc")
+def api_calc(request: Request, body: ReceiptBody):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return calc_payload(body.model_dump())
     except Exception as exc:
         return _err(exc)
 

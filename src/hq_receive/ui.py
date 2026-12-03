@@ -59,6 +59,7 @@ th,td{border-bottom:1px solid #eaecf0;padding:7px 4px;text-align:left;vertical-a
 th.num,td.num{text-align:right;white-space:nowrap}
 .chip{display:inline-block;border-radius:999px;padding:2px 8px;font-size:12px;background:#f2f4f7}
 .chip.ok{background:#dcfce7;color:#166534}
+.note.ok{background:var(--wash);color:var(--green)}
 .chip.hold,.chip.mismatch{background:#ffedd5;color:#9a3412}
 .totals{display:grid;gap:4px;font-size:14px;margin-top:8px}
 .totals div{display:flex;justify-content:space-between}
@@ -174,21 +175,42 @@ dialog h3{margin:0 0 10px;font-size:16px}
     <div id="photoOverlay" hidden><img id="photoImg" alt="รูปสินค้า"/></div>
 
     <div class="panel" id="draftPanel" hidden>
+      <div class="bar" style="justify-content:space-between;margin-bottom:8px">
+        <strong>ยอดสุทธิ</strong>
+        <span id="topNet" style="font-size:20px;font-weight:700">0.00</span>
+        <span id="topNetChip" class="chip hold">รอกรอกยอดตามบิล</span>
+      </div>
       <div class="grid">
+        <label class="field"><span>ประเภทเอกสาร</span>
+          <select id="docType">
+            <option value="tax_invoice">ใบกำกับภาษี</option>
+            <option value="delivery_note">ใบส่งของ</option>
+            <option value="non_vat">Non-VAT</option>
+          </select>
+        </label>
+        <label class="field"><span>ราคาตามบิล</span>
+          <select id="priceBasis">
+            <option value="inclusive">รวม VAT</option>
+            <option value="exclusive">ไม่รวม VAT</option>
+          </select>
+        </label>
         <label class="field"><span>เลขบิลเจ้าหนี้</span><input id="vendorBillno"/></label>
-        <label class="field"><span>วันที่บิล</span><input id="vendorBillDate" type="date"/></label>
-        <label class="field"><span>วันที่รับ</span><input id="receiveDate" type="date"/></label>
+        <label class="field"><span>วันที่บิล (DD/MM/YYYY)</span><input id="vendorBillDate" data-dmy placeholder="DD/MM/YYYY" inputmode="numeric" maxlength="10" autocomplete="off"/></label>
+        <label class="field"><span>วันที่รับ (DD/MM/YYYY)</span><input id="receiveDate" data-dmy placeholder="DD/MM/YYYY" inputmode="numeric" maxlength="10" autocomplete="off"/></label>
         <label class="field"><span>ชำระ</span>
           <select id="payMethod">
             <option value="credit">ลงบัญชี</option>
             <option value="cash">ชำระสด</option>
           </select>
         </label>
-        <label class="field"><span>ผู้รับสินค้า</span><input id="receiver"/></label>
-        <label class="field"><span>ส่วนลดท้ายบิล</span><input id="billDiscount" type="number" step="0.01" value="0"/></label>
+        <div class="field"><span>ผู้รับสินค้า</span><strong id="receiverName" style="padding:9px 0">__USER__</strong></div>
       </div>
       <div class="note" id="varianceHint" hidden style="margin-top:10px">
         จำนวนตามบิล ≠ รับจริง — เลือกว่าจะทำใบลดหนี้ / รอของตามมา / เปลี่ยนสินค้า
+      </div>
+      <div class="bar" style="margin-top:10px;margin-bottom:0">
+        <button type="button" class="ghost" id="btnDraftNewProduct">+ สินค้าใหม่</button>
+        <span class="meta" style="flex:1">คีย์ราคา/หน่วย หรือยอดรวมต่อรายการก็ได้ — ระบบคำนวณทุน/หน่วยหลังหักส่วนลดและถอด VAT ให้</span>
       </div>
       <div style="overflow:auto;margin-top:10px">
         <table>
@@ -196,7 +218,8 @@ dialog h3{margin:0 0 10px;font-size:16px}
             <tr>
               <th>รหัส</th><th>ชื่อ</th>
               <th class="num">ตามบิล</th><th class="num">รับจริง</th><th>หน่วย</th>
-              <th class="num">ต้นทุน</th><th class="num">ส่วนลด</th><th class="num">รวม</th>
+              <th class="num">ราคา/หน่วย<br/><span class="meta" id="basisHint">ตามบิล</span></th>
+              <th class="num">ส่วนลด</th><th class="num">รวม</th><th class="num">ทุน/หน่วย</th>
               <th>ส่วนต่าง</th><th>สถานะ</th><th></th>
             </tr>
           </thead>
@@ -204,16 +227,28 @@ dialog h3{margin:0 0 10px;font-size:16px}
         </table>
       </div>
       <div class="totals">
-        <div><span>ยอดสินค้า</span><span id="sumSub">0</span></div>
-        <div><span>ส่วนลด</span><span id="sumDisc">0</span></div>
-        <div><span>VAT 7%</span><span><label><input type="checkbox" id="vatOn"/> คิด VAT</label> · <span id="sumVat">0</span></span></div>
-        <div class="net"><span>ยอดสุทธิ</span><span id="sumNet">0</span></div>
+        <div><span>ส่วนลดท้ายบิล</span>
+          <span style="display:flex;gap:6px;align-items:center">
+            <input id="billDiscount" type="text" inputmode="decimal" value="0" style="width:6.5rem;text-align:right"/>
+            <select id="billDiscType"><option value="baht">บาท</option><option value="pct">%</option></select>
+          </span>
+        </div>
+        <div><span>ยอดสินค้า</span><span id="sumSub">0.00</span></div>
+        <div><span>ส่วนลด</span><span id="sumDisc">0.00</span></div>
+        <div><span>มูลค่าก่อน VAT</span><span id="sumBase">0.00</span></div>
+        <div><span id="vatLabel">ภาษีมูลค่าเพิ่ม 7%</span><span id="sumVat">0.00</span></div>
+        <div id="adjRow" hidden><span>เศษสตางค์ (ปรับตามบิล)</span><span id="sumAdj">0.00</span></div>
+        <div class="net"><span>ยอดสุทธิ (ระบบคำนวณ)</span><span id="sumNet">0.00</span></div>
+        <div style="align-items:center"><span>ยอดสุทธิตามบิลบริษัท</span>
+          <input id="billNet" type="text" inputmode="decimal" placeholder="0.00" style="width:8rem;text-align:right"/>
+        </div>
       </div>
+      <div id="netCheck" class="note" style="margin-top:8px"></div>
       <div class="bar" style="margin-top:12px">
         <button type="button" class="ghost" id="btnSaveDraft">บันทึกร่าง</button>
         <button type="button" id="btnConfirm">ยืนยันรับเข้า</button>
-        <button type="button" class="ghost" id="btnDraftNewProduct">+ สินค้าใหม่</button>
-        <button type="button" class="ghost" id="btnToStickers" disabled>ไปพิมพ์บาร์โค้ด</button>
+        <button type="button" class="ghost" id="btnAcceptRounding" hidden>ปรับเศษสตางค์ตามบิล</button>
+        <button type="button" id="btnToStickers" hidden>ไปพิมพ์บาร์โค้ด</button>
       </div>
       <div id="draftErr" class="err" hidden></div>
       <div id="draftResult" class="meta" style="margin-top:8px"></div>
@@ -277,6 +312,8 @@ const state = {
   pimasBillno: null,
   stickerSource: [],
   editIdx: null,
+  acceptRounding: false,
+  confirmed: false,
 };
 
 function esc(s){
@@ -306,6 +343,30 @@ function productBits(row){
   return bits.join(' · ');
 }
 
+function pad2(n){ return String(n).padStart(2,'0'); }
+function todayDmy(){ const d = new Date(); return pad2(d.getDate()) + '/' + pad2(d.getMonth()+1) + '/' + d.getFullYear(); }
+function isoToDmy(iso){
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso||''));
+  return m ? (m[3] + '/' + m[2] + '/' + m[1]) : '';
+}
+function dmyToIso(v){
+  const raw = String(v||'').trim();
+  if(!raw) return null;
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(raw);
+  if(!m) return undefined;
+  let y = Number(m[3]); const mo = Number(m[2]); const d = Number(m[1]);
+  if(y > 2400) y -= 543; /* พ.ศ. → ค.ศ. */
+  const dt = new Date(Date.UTC(y, mo-1, d));
+  if(dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo-1 || dt.getUTCDate() !== d) return undefined;
+  return y + '-' + pad2(mo) + '-' + pad2(d);
+}
+function maskDmy(inp){
+  const digits = inp.value.replace(/\D/g,'').slice(0,8);
+  let out = digits;
+  if(digits.length > 4) out = digits.slice(0,2) + '/' + digits.slice(2,4) + '/' + digits.slice(4);
+  else if(digits.length > 2) out = digits.slice(0,2) + '/' + digits.slice(2);
+  inp.value = out;
+}
 function money(n){ return Number(n||0).toLocaleString('th-TH',{minimumFractionDigits:2,maximumFractionDigits:2}); }
 function el(id){ return document.getElementById(id); }
 function showBanner(text, bad=false){
@@ -489,13 +550,54 @@ async function selectVendor(v){
   state.receiptId = null;
   state.extractionId = null;
   state.pimasBillno = null;
+  resetConfirmedState();
+  resetBillFields();
   el('vendorTitle').textContent = (v.name||v.acctno) + ' (' + v.acctno + ')';
   el('openPanel').hidden = false;
   el('draftPanel').hidden = true;
   el('aiMeta').textContent = '';
-  el('receiver').value = USER;
+  loadVendorVatPref(v.acctno);
   await loadOpenPos();
   await loadVendors();
+}
+
+function resetBillFields(){
+  ['vendorBillno','vendorBillDate','billNet'].forEach(id=> el(id).value = '');
+  el('billDiscount').value = '0';
+  el('billDiscType').value = 'baht';
+  el('docType').value = 'tax_invoice';
+  el('priceBasis').value = 'inclusive';
+  state.acceptRounding = false;
+  syncDocType();
+}
+function resetConfirmedState(){
+  state.confirmed = false;
+  el('btnConfirm').disabled = false;
+  el('btnSaveDraft').disabled = false;
+  el('btnToStickers').hidden = true;
+  el('draftResult').textContent = '';
+}
+/* จดจำรูปแบบ VAT ล่าสุดของเจ้าหนี้ (vendor_prefs) */
+async function loadVendorVatPref(acctno){
+  try{
+    const data = await api('/vendors/' + encodeURIComponent(acctno) + '/pref');
+    if(!state.vendor || state.vendor.acctno !== acctno) return;
+    const mode = data && data.pref && data.pref.default_vat_mode;
+    if(mode === 'non_vat'){ el('docType').value = 'non_vat'; }
+    else if(mode === 'inclusive' || mode === 'exclusive'){ el('priceBasis').value = mode; }
+    syncDocType();
+    if(!el('draftPanel').hidden) recompute();
+  }catch(e){ /* preference is advisory */ }
+}
+function syncDocType(){
+  const nonVat = el('docType').value === 'non_vat';
+  el('priceBasis').disabled = nonVat;
+  const basis = nonVat ? 'ไม่มี VAT' : (el('priceBasis').value === 'inclusive' ? 'รวม VAT' : 'ไม่รวม VAT');
+  el('basisHint').textContent = basis;
+  el('vatLabel').textContent = nonVat ? 'ภาษีมูลค่าเพิ่ม (Non-VAT)' : 'ภาษีมูลค่าเพิ่ม 7%';
+}
+function vatModeValue(){
+  return el('docType').value === 'non_vat' ? 'non_vat' : el('priceBasis').value;
 }
 
 function renderPoLines(po){
@@ -555,7 +657,8 @@ function lineFromOpen(ln){
     photo: ln.photo || '', location1: ln.location1 || '', code1: ln.code1 || '',
     price1: ln.price1 != null ? Number(ln.price1) : null,
     qty: q, bill_qty: q, received_qty: q, open_qty: q, variance_action: null,
-    ui: ln.ui || '', cost: cost, discount: 0, amount: 0,
+    ui: ln.ui || '', cost: cost, po_cost: cost,
+    bill_price: null, line_total: null, drv: 'price', disc_type: 'baht', disc_value: 0,
     po_docno: ln.hq_po_docno || ln.docno || '', status: 'ok', flags: []
   };
 }
@@ -567,12 +670,13 @@ async function useSelectedPos(){
     const data = await api('/open-lines?acctno=' + encodeURIComponent(state.vendor.acctno) + '&po=' + po);
     state.openLines = data.lines || [];
     state.draftLines = state.openLines.map(lineFromOpen);
+    if(state.confirmed){ state.receiptId = null; state.pimasBillno = null; resetConfirmedState(); }
     if(!state.draftLines.length){
       showBanner('PO ที่เลือกไม่มีรายการค้างรับ', true);
       return;
     }
     openDraft();
-    showBanner('ดึง ' + state.draftLines.length + ' รายการจาก ' + state.selectedPos.size + ' PO — ตรวจจำนวน/ต้นทุนแล้วยืนยัน');
+    showBanner('ดึง ' + state.draftLines.length + ' รายการจาก ' + state.selectedPos.size + ' PO — คีย์ราคาตามบิลแล้วยืนยัน');
   }catch(e){ showBanner(e.message||String(e), true); }
 }
 
@@ -622,7 +726,8 @@ async function createNewProduct(){
       location1: p.location1 || body.location1, code1: p.code1 || body.code1,
       photo: '', price1: Number(p.price1 || body.price1 || 0) || null,
       qty: 1, bill_qty: 1, received_qty: 1, open_qty: null, variance_action: null,
-      ui: p.ui || body.ui, cost: cost, discount: 0, amount: cost,
+      ui: p.ui || body.ui, cost: cost, po_cost: cost,
+      bill_price: null, line_total: null, drv: 'price', disc_type: 'baht', disc_value: 0,
       po_docno: '', status: 'ok', flags: ['new_product']
     });
     el('newProductDlg').close();
@@ -698,7 +803,8 @@ function openDraft(){
   el('draftPanel').hidden = false;
   el('draftResult').textContent = '';
   el('draftErr').hidden = true;
-  if(!el('receiveDate').value) el('receiveDate').value = new Date().toISOString().slice(0,10);
+  if(!el('receiveDate').value) el('receiveDate').value = todayDmy();
+  syncDocType();
   renderDraft();
 }
 
@@ -750,16 +856,38 @@ function refreshVarianceCell(idx){
   }
 }
 
+function fmtPrice(n){
+  if(n == null || n === '' || !Number.isFinite(Number(n))) return '';
+  return String(Math.round(Number(n)*10000)/10000);
+}
+function fmtMoneyIn(n){
+  if(n == null || n === '' || !Number.isFinite(Number(n))) return '';
+  return Number(n).toFixed(2);
+}
+function rawNum(raw){
+  const t = String(raw ?? '').replace(/,/g,'').trim();
+  if(t === '') return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+}
+const STATUS_LABEL = {ok:'ครบ'};
+
 function renderDraft(){
   const body = el('draftLines');
   body.innerHTML = '';
   state.draftLines.forEach((ln, idx)=>{
     if(ln.bill_qty == null) ln.bill_qty = Number(ln.qty||0);
     if(ln.received_qty == null) ln.received_qty = Number(ln.bill_qty||0);
+    if(!ln.drv) ln.drv = 'price';
+    if(!ln.disc_type) ln.disc_type = 'baht';
+    if(ln.disc_value == null) ln.disc_value = 0;
     const tr = document.createElement('tr');
     const st = ln.status || 'ok';
-    const costText = (ln.cost == null || ln.cost === '') ? '' : String(ln.cost);
     const bits = productBits(ln);
+    const c = ln._c || {};
+    const priceVal = ln.drv === 'price' ? fmtPrice(ln.bill_price) : (ln.line_total == null ? '' : fmtPrice(c.bill_price));
+    const totalVal = ln.drv === 'total' ? fmtMoneyIn(ln.line_total) : (ln.bill_price == null ? '' : fmtMoneyIn(c.line_total));
+    const ph = ln.po_cost ? ('PO ' + fmtPrice(ln.po_cost)) : '';
     tr.innerHTML = `<td>
         <div style="display:flex;gap:8px;align-items:flex-start">
           ${thumbHtml(ln)}
@@ -774,11 +902,13 @@ function renderDraft(){
       <td class="num"><input data-k="bill_qty" data-i="${idx}" type="text" inputmode="decimal" value="${ln.bill_qty}"/></td>
       <td class="num"><input data-k="received_qty" data-i="${idx}" type="text" inputmode="decimal" value="${ln.received_qty}"/></td>
       <td>${esc(ln.ui||'')}</td>
-      <td class="num"><input data-k="cost" data-i="${idx}" type="text" inputmode="decimal" value="${costText}"/></td>
-      <td class="num"><input data-k="discount" data-i="${idx}" type="text" inputmode="decimal" value="${ln.discount||0}"/></td>
-      <td class="num" data-amt="${idx}">0.00</td>
+      <td class="num"><input data-k="bill_price" data-i="${idx}" type="text" inputmode="decimal" placeholder="${esc(ph)}" value="${priceVal}"/></td>
+      <td class="num"><input data-k="disc_value" data-i="${idx}" type="text" inputmode="decimal" style="width:4rem" value="${ln.disc_value||0}"/>
+        <select data-k="disc_type" data-i="${idx}" style="padding:6px 4px;border-radius:8px"><option value="baht" ${ln.disc_type==='baht'?'selected':''}>฿</option><option value="pct" ${ln.disc_type==='pct'?'selected':''}>%</option></select></td>
+      <td class="num"><input data-k="line_total" data-i="${idx}" type="text" inputmode="decimal" value="${totalVal}"/></td>
+      <td class="num" data-ucost="${idx}">—</td>
       <td data-vardiff="${idx}"></td>
-      <td><span class="chip ${st}">${st}</span></td>
+      <td><span class="chip ${st}">${esc(STATUS_LABEL[st]||st)}</span></td>
       <td>
         <button type="button" class="ghost" data-hold="${idx}">${st==='hold'?'ปลดพัก':'พัก'}</button>
         <button type="button" class="ghost" data-skip="${idx}" title="ไม่รับรอบนี้ คงค้างรับ">ไม่รับ</button>
@@ -786,22 +916,29 @@ function renderDraft(){
     body.appendChild(tr);
     refreshVarianceCell(idx);
   });
-  body.querySelectorAll('input[data-k]').forEach(inp=>{
-    inp.addEventListener('input', ()=>{
-      const i = Number(inp.dataset.i); const k = inp.dataset.k;
-      const ln = state.draftLines[i];
+  const onEdit = (inp)=>{
+    const i = Number(inp.dataset.i); const k = inp.dataset.k;
+    const ln = state.draftLines[i];
+    if(k === 'bill_price'){ ln.bill_price = rawNum(inp.value); ln.drv = 'price'; }
+    else if(k === 'line_total'){ ln.line_total = rawNum(inp.value); ln.drv = 'total'; }
+    else if(k === 'disc_type'){ ln.disc_type = inp.value; }
+    else if(k === 'disc_value'){ ln.disc_value = Math.max(0, numVal(inp.value)); }
+    else{
       ln[k] = numVal(inp.value);
       ln.qty = Number(ln.bill_qty||0);
       if(!hasVariance(ln)) ln.variance_action = null;
-      if(ln.status==='mismatch') ln.status='ok';
       refreshVarianceCell(i);
-      recompute();
-    });
-  });
+    }
+    if(ln.status==='mismatch') ln.status='ok';
+    userChanged();
+  };
+  body.querySelectorAll('input[data-k]').forEach(inp=> inp.addEventListener('input', ()=> onEdit(inp)));
+  body.querySelectorAll('select[data-k]').forEach(sel=> sel.addEventListener('change', ()=> onEdit(sel)));
   body.querySelectorAll('button[data-hold]').forEach(btn=>{
     btn.addEventListener('click', ()=>{
       const i = Number(btn.dataset.hold);
       state.draftLines[i].status = state.draftLines[i].status === 'hold' ? 'ok' : 'hold';
+      state.acceptRounding = false;
       renderDraft();
     });
   });
@@ -809,6 +946,7 @@ function renderDraft(){
     btn.addEventListener('click', ()=>{
       const i = Number(btn.dataset.skip);
       state.draftLines.splice(i, 1);
+      state.acceptRounding = false;
       renderDraft();
     });
   });
@@ -821,48 +959,165 @@ function renderDraft(){
   recompute();
 }
 
-function recompute(){
-  let sub = 0;
+/* ---- money: every figure comes from POST /api/calc (src/hq_receive/calc.py),
+   the same engine that saves and posts the receipt ---- */
+let calcSeq = 0;
+let calcTimer = null;
+let lastCalc = null;
+
+function userChanged(){
+  state.acceptRounding = false;
+  recompute();
+}
+function apiLine(ln){
+  const {_c, ...rest} = ln;
+  const byTotal = ln.drv === 'total';
+  return {
+    ...rest,
+    cost: 0, discount: 0, amount: 0,
+    entry_mode: byTotal ? 'total' : 'price',
+    bill_price: byTotal ? null : Number(ln.bill_price || 0),
+    line_total: byTotal ? Number(ln.line_total || 0) : null,
+    line_discount_type: ln.disc_type || 'baht',
+    line_discount_value: Number(ln.disc_value || 0),
+  };
+}
+function headerBody(){
+  const billNet = rawNum(el('billNet').value);
+  return {
+    doc_type: el('docType').value,
+    vat_mode: vatModeValue(),
+    header_discount_type: el('billDiscType').value,
+    header_discount_value: Math.max(0, numVal(el('billDiscount').value)),
+    bill_net: billNet,
+    accept_rounding: !!state.acceptRounding,
+  };
+}
+function unpricedLines(){
+  return state.draftLines.filter(ln => ln.status !== 'hold' && Number(ln.bill_qty||0) > 0 &&
+    (ln.drv === 'total' ? ln.line_total == null : ln.bill_price == null));
+}
+function refreshLocal(){
   let needVariance = false;
   state.draftLines.forEach((ln, idx)=>{
-    const bill = Number(ln.bill_qty != null ? ln.bill_qty : ln.qty || 0);
-    ln.qty = bill;
-    const amt = Math.max(0, bill*Number(ln.cost||0) - Number(ln.discount||0));
-    ln.amount = amt;
-    const cell = document.querySelector(`[data-amt="${idx}"]`);
-    if(cell){ cell.textContent = money(amt); cell.parentElement.style.opacity = ln.status==='hold' ? .45 : 1; }
-    if(ln.status !== 'hold') sub += amt;
+    const row = document.querySelector(`[data-ucost="${idx}"]`);
+    if(row) row.parentElement.style.opacity = ln.status==='hold' ? .45 : 1;
     if(ln.status !== 'hold' && hasVariance(ln) && !ln.variance_action) needVariance = true;
   });
-  const disc = Number(el('billDiscount').value||0);
-  const before = Math.max(0, sub - disc);
-  const vat = el('vatOn').checked ? Math.round(before * 0.07 * 100)/100 : 0;
-  const net = before + vat;
-  el('sumSub').textContent = money(sub);
-  el('sumDisc').textContent = money(disc);
-  el('sumVat').textContent = money(vat);
-  el('sumNet').textContent = money(net);
   const hint = el('varianceHint');
   if(hint){ hint.hidden = !needVariance && !state.draftLines.some(ln => ln.status!=='hold' && hasVariance(ln)); }
-  return {subtotal:sub, discount:disc, tax:vat, net};
+}
+function recompute(){
+  refreshLocal();
+  clearTimeout(calcTimer);
+  calcTimer = setTimeout(()=> runCalc().catch(e=> showCalcError(e)), 150);
+}
+async function runCalc(){
+  clearTimeout(calcTimer);
+  syncDocType();
+  if(!state.draftLines.length){
+    applyCalc({lines:[], subtotal_bill:0, discount_bill:0, beforetax:0, vat:0, net:0, net_adjust:0,
+      bill_net: rawNum(el('billNet').value), bill_net_diff:null, max_net_adjust:0.1});
+    return lastCalc;
+  }
+  const seq = ++calcSeq;
+  const res = await api('/calc', {method:'POST', body: JSON.stringify({
+    ...headerBody(), lines: state.draftLines.map(apiLine)})});
+  if(seq !== calcSeq) return lastCalc;
+  applyCalc(res);
+  return res;
+}
+function showCalcError(e){
+  lastCalc = null;
+  el('netCheck').className = 'note bad';
+  el('netCheck').textContent = 'คำนวณยอดไม่สำเร็จ: ' + (e.message || e);
+}
+function setIfIdle(inp, val){
+  if(inp && document.activeElement !== inp) inp.value = val;
+}
+function applyCalc(res){
+  lastCalc = res;
+  (res.lines||[]).forEach((cl, idx)=>{
+    const ln = state.draftLines[idx];
+    if(!ln || !cl || cl.line_total == null) return;
+    ln._c = cl;
+    const uc = document.querySelector(`[data-ucost="${idx}"]`);
+    if(uc) uc.textContent = ln.status === 'hold' ? '—'
+      : Number(cl.unit_cost_4dp||0).toLocaleString('th-TH',{minimumFractionDigits:2,maximumFractionDigits:4});
+    if(ln.drv === 'price'){
+      setIfIdle(document.querySelector(`input[data-k="line_total"][data-i="${idx}"]`),
+        ln.bill_price == null ? '' : fmtMoneyIn(cl.line_total));
+    }else{
+      setIfIdle(document.querySelector(`input[data-k="bill_price"][data-i="${idx}"]`),
+        ln.line_total == null ? '' : fmtPrice(cl.bill_price));
+    }
+  });
+  const nonVat = res.vat_mode === 'non_vat' || el('docType').value === 'non_vat';
+  el('sumSub').textContent = money(res.subtotal_bill);
+  el('sumDisc').textContent = money(res.discount_bill);
+  el('sumBase').textContent = money(res.beforetax);
+  el('sumVat').textContent = nonVat ? '—' : money(res.vat);
+  el('sumNet').textContent = money(res.net);
+  el('topNet').textContent = money(res.net);
+  const adj = Number(res.net_adjust||0);
+  el('adjRow').hidden = !adj;
+  el('sumAdj').textContent = (adj > 0 ? '+' : '') + adj.toFixed(2);
+  renderNetCheck(res);
+}
+function netState(res){
+  /* ok | empty | rounding | mismatch */
+  if(!res || res.bill_net == null) return {kind:'empty'};
+  const diff = Number(res.bill_net_diff);
+  if(Math.abs(diff) < 0.005) return {kind:'ok', diff:0};
+  const max = Number(res.max_net_adjust || 0.1);
+  return {kind: Math.abs(diff) <= max + 1e-9 ? 'rounding' : 'mismatch', diff};
+}
+function renderNetCheck(res){
+  const box = el('netCheck');
+  const chip = el('topNetChip');
+  const acc = el('btnAcceptRounding');
+  const ns = netState(res);
+  acc.hidden = ns.kind !== 'rounding';
+  let cls = 'note', msg = '', chipTxt = '', chipCls = 'chip hold';
+  const adj = Number((res||{}).net_adjust||0);
+  if(ns.kind === 'empty'){
+    msg = 'กรอกยอดสุทธิตามบิลบริษัท เพื่อเทียบกับยอดที่ระบบคำนวณก่อนยืนยันรับเข้า';
+    chipTxt = 'รอกรอกยอดตามบิล';
+  }else if(ns.kind === 'ok'){
+    cls = 'note ok';
+    msg = adj ? `ตรงกับบิลบริษัท · ปรับเศษสตางค์ ${adj>0?'+':''}${adj.toFixed(2)} แล้ว` : 'ยอดตรงกับบิลบริษัท';
+    chipTxt = 'ตรงกับบิล'; chipCls = 'chip ok';
+  }else{
+    cls = 'note bad';
+    const d = ns.diff;
+    msg = `ยอดไม่ตรงกับบิลบริษัท · ระบบ ${money(res.net)} · บิล ${money(res.bill_net)} · ต่าง ${d>0?'+':''}${d.toFixed(2)} — ยืนยันรับเข้าไม่ได้`;
+    if(ns.kind === 'rounding') msg += ' · ต่างไม่เกินเศษสตางค์ กด "ปรับเศษสตางค์ตามบิล" หากเป็นการปัดของบิล';
+    else msg += ' · ตรวจราคา จำนวน ส่วนลด และประเภท VAT';
+    chipTxt = 'ยอดไม่ตรง'; chipCls = 'chip mismatch';
+    if(ns.kind === 'rounding') acc.textContent = `ปรับเศษสตางค์ตามบิล (${d>0?'+':''}${d.toFixed(2)})`;
+  }
+  box.className = cls;
+  box.textContent = msg;
+  chip.className = chipCls;
+  chip.textContent = chipTxt;
 }
 
 function draftPayload(){
-  const t = recompute();
+  const billIso = dmyToIso(el('vendorBillDate').value);
+  if(billIso === undefined) throw new Error('วันที่บิลไม่ถูกต้อง — ใช้รูปแบบ DD/MM/YYYY');
+  const recvIso = dmyToIso(el('receiveDate').value);
+  if(recvIso === undefined) throw new Error('วันที่รับไม่ถูกต้อง — ใช้รูปแบบ DD/MM/YYYY');
   return {
     vendor_acctno: state.vendor.acctno,
     vendor_name: state.vendor.name || state.vendor.acctno,
     vendor_billno: el('vendorBillno').value.trim(),
-    vendor_bill_date: el('vendorBillDate').value || null,
-    receive_date: el('receiveDate').value || null,
+    vendor_bill_date: billIso,
+    receive_date: recvIso,
     pay_method: el('payMethod').value,
-    receiver: el('receiver').value.trim() || USER,
-    discount: t.discount,
-    tax: t.tax,
-    vat_rate: el('vatOn').checked ? 7 : 0,
-    net: t.net,
+    receiver: USER,
+    ...headerBody(),
     extraction_id: state.extractionId,
-    lines: state.draftLines,
+    lines: state.draftLines.map(apiLine),
   };
 }
 
@@ -874,7 +1129,13 @@ async function saveDraft(){
     if(state.receiptId) data = await api('/receipts/' + state.receiptId, {method:'PUT', body: JSON.stringify(body)});
     else { data = await api('/receipts', {method:'POST', body: JSON.stringify(body)}); state.receiptId = data.receipt_id; }
     el('draftResult').textContent = 'บันทึกร่างแล้ว · ' + (data.short_id || data.receipt_id);
-  }catch(e){ el('draftErr').hidden=false; el('draftErr').textContent=e.message||String(e); }
+    return data;
+  }catch(e){ el('draftErr').hidden=false; el('draftErr').textContent=e.message||String(e); return null; }
+}
+
+function draftError(msg){
+  el('draftErr').hidden = false;
+  el('draftErr').textContent = msg;
 }
 
 async function confirmDraft(){
@@ -883,18 +1144,37 @@ async function confirmDraft(){
     ln.status !== 'hold' && hasVariance(ln) && !ln.variance_action
   );
   if(unresolved.length){
-    el('draftErr').hidden=false;
-    el('draftErr').textContent='มีรายการที่จำนวนบิล≠รับจริง — เลือกทำใบลดหนี้ / รอของตามมา / เปลี่ยนสินค้าก่อนยืนยัน';
+    draftError('มีรายการที่จำนวนบิล≠รับจริง — เลือกทำใบลดหนี้ / รอของตามมา / เปลี่ยนสินค้าก่อนยืนยัน');
+    return;
+  }
+  const unpriced = unpricedLines();
+  if(unpriced.length){
+    draftError('ยังไม่ได้ใส่ราคา: ' + unpriced.map(ln => ln.bcode).join(', ') + ' — คีย์ราคา/หน่วยหรือยอดรวม (ใส่ 0 ถ้าไม่มีราคา) หรือพักรายการ');
+    return;
+  }
+  /* ยอดต้องตรงบิลบริษัทก่อนยืนยัน — คำนวณใหม่จาก server ทุกครั้ง */
+  let calc;
+  try{ calc = await runCalc(); }catch(e){ draftError('คำนวณยอดไม่สำเร็จ: ' + (e.message||e)); return; }
+  const ns = netState(calc);
+  if(ns.kind === 'empty'){ draftError('กรอกยอดสุทธิตามบิลบริษัทก่อนยืนยันรับเข้า'); return; }
+  if(ns.kind !== 'ok'){
+    draftError(`ยอดไม่ตรงกับบิลบริษัท (ระบบ ${money(calc.net)} · บิล ${money(calc.bill_net)}) — แก้ไขหรือปรับเศษสตางค์ก่อนยืนยัน`);
     return;
   }
   try{
-    await saveDraft();
+    const saved = await saveDraft();
+    if(!saved) return;
+    if(Math.abs(Number(saved.net||0) - Number(calc.bill_net)) > 0.004){
+      draftError(`ยอดที่บันทึก (${money(saved.net)}) ไม่ตรงกับบิล (${money(calc.bill_net)}) — ยกเลิกการยืนยัน`);
+      return;
+    }
     const data = await api('/receipts/' + state.receiptId + '/confirm', {method:'POST', body:'{}'});
     const w = data.write || {};
     const cn = data.credit_note || w.credit_note || {};
     let msg = w.dry_run
       ? 'Dry-run ผ่าน (ยังไม่เขียน PARTS9) — เปิด HQ_RECEIVE_PIMAS_WRITE_ENABLED เมื่อพร้อม'
       : ('รับเข้าแล้ว · บิล ' + (w.pimas_billno || w.kcw_billno));
+    msg += ' · ยอดสุทธิ ' + money(calc.net);
     if(w.cn_billno || cn.cn_billno) msg += ' · ใบลดหนี้ ' + (w.cn_billno || cn.cn_billno);
     if((data.warnings||[]).length) msg += ' · ' + data.warnings.join(' · ');
     el('draftResult').textContent = msg;
@@ -909,11 +1189,17 @@ async function confirmDraft(){
       }));
     state.stickerSource = (stickers||[]).filter(ln => Number(ln.qty)>0)
       .map(ln => ({...ln, selected: true, qty: Math.max(0, Math.round(Number(ln.qty)||0))}));
-    el('btnToStickers').disabled = state.stickerSource.length === 0;
+    /* ปุ่มไปพิมพ์บาร์โค้ดแสดงเมื่อรับเข้าสำเร็จ (dry-run ยังไม่ถือว่ารับเข้า) */
+    el('btnToStickers').hidden = w.dry_run || state.stickerSource.length === 0;
+    if(!w.dry_run){
+      state.confirmed = true;
+      el('btnConfirm').disabled = true;
+      el('btnSaveDraft').disabled = true;
+    }
     if(cn && (cn.status === 'awaiting_vendor_doc' || (w.credit_note||{}).is_vat)){
       /* keep receive panel; operator handles it in the รอจัดการ tab */
     }
-  }catch(e){ el('draftErr').hidden=false; el('draftErr').textContent=e.message||String(e); }
+  }catch(e){ draftError(e.message||String(e)); }
 }
 
 async function runExtract(){
@@ -928,9 +1214,11 @@ async function runExtract(){
     state.extractionId = data.extraction_id;
     const s = data.structured || {};
     if(s.vendor_billno) el('vendorBillno').value = s.vendor_billno;
-    if(s.bill_date) el('vendorBillDate').value = s.bill_date;
-    if(Number(s.discount||0)) el('billDiscount').value = s.discount;
-    if(Number(s.vat||0) > 0) el('vatOn').checked = true;
+    if(s.bill_date) el('vendorBillDate').value = isoToDmy(s.bill_date) || s.bill_date;
+    if(Number(s.discount||0)){ el('billDiscount').value = s.discount; el('billDiscType').value = 'baht'; }
+    if(Number(s.vat||0) > 0 && el('docType').value === 'non_vat') el('docType').value = 'tax_invoice';
+    state.acceptRounding = false;
+    syncDocType();
     el('aiMeta').textContent = 'อ่านหัวบิลแล้ว · เลขบิล ' + (s.vendor_billno||'-') +
       ' · conf ' + ((data.confidence||0)*100).toFixed(0) + '%' +
       ((s.warnings||[]).length ? ' · ' + s.warnings.join('; ') : '');
@@ -1061,8 +1349,18 @@ el('queueKind').onchange = ()=> loadQueue().catch(e=> showBanner(e.message, true
 el('btnPreview').onclick = ()=> previewStickers().catch(e=> showBanner(e.message, true));
 el('btnPrintDl').onclick = ()=> printStickers('download').catch(e=> showBanner(e.message, true));
 el('btnPrintLan').onclick = ()=> printStickers('print').catch(e=> showBanner(e.message, true));
-el('billDiscount').addEventListener('input', recompute);
-el('vatOn').addEventListener('change', recompute);
+el('billDiscount').addEventListener('input', userChanged);
+el('billDiscType').addEventListener('change', userChanged);
+el('billNet').addEventListener('input', userChanged);
+el('docType').addEventListener('change', ()=>{ syncDocType(); userChanged(); });
+el('priceBasis').addEventListener('change', ()=>{ syncDocType(); userChanged(); });
+el('btnAcceptRounding').onclick = ()=>{
+  state.acceptRounding = true;
+  runCalc().catch(e=> showCalcError(e));
+};
+document.querySelectorAll('input[data-dmy]').forEach(inp=>{
+  inp.addEventListener('input', ()=> maskDmy(inp));
+});
 if (el('btnQueue')) el('btnQueue').onclick = ()=> loadQueue().catch(e=> showBanner(e.message, true));
 loadStatusBar();
 el('btnConfirm').addEventListener('click', ()=> setTimeout(loadStatusBar, 800));
