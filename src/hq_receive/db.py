@@ -160,6 +160,12 @@ def _line_row(receipt_id: str, line_no: int, line: dict[str, Any]) -> dict[str, 
     }
 
 
+def _not_draft(status: str) -> HqReceiveError:
+    if status == "canceled":
+        return HqReceiveError("not_draft", "บิลนี้ถูกยกเลิกแล้ว แก้ไขไม่ได้")
+    return HqReceiveError("not_draft", "ใบรับนี้ยืนยันแล้ว แก้ไขไม่ได้")
+
+
 def update_receipt(receipt_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     rid = str(receipt_id or "").strip()
     if not rid:
@@ -170,7 +176,7 @@ def update_receipt(receipt_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         if not row:
             raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
         if row.get("status") != "draft":
-            raise HqReceiveError("not_draft", "ใบรับนี้ยืนยันแล้ว แก้ไขไม่ได้")
+            raise _not_draft(str(row.get("status") or ""))
         for key in (
             "vendor_acctno",
             "vendor_name",
@@ -214,7 +220,7 @@ def update_receipt(receipt_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     if not existing:
         raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
     if existing.get("status") != "draft":
-        raise HqReceiveError("not_draft", "ใบรับนี้ยืนยันแล้ว แก้ไขไม่ได้")
+        raise _not_draft(str(existing.get("status") or ""))
 
     patch = {k: payload[k] for k in (
         "vendor_acctno",
@@ -338,6 +344,63 @@ def mark_confirmed(
     )
     updated["_storage"] = "supabase"
     updated["_dry_run"] = dry_run
+    return updated
+
+
+CANCELABLE_STATUSES = ("draft", "dry_run")
+
+
+def _not_cancelable(status: str) -> HqReceiveError:
+    if status == "canceled":
+        return HqReceiveError("already_canceled", "บิลนี้ถูกยกเลิกแล้ว")
+    return HqReceiveError(
+        "not_cancelable", "ยกเลิกไม่ได้ — บิลนี้ยืนยันรับเข้าแล้วหรือกำลังยืนยันอยู่"
+    )
+
+
+def cancel_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
+    """Mark a not-yet-confirmed receipt as canceled (status only).
+
+    Never touches PARTS9 (stock / PO / cost / AP) or products created while keying.
+    """
+    rid = str(receipt_id or "").strip()
+    if not rid:
+        raise HqReceiveError("missing_id", "ไม่พบรหัสใบรับ")
+
+    if rid in _MEMORY or _use_memory():
+        row = _MEMORY.get(rid)
+        if not row:
+            raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
+        if row.get("status") not in CANCELABLE_STATUSES:
+            raise _not_cancelable(str(row.get("status") or ""))
+        row["status"] = "canceled"
+        row["updated_by"] = actor
+        row["updated_at"] = _now()
+        _MEMORY[rid] = row
+        out = dict(row)
+        out["_storage"] = "memory"
+        return out
+
+    client = get_hq_receive_supabase_client()
+    # Optimistic guard: only unconfirmed rows transition (races with confirm).
+    updated = _first(
+        _table(client, "receipts")
+        .update({"status": "canceled", "updated_by": actor, "updated_at": _now()})
+        .eq("receipt_id", rid)
+        .in_("status", list(CANCELABLE_STATUSES))
+        .execute()
+    )
+    if not updated:
+        existing = _first(
+            _table(client, "receipts").select("status").eq("receipt_id", rid).limit(1).execute()
+        )
+        if not existing:
+            raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
+        raise _not_cancelable(str(existing.get("status") or ""))
+    updated["lines"] = _rows(
+        _table(client, "lines").select("*").eq("receipt_id", rid).order("line_no").execute()
+    )
+    updated["_storage"] = "supabase"
     return updated
 
 

@@ -45,6 +45,8 @@ def claim_confirm(receipt_id: str, *, actor: str, token: str | None = None) -> d
         row = _MEMORY.get(rid)
         if not row:
             raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
+        if row.get("status") == "canceled":
+            raise HqReceiveError("already_canceled", "บิลนี้ถูกยกเลิกแล้ว ยืนยันรับเข้าไม่ได้")
         if row.get("status") != "draft":
             raise HqReceiveError("already_confirmed", "ใบรับนี้ยืนยันแล้วหรือกำลังยืนยัน")
         row["status"] = "confirming"
@@ -67,6 +69,8 @@ def claim_confirm(receipt_id: str, *, actor: str, token: str | None = None) -> d
         )
         if not existing:
             raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
+        if existing.get("status") == "canceled":
+            raise HqReceiveError("already_canceled", "บิลนี้ถูกยกเลิกแล้ว ยืนยันรับเข้าไม่ได้")
         raise HqReceiveError("already_confirmed", "ใบรับนี้ยืนยันแล้วหรือกำลังยืนยัน")
     updated["lines"] = _rows(
         _table(client, "lines").select("*").eq("receipt_id", rid).order("line_no").execute()
