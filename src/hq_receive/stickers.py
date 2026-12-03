@@ -12,6 +12,7 @@ from src.transfer.parts9 import fetch_sticker_catalog
 from src.transfer.sticker import (
     PRINTER_PORT,
     build_batch_tspl,
+    clamp_sticker_qty,
     count_copies,
     is_lan_printer_host,
     normalize_printer_model,
@@ -91,6 +92,44 @@ def _record_job(job: dict[str, Any]) -> None:
         job["_storage"] = "memory"
 
 
+def _build_jobs(
+    lines: list[dict[str, Any]],
+    *,
+    labels_copies: int,
+    base: dict[str, Any],
+    receipt_id: str | None,
+    pimas_billno: str | None,
+) -> list[dict[str, Any]]:
+    """One print job per source bill, holding only the lines actually printed for it.
+
+    Lines may carry their own ``receipt_id`` / ``pimas_billno`` (multi-bill print);
+    lines without one fall back to the request-level bill.
+    """
+    groups: dict[str, dict[str, Any]] = {}
+    for ln in lines:
+        rid = str(ln.get("receipt_id") or receipt_id or "").strip()
+        bill = ln.get("pimas_billno") or (pimas_billno if not ln.get("receipt_id") else None)
+        g = groups.setdefault(
+            rid, {"receipt_id": rid or None, "pimas_billno": bill or None, "lines": [], "copies": 0}
+        )
+        if not g["pimas_billno"] and bill:
+            g["pimas_billno"] = bill
+        qty = int(ln.get("qty") or 1)
+        g["lines"].append({"bcode": str(ln.get("bcode") or ""), "qty": qty})
+        g["copies"] += clamp_sticker_qty(qty)
+    out: list[dict[str, Any]] = []
+    for g in groups.values():
+        out.append({
+            "job_id": str(uuid.uuid4()),
+            "receipt_id": g["receipt_id"],
+            "pimas_billno": g["pimas_billno"],
+            **base,
+            "copies": labels_copies if len(groups) == 1 else g["copies"],
+            "lines": g["lines"],
+        })
+    return out
+
+
 def print_or_download(
     lines: list[dict[str, Any]],
     *,
@@ -114,27 +153,29 @@ def print_or_download(
     act = (action or "download").strip().lower()
     host = (printer_host or settings.hq_receive_sticker_printer_host or "").strip()
 
-    job = {
-        "job_id": str(uuid.uuid4()),
-        "receipt_id": receipt_id,
-        "pimas_billno": pimas_billno,
-        "printer_model": model,
-        "printer_host": host,
-        "action": act,
-        "copies": copies,
-        "lines": [
-            {"bcode": str(ln.get("bcode") or ""), "qty": int(ln.get("qty") or 1)}
-            for ln in lines
-        ],
-        "created_by": actor,
-    }
+    jobs = _build_jobs(
+        lines,
+        labels_copies=copies,
+        base={
+            "printer_model": model,
+            "printer_host": host,
+            "action": act,
+            "created_by": actor,
+        },
+        receipt_id=receipt_id,
+        pimas_billno=pimas_billno,
+    )
+    job = jobs[0]
     if act == "download":
-        _record_job(job)
+        for j in jobs:
+            _record_job(j)
+        name = pimas_billno or receipt_id or ("multi" if len(jobs) > 1 else "stickers")
         return {
             "job": job,
+            "jobs": jobs,
             "download": True,
             "prn_b64": base64.standard_b64encode(payload).decode("ascii"),
-            "filename": f"kcw-hq-receive-{pimas_billno or receipt_id or 'stickers'}.prn",
+            "filename": f"kcw-hq-receive-{name}.prn",
             "copies": copies,
         }
 
@@ -157,8 +198,9 @@ def print_or_download(
     except ValueError as exc:
         raise HqReceiveError("print_failed", f"พิมพ์ไม่สำเร็จ: {exc}") from exc
     # Only record the job (which drives the "รอเก็บ" status) once the printer accepted it.
-    _record_job(job)
-    return {"job": job, "printed": True, "host": host, "port": port, "copies": copies}
+    for j in jobs:
+        _record_job(j)
+    return {"job": job, "jobs": jobs, "printed": True, "host": host, "port": port, "copies": copies}
 
 
 def list_jobs(*, receipt_id: str | None = None, limit: int = 40) -> list[dict[str, Any]]:

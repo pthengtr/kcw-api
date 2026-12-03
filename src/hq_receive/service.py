@@ -644,6 +644,12 @@ def _assert_receipt_not_canceled(receipt_id: Any) -> None:
 
 def sticker_print(body: dict[str, Any], *, actor: str) -> dict[str, Any]:
     _assert_receipt_not_canceled(body.get("receipt_id"))
+    seen: set[str] = set()
+    for ln in body.get("lines") or []:
+        rid = str(ln.get("receipt_id") or "").strip()
+        if rid and rid not in seen:
+            seen.add(rid)
+            _assert_receipt_not_canceled(rid)
     return sticker_svc.print_or_download(
         body.get("lines") or [],
         action=str(body.get("action") or "download"),

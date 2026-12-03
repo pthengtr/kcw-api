@@ -407,3 +407,33 @@ def test_sticker_tab_supports_select_all_pending_and_reprint():
 
     for token in ('id="stickerSelAll"', "/stickers/pending", "loadStickerPending", "พิมพ์ซ้ำ", "stickerReceiptId"):
         assert token in _HTML
+
+
+def test_sticker_tab_supports_multi_bill_selection():
+    from src.hq_receive.ui import _HTML
+
+    for token in ("pendingSelAll", "bill-sel", "rebuildStickerFromPendingSel", "stickerPendingSel"):
+        assert token in _HTML
+
+
+def test_multi_bill_print_records_one_job_per_bill():
+    from src.hq_receive import stickers
+
+    saved = []
+    lines = [
+        {"bcode": "A", "qty": 3, "receipt_id": "r1", "pimas_billno": "7KC001"},
+        {"bcode": "B", "qty": 2, "receipt_id": "r2", "pimas_billno": "7KC002"},
+        {"bcode": "A", "qty": 4, "receipt_id": "r2", "pimas_billno": "7KC002"},
+    ]
+    with patch.object(stickers, "_labels_from_lines", return_value=[]), \
+         patch.object(stickers, "validate_batch", return_value=None), \
+         patch.object(stickers, "build_batch_tspl", return_value=b"x"), \
+         patch.object(stickers, "count_copies", return_value=9), \
+         patch.object(stickers, "_record_job", side_effect=saved.append):
+        out = stickers.print_or_download(lines, action="download", actor="t")
+    assert out["copies"] == 9
+    assert [(j["receipt_id"], j["pimas_billno"], j["copies"]) for j in saved] == [
+        ("r1", "7KC001", 3),
+        ("r2", "7KC002", 6),
+    ]
+    assert saved[1]["lines"] == [{"bcode": "B", "qty": 2}, {"bcode": "A", "qty": 4}]
