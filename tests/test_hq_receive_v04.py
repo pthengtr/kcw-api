@@ -178,6 +178,9 @@ def test_routers_auth_cookies_and_v2_receipt_fields(monkeypatch):
     assert r_pu.status_code == 200
     assert "kcwShellMenuBtn" in r_pu.text
     assert "#8B632F" in r_pu.text
+    # Queue rows must be clickable and open the receipt detail for storing.
+    assert "openReceipt" in r_pu.text
+    assert "/store" in r_pu.text
     assert "#F6F2EB" in r_pu.text
     assert "#166534" not in r_pu.text
     assert "#f4f7fb" not in r_pu.text
