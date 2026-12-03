@@ -323,10 +323,14 @@ def resolve_line_menu_service_id(text: str) -> str | None:
     return _LINE_CMD_TO_SERVICE_ID.get(_normalize_cmd(text))
 
 
+# In-app launcher labels that differ from the LINE menu label.
+_SHELL_LABELS: dict[str, str] = {"parts9-explorer": "PARTS9"}
+
+
 def service_public_dict(svc: ServiceDef, *, current: bool = False) -> dict[str, Any]:
     return {
         "id": svc.id,
-        "label": svc.label,
+        "label": _SHELL_LABELS.get(svc.id, svc.label),
         "path": svc.path,
         "port": svc.port,
         "icon": svc.icon,
