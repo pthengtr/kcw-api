@@ -56,7 +56,7 @@ const STAGE_TH={waiting_print:'รอพิมพ์',waiting_store:'รอเ�
 async function load(){
   const d=await api('/queue');const c=d.counts||{};
   document.getElementById('bar').innerHTML=`รอพิมพ์ ${c.waiting_print||0} · รอเก็บ ${c.waiting_store||0} · เก็บบางส่วน ${c.partial||0} · เสร็จ ${c.done||0}`;
-  document.getElementById('list').innerHTML=(d.receipts||[]).map(r=>`<div class="rc" data-rid="${esc(r.receipt_id)}" style="border:1px solid #ddd;padding:10px;margin:8px 0;border-radius:8px;background:#FFFFFF;cursor:pointer"><b>${esc(r.short_id||String(r.receipt_id).slice(0,8))}</b> · ${esc(STAGE_TH[r.stage]||r.stage)} · เหลือเก็บ ${(r.storable_qty-r.stored_qty)} / ${r.storable_qty}<br/>${esc(r.vendor_name)} · ${esc(r.pimas_billno)}</div>`).join('');
+  document.getElementById('list').innerHTML=(d.receipts||[]).map(r=>`<div class="rc" data-rid="${esc(r.receipt_id)}" style="border:1px solid #ddd;padding:8px 10px;margin:6px 0;border-radius:8px;background:#FFFFFF;cursor:pointer;line-height:1.35"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><b style="font-size:15px;word-break:break-all">${esc(r.pimas_billno||r.short_id||String(r.receipt_id).slice(0,8))}</b><span style="font-size:12px;color:#6b5a3e;white-space:nowrap">${esc(r.vendor_acctno||r.vendor_name)}</span></div><div style="font-size:13px;color:#444">${esc(STAGE_TH[r.stage]||r.stage)} · เหลือเก็บ ${(r.storable_qty-r.stored_qty)} / ${r.storable_qty}</div></div>`).join('');
 }
 function showList(){
   document.getElementById('detail').style.display='none';
