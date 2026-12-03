@@ -230,3 +230,13 @@ def test_queue_payload_dedupes_and_ui_has_four_tabs():
     assert _HTML.count('data-tab="') == 4
     for label in ("คีย์สินค้า", "รอจัดการ", "บาร์โค้ด", "ประวัติ"):
         assert label in _HTML.split('<div class="tabs">')[1].split("</div>")[0]
+
+
+def test_ui_line_selection_checkboxes():
+    from src.hq_receive.ui import _HTML
+
+    assert 'id="selAll"' in _HTML and "data-sel=" in _HTML
+    # only selected lines feed calc/save; unselected stay open on the PO
+    assert "selectedLines().map(apiLine)" in _HTML
+    assert "picked.map(apiLine)" in _HTML
+    assert "function isSelected(ln){ return ln.selected !== false; }" in _HTML
