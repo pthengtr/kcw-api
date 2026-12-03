@@ -202,10 +202,28 @@ def test_inject_shell_once():
     assert "syncShellPad" in shell
     assert "--kcw-shell-h" in shell
     assert "padding-top:var(--kcw-shell-h)" in shell
-    # Classic Navy & Burgundy accents on waffle glyphs (Tiger Pay / AR → wine).
-    assert 'icon === "pay" || icon === "ar"' in shell
-    assert "#922E40" in shell
-    assert "#20354D" in shell
+    # Outline navy icons on #EFF3F7 60px chips; current tile #E1EAF5; X close.
+    assert "#1D3248" in shell
+    assert "#EFF3F7" in shell
+    assert "#E1EAF5" in shell
+    assert "min-height:116px" in shell
+    assert 'class="kcw-shell-x"' in shell
+    assert "#922E40" not in shell
+
+
+def test_shell_icons_unique_and_parts9_label():
+    from src.staff_shell.catalog import WEB_SERVICES, get_service, service_public_dict
+
+    shell = render_shell_html(service_id="stock-check", api_base="/_shell")
+    for svc in WEB_SERVICES:
+        assert f'"{svc.id}":' in shell
+    import re
+
+    paths = re.findall(r'^\s+"[a-z0-9-]+": \'(.*?)\',?$', shell, re.M)
+    assert len(paths) == len(WEB_SERVICES) == len(set(paths))
+    p9 = get_service("parts9-explorer")
+    assert service_public_dict(p9)["label"] == "PARTS9"
+    assert p9.label == "ค้นหา PARTS9"  # LINE menu unchanged
 
 
 def test_online_sale_page_hosts_shell_slot():

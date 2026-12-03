@@ -99,15 +99,27 @@ html.kcw-shell-pad .kcw-doc-overlay{{top:var(--kcw-shell-h) !important}}
 .kcw-shell-panel-hd{{display:flex;align-items:center;justify-content:space-between;gap:8px;
   padding:12px 14px;border-bottom:1px solid #e2e8f0}}
 .kcw-shell-panel-hd strong{{font-size:14px}}
-.kcw-shell-grid{{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:12px}}
-.kcw-shell-tile{{appearance:none;border:1px solid #e2e8f0;background:#f8fafc;border-radius:12px;
-  padding:12px 8px;min-height:84px;display:flex;flex-direction:column;align-items:center;
-  justify-content:center;gap:6px;cursor:pointer;font:inherit;color:inherit}}
-.kcw-shell-tile:hover{{border-color:#93c5fd;background:#eff6ff}}
-.kcw-shell-tile.current{{border-color:#2563eb;background:#dbeafe;box-shadow:inset 0 0 0 1px #2563eb}}
-.kcw-shell-tile .ico{{width:28px;height:28px;border-radius:8px;background:#1e293b;color:#fff;
-  display:grid;place-items:center;font-size:12px;font-weight:700}}
-.kcw-shell-tile .lbl{{font-size:12px;font-weight:600;text-align:center;line-height:1.25}}
+.kcw-shell-panel-hd .kcw-shell-hd-r{{display:flex;align-items:center;gap:6px}}
+#kcw-shell-root button.kcw-shell-x{{width:32px;height:32px;min-width:32px;min-height:32px;padding:0;
+  border:0;border-radius:8px;background:transparent !important;color:#1D3248 !important;
+  display:grid;place-items:center;cursor:pointer}}
+#kcw-shell-root button.kcw-shell-x:hover,
+#kcw-shell-root button.kcw-shell-x:focus-visible{{background:#EFF3F7 !important;outline:none}}
+#kcw-shell-root button.kcw-shell-x svg{{width:20px;height:20px;display:block}}
+.kcw-shell-grid{{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:8px 10px 12px}}
+.kcw-shell-tile{{appearance:none;border:0;background:transparent;border-radius:14px;
+  padding:8px 2px;min-height:116px;min-width:0;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:8px;cursor:pointer;font:inherit;color:#1D3248}}
+.kcw-shell-tile:hover{{background:#F5F8FB}}
+.kcw-shell-tile:focus-visible{{outline:2px solid #1D3248;outline-offset:-2px}}
+.kcw-shell-tile.current,
+.kcw-shell-tile.current:hover{{background:#E1EAF5}}
+.kcw-shell-tile .ico{{width:60px;height:60px;flex:none;border-radius:16px;background:#EFF3F7;color:#1D3248;
+  display:grid;place-items:center;pointer-events:none}}
+.kcw-shell-tile .ico svg{{width:30px;height:30px;display:block;fill:none;stroke:#1D3248;
+  stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}}
+.kcw-shell-tile .lbl{{font-size:12px;font-weight:600;text-align:center;line-height:1.25;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;pointer-events:none}}
 .kcw-shell-foot{{display:flex;gap:8px;padding:0 12px 12px}}
 #kcw-shell-root .kcw-shell-foot button{{flex:1;min-height:40px;border-radius:10px;border:1px solid #e2e8f0;
   background:#fff !important;color:#0f172a !important;font:inherit;font-weight:600;cursor:pointer}}
@@ -138,11 +150,13 @@ html.kcw-shell-pad .kcw-doc-overlay{{top:var(--kcw-shell-h) !important}}
   <div class="kcw-shell-panel" id="kcwShellPanel" role="dialog" aria-label="เมนูบริการ" hidden>
     <div class="kcw-shell-panel-hd">
       <strong>บริการ</strong>
-      <span style="font-size:12px;color:#64748b" id="kcwShellSiteLabel"></span>
+      <span class="kcw-shell-hd-r">
+        <span style="font-size:12px;color:#64748b" id="kcwShellSiteLabel"></span>
+        <button type="button" class="kcw-shell-x" id="kcwShellClose" aria-label="ปิด"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </span>
     </div>
     <div class="kcw-shell-grid" id="kcwShellGrid"></div>
     <div class="kcw-shell-foot">
-      <button type="button" id="kcwShellClose">ปิด</button>
       <button type="button" class="logout" id="kcwShellLogout">ออกจากระบบ</button>
     </div>
   </div>
@@ -230,14 +244,23 @@ html.kcw-shell-pad .kcw-doc-overlay{{top:var(--kcw-shell-h) !important}}
     backdrop.classList.toggle("open", state.open);
   }}
 
-  function iconGlyph(icon){{
-    const map = {{ stock:"SC", pay:"TP", search:"P9", transfer:"TF", po:"PO", receive:"RC", sale:"OL", notes:"AP", ar:"AR", app:"•" }};
-    return map[icon] || map.app;
-  }}
-
-  // Classic Navy & Burgundy — wine for Tiger Pay / AR, navy elsewhere.
-  function iconBg(icon){{
-    return (icon === "pay" || icon === "ar") ? "#922E40" : "#20354D";
+  // One distinct outline icon per service id (24x24 viewBox, stroked navy via CSS).
+  const ICONS = {{
+    "stock-check": '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>',
+    "companion": '<rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3 10h18M7 15h3"/>',
+    "parts9-explorer": '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.4-4.4"/>',
+    "transfer": '<path d="M4 8h14M14 4l4 4-4 4M20 16H6M10 12l-4 4 4 4"/>',
+    "hq-po": '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M9 11h6M9 15h4"/>',
+    "hq-receive": '<path d="M12 3v10M8 9l4 4 4-4M4 14v5h16v-5M4 14h4l1 2h6l1-2h4"/>',
+    "hq-transport": '<path d="M2 6h12v10H2zM14 9h4l4 4v3h-8"/><circle cx="6" cy="18" r="2"/><circle cx="17" cy="18" r="2"/>',
+    "hq-putaway": '<path d="M4 3v18M20 3v18M4 9h16M4 15h16M8 6.5h3M13 12h3M7 18h4"/>',
+    "online-sale": '<path d="M3 4h2l2.4 11h10.2l2-8H6.2"/><circle cx="9" cy="19" r="1.5"/><circle cx="17" cy="19" r="1.5"/>',
+    "pay-notes": '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
+    "receive-notes": '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6.5 12h.01M17.5 12h.01"/>'
+  }};
+  const ICON_FALLBACK = '<rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/>';
+  function iconSvg(svc){{
+    return '<svg viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[svc.id] || ICON_FALLBACK) + '</svg>';
   }}
 
   function renderGrid(services){{
@@ -247,7 +270,7 @@ html.kcw-shell-pad .kcw-doc-overlay{{top:var(--kcw-shell-h) !important}}
       b.type = "button";
       b.className = "kcw-shell-tile" + (svc.current ? " current" : "");
       b.dataset.id = svc.id;
-      b.innerHTML = '<span class="ico" style="background:' + iconBg(svc.icon) + '">' + iconGlyph(svc.icon) + '</span><span class="lbl"></span>';
+      b.innerHTML = '<span class="ico">' + iconSvg(svc) + '</span><span class="lbl"></span>';
       b.querySelector(".lbl").textContent = svc.label;
       if (svc.current) b.setAttribute("aria-current", "page");
       b.addEventListener("click", function(){{ switchTo(svc.id, !!svc.current); }});
