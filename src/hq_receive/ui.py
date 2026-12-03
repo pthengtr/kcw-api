@@ -111,7 +111,15 @@ dialog h3{margin:0 0 10px;font-size:16px}
 .hist-wrap td .acts button{padding:5px 10px;font-size:12px}
 .hist-dlg{max-width:min(78rem,calc(100% - 24px))}
 .hist-dlg table{font-size:12px}
-@media (min-width:1000px){main:has(#tab-history:not([hidden])){max-width:1100px}}
+@media (min-width:1000px){main:has(#tab-history:not([hidden])),main:has(#tab-stickers:not([hidden])){max-width:1100px}}
+.subtabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:8px}
+.subtabs button{background:transparent;color:var(--muted);border:0;border-bottom:2px solid transparent;border-radius:0;padding:8px 14px;font-size:13px;font-weight:600}
+.subtabs button.on{color:var(--bronze);border-bottom-color:var(--bronze)}
+.sticker-tbl td.num input[type=number]{width:4.5rem;text-align:right}
+.sticker-tbl tr.on{background:var(--bg)}
+.sticker-tbl td .acts{display:flex;justify-content:flex-end}
+.sticker-tbl .empty{color:var(--muted);font-size:12px;padding:8px 0}
+.sticker-tbl td.nowrap{white-space:nowrap}
 :root{--acc:var(--bronze);--chip:#f2f4f7;--inset:#fff;--ok:var(--green);--down:var(--bad);--card:#fff}
 @media (max-width:720px){.grid{grid-template-columns:1fr}}
 </style>
@@ -315,24 +323,32 @@ dialog h3{margin:0 0 10px;font-size:16px}
 
   <section id="tab-stickers" hidden>
     <div class="panel">
-      <p class="meta">พิมพ์จากรายการที่รับแล้ว / ตรวจแล้วเท่านั้น · ดาวน์โหลด TSPL .prn สำหรับ TSC TE310 / 244 Pro</p>
-      <div id="stickerPending" class="list" style="margin-bottom:10px"></div>
+      <div class="subtabs" id="stickerSubtabs">
+        <button type="button" class="on" data-sub="pending" id="subPending">รอพิมพ์</button>
+        <button type="button" data-sub="jobs" id="subJobs">ประวัติการพิมพ์</button>
+      </div>
+      <div id="stickerPending" class="hist-wrap"></div>
+      <div id="stickerJobs" class="hist-wrap" hidden></div>
+    </div>
+    <div class="panel">
+      <p class="meta" style="margin:0 0 8px">พิมพ์จากรายการที่รับแล้ว / ตรวจแล้วเท่านั้น · ดาวน์โหลด TSPL .prn สำหรับ TSC TE310 / 244 Pro</p>
       <div class="bar" id="stickerSelBar" hidden>
         <label class="meta"><input type="checkbox" id="stickerSelAll"/> เลือกทั้งหมด</label>
         <span class="meta" id="stickerSelCount"></span>
       </div>
-      <div id="stickerLines" class="list"></div>
-      <div class="bar">
+      <div id="stickerLines" class="hist-wrap"></div>
+    </div>
+    <div class="panel printer-panel">
+      <div class="bar" style="margin-bottom:6px">
         <select id="printerModel"><option value="te310">TSC TE310</option><option value="ttp244pro">TSC 244 Pro</option></select>
-        <input id="printerHost" placeholder="IP เครื่องพิมพ์ (ว่าง = ดาวน์โหลด)" style="flex:1"/>
+        <input id="printerHost" placeholder="IP เครื่องพิมพ์ (ว่าง = ดาวน์โหลด)" style="flex:1;min-width:10rem"/>
         <button type="button" class="ghost" id="btnPreview">พรีวิว</button>
         <button type="button" id="btnPrintDl">ดาวน์โหลด .prn</button>
         <button type="button" class="ghost" id="btnPrintLan">พิมพ์ LAN</button>
       </div>
-      <p class="meta" id="prnHelper">ครั้งแรกบนเครื่องนี้? ติดตั้งตัวช่วย แล้วดับเบิลคลิกไฟล์ .prn <span id="prnHelperVer"></span>
+      <p class="meta" id="prnHelper" style="margin:0">ครั้งแรกบนเครื่องนี้? ติดตั้งตัวช่วย แล้วดับเบิลคลิกไฟล์ .prn <span id="prnHelperVer"></span>
         <a id="prnHelperDownload" href="/tools/prn-printer/install.cmd">ดาวน์โหลดตัวติดตั้ง</a></p>
       <img id="stickerPreview" class="preview" hidden alt="preview"/>
-      <div id="stickerJobs" class="list" style="margin-top:10px"></div>
     </div>
   </section>
 
@@ -1529,17 +1545,23 @@ function renderStickerLines(){
     updateStickerSelState();
     return;
   }
+  const tbl = document.createElement('table');
+  tbl.className = 'sticker-tbl';
+  tbl.innerHTML = '<thead><tr><th style="width:2rem"></th><th>รหัสสินค้า</th><th>รายละเอียด</th><th class="num">จำนวน</th></tr></thead><tbody></tbody>';
+  const tb = tbl.querySelector('tbody');
   state.stickerSource.forEach((ln, idx)=>{
-    const row = document.createElement('label');
-    row.className = 'row' + (ln.selected ? ' on' : '');
-    row.innerHTML = `<input type="checkbox" ${ln.selected?'checked':''}/>
-      <div class="grow" style="flex:1"><strong>${esc(ln.bcode)}</strong> ${esc(ln.descr||'')}</div>
-      <input type="number" min="1" value="${ln.qty}" style="width:4.5rem" data-q="${idx}"/>`;
+    const row = document.createElement('tr');
+    row.className = ln.selected ? 'on' : '';
+    row.innerHTML = `<td><input type="checkbox" ${ln.selected?'checked':''}/></td>
+      <td class="nowrap"><strong>${esc(ln.bcode)}</strong></td>
+      <td>${esc(ln.descr||'')}</td>
+      <td class="num"><input type="number" min="1" value="${ln.qty}" data-q="${idx}"/></td>`;
     const cb = row.querySelector('input[type=checkbox]');
     cb.onchange = ()=>{ ln.selected = cb.checked; row.classList.toggle('on', cb.checked); updateStickerSelState(); };
     row.querySelector('input[type=number]').oninput = (e)=>{ ln.qty = Math.max(1, Number(e.target.value||1)); };
-    box.appendChild(row);
+    tb.appendChild(row);
   });
+  box.appendChild(tbl);
   updateStickerSelState();
 }
 
@@ -1555,29 +1577,43 @@ function setStickerSource(lines, receiptId, billno){
 }
 
 /* รอพิมพ์: confirmed receipts with no print job yet (same rule as the top status bar) */
+function setStickerSub(name){
+  document.querySelectorAll('#stickerSubtabs button').forEach(b=> b.classList.toggle('on', b.dataset.sub === name));
+  el('stickerPending').hidden = name !== 'pending';
+  el('stickerJobs').hidden = name !== 'jobs';
+}
+function updateStickerSubLabels(){
+  el('subPending').textContent = 'รอพิมพ์' + (state.stickerPending.length ? ` (${state.stickerPending.length})` : '');
+}
 async function loadStickerPending(){
   const data = await api('/stickers/pending');
   state.stickerPending = data.receipts || [];
+  updateStickerSubLabels();
   const box = el('stickerPending');
   box.innerHTML = '';
   if(!state.stickerPending.length){
     box.innerHTML = '<div class="meta">ไม่มีบิลรอพิมพ์บาร์โค้ด</div>';
     return;
   }
-  box.insertAdjacentHTML('beforeend', `<div class="meta"><strong>รอพิมพ์ ${state.stickerPending.length} บิล</strong> — กดเลือกบิลเพื่อดึงรายการสินค้า</div>`);
+  const tbl = document.createElement('table');
+  tbl.className = 'sticker-tbl';
+  tbl.innerHTML = '<thead><tr><th>เลขที่บิล</th><th>รหัสบริษัท</th><th class="num">รายการ</th><th></th></tr></thead><tbody></tbody>';
+  const tb = tbl.querySelector('tbody');
   state.stickerPending.forEach(r=>{
-    const row = document.createElement('div');
-    row.className = 'row' + (r.receipt_id === state.stickerReceiptId ? ' on' : '');
-    row.innerHTML = `<div style="flex:1"><strong>${esc(r.pimas_billno || r.short_id || r.receipt_id)}</strong>
-      <div class="meta">${esc(r.vendor_acctno||'')} ${esc(r.vendor_name||'')} · ${r.lines.length} รายการ</div></div>
-      <button type="button" class="ghost">เลือกบิลนี้</button>`;
+    const row = document.createElement('tr');
+    row.className = r.receipt_id === state.stickerReceiptId ? 'on' : '';
+    row.innerHTML = `<td class="nowrap"><strong>${esc(r.pimas_billno || r.short_id || r.receipt_id)}</strong></td>
+      <td class="nowrap">${esc(r.vendor_acctno||'')}</td>
+      <td class="num">${r.lines.length}</td>
+      <td><div class="acts"><button type="button" class="ghost mini-btn">เลือกบิลนี้</button></div></td>`;
     row.querySelector('button').onclick = ()=>{
       setStickerSource(r.lines, r.receipt_id, r.pimas_billno);
       loadStickerJobs().catch(()=>{});
       loadStickerPending().catch(()=>{});
     };
-    box.appendChild(row);
+    tb.appendChild(row);
   });
+  box.appendChild(tbl);
 }
 
 // Same localStorage keys as the transfer service, so the remembered printer is shared.
@@ -1639,22 +1675,35 @@ async function loadStickerJobs(){
   const box = el('stickerJobs');
   box.innerHTML = '';
   const jobs = data.jobs || [];
-  if(jobs.length) box.insertAdjacentHTML('beforeend', '<div class="meta"><strong>ประวัติการพิมพ์</strong> — กด "พิมพ์ซ้ำ" เพื่อเลือกรายการเดิมกลับมา (ไม่กระทบสต็อก)</div>');
+  if(!jobs.length){
+    box.innerHTML = '<div class="meta">ยังไม่มีประวัติการพิมพ์</div>';
+    return;
+  }
+  box.insertAdjacentHTML('beforeend', '<div class="meta" style="margin-bottom:6px">กด "พิมพ์ซ้ำ" เพื่อเลือกรายการเดิมกลับมา (ไม่กระทบสต็อก)</div>');
+  const tbl = document.createElement('table');
+  tbl.className = 'sticker-tbl';
+  tbl.innerHTML = '<thead><tr><th>เลขที่บิล</th><th>วันที่</th><th>การพิมพ์</th><th class="num">แผ่น</th><th class="num">รายการ</th><th>เครื่องพิมพ์</th><th></th></tr></thead><tbody></tbody>';
+  const tb = tbl.querySelector('tbody');
   jobs.forEach(j=>{
-    const row = document.createElement('div');
-    row.className = 'row';
+    const row = document.createElement('tr');
     const nLines = (j.lines||[]).length;
-    row.innerHTML = `<div style="flex:1"><div><strong>${esc(j.job_id?.slice?.(0,8)||j.job_id)}</strong> <span class="chip">${esc(j.action)}</span></div>
-      <div class="meta">${j.copies||0} แผ่น · ${nLines} รายการ · ${esc(j.printer_model||'')} · ${esc(j.pimas_billno||j.receipt_id||'')}</div></div>
-      ${nLines ? '<button type="button" class="ghost">พิมพ์ซ้ำ</button>' : ''}`;
+    const jid = String(j.job_id||'');
+    row.innerHTML = `<td class="nowrap"><strong>${esc(j.pimas_billno||j.receipt_id||'-')}</strong></td>
+      <td class="nowrap">${esc(isoToDmy(String(j.created_at||'').slice(0,10)) || String(j.created_at||'').slice(0,10))}</td>
+      <td><span class="chip" title="${esc(jid)}">${esc(j.action)}</span></td>
+      <td class="num">${j.copies||0}</td>
+      <td class="num">${nLines}</td>
+      <td class="nowrap">${esc(j.printer_model||'')}</td>
+      <td><div class="acts">${nLines ? '<button type="button" class="ghost mini-btn">พิมพ์ซ้ำ</button>' : ''}</div></td>`;
     const btn = row.querySelector('button');
     if(btn) btn.onclick = ()=>{
       setStickerSource(j.lines, j.receipt_id, j.pimas_billno);
       showBanner('เลือกรายการจากงานพิมพ์เดิมแล้ว — ปรับจำนวนแล้วกดพิมพ์ได้');
       loadStickerPending().catch(()=>{});
     };
-    box.appendChild(row);
+    tb.appendChild(row);
   });
+  box.appendChild(tbl);
 }
 
 const HIST_STATUS = {draft:'ร่าง', dry_run:'ร่าง (ทดสอบ)', confirming:'กำลังยืนยัน', confirmed:'รับเข้าแล้ว', canceled:'ยกเลิก'};
@@ -1848,6 +1897,7 @@ el('selAll').onchange = ()=>{
 };
 el('btnCancelBill').onclick = ()=> cancelBill();
 el('btnToStickers').onclick = ()=> setTab('stickers');
+document.querySelectorAll('#stickerSubtabs button').forEach(b=> b.addEventListener('click', ()=> setStickerSub(b.dataset.sub)));
 el('stickerSelAll').onchange = (e)=>{
   state.stickerSource.forEach(ln => { ln.selected = e.target.checked; });
   renderStickerLines();
