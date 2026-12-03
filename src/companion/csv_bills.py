@@ -6,6 +6,7 @@ from pathlib import Path
 import pandas as pd
 
 from src.companion.bill_mapping import (
+    OPTIONAL_STATUS_COLUMNS,
     OPTIONAL_TENDER_COLUMNS,
     REQUIRED_COLUMNS,
     frames_to_bills,
@@ -34,7 +35,7 @@ def _load_cash_frame(csv_path: Path) -> pd.DataFrame:
     usecols = list(REQUIRED_COLUMNS)
     if "SALE" in available:
         usecols.append("SALE")
-    for col in OPTIONAL_TENDER_COLUMNS:
+    for col in (*OPTIONAL_TENDER_COLUMNS, *OPTIONAL_STATUS_COLUMNS):
         if col in available:
             usecols.append(col)
 
@@ -66,6 +67,9 @@ def list_csv_bills(settings: CompanionBillSettings | None = None) -> list[PosBil
 
     if frame.empty:
         return []
+
+    if "CANCELED" in frame.columns:
+        frame = frame[frame["CANCELED"].map(normalize_flag) != "Y"]
 
     if settings.pos_bills_mode == "today":
         from datetime import datetime

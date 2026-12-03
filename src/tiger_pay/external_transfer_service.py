@@ -243,6 +243,11 @@ def record_external_transfer(
     bill = get_open_bill(pos_bill_id)
     if bill is None:
         raise ExternalTransferError("ไม่พบบิล POS", code="bill_not_found")
+    if bill.canceled:
+        raise ExternalTransferError(
+            "บิลนี้ถูกยกเลิกใน PARTS9 แล้ว ห้ามบันทึกโอนนอกระบบ",
+            code="bill_canceled",
+        )
     if bill.kind == "payout":
         raise ExternalTransferError(
             "CN payout bills use voucher cash-return, not payment",

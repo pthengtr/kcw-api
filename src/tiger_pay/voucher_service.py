@@ -174,6 +174,11 @@ def create_voucher_for_bill(
     bill = get_open_bill(pos_bill_id)
     if bill is None:
         raise VoucherServiceError("POS bill not found", code="bill_not_found")
+    if bill.canceled:
+        raise VoucherServiceError(
+            "บิลนี้ถูกยกเลิกใน PARTS9 แล้ว ห้ามสร้าง voucher",
+            code="bill_canceled",
+        )
     if bill.kind != "payout":
         raise VoucherServiceError(
             "Only cash-return bills can create vouchers",

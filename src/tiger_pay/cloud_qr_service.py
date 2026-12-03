@@ -110,6 +110,11 @@ def send_cloud_qr_for_bill(
     bill = get_open_bill(pos_bill_id)
     if bill is None:
         raise CloudQrServiceError("POS bill not found", code="bill_not_found")
+    if bill.canceled:
+        raise CloudQrServiceError(
+            "บิลนี้ถูกยกเลิกใน PARTS9 แล้ว ห้ามส่งยอดหรือสร้าง QR",
+            code="bill_canceled",
+        )
     if bill.kind == "payout":
         raise CloudQrServiceError(
             "CN payout bills use voucher cash-return, not payment",

@@ -2516,6 +2516,12 @@
           <button${cancelBusyAttr} type="button" data-action="${cancelAction}" data-attempt="${bill.payment_attempt_id || ""}" ${cancelDisabled ? "disabled" : ""}>${cancelLabel}</button>
         `;
 
+      // Bill voided in Part9: no send / QR. Paid history stays for review.
+      if (bill.canceled) {
+        const warn = escapeHtml(bill.cancel_warning || "บิลถูกยกเลิกใน PARTS9");
+        return `<span class="mode-block-chip" style="color:#b91c1c;font-weight:600">${warn}</span>`;
+      }
+
       if (state.processMode === "cn") {
         if (!isPayoutBill(bill)) {
           return crossModeBlockChip(bill);

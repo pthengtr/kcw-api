@@ -30,6 +30,9 @@ OPTIONAL_TENDER_COLUMNS = (
     "CHKAMT",
 )
 
+# Part9 void flag (SIMAS.CANCELED). Optional so older CSV dumps still load.
+OPTIONAL_STATUS_COLUMNS = ("CANCELED",)
+
 
 def normalize_flag(value: object) -> str:
     if value is None or (isinstance(value, float) and pd.isna(value)):
@@ -210,13 +213,23 @@ def row_to_bill(row: pd.Series, *, kind: str | None = None) -> PosBill | None:
         kind=resolved_kind,
         cash_amt=cash_amt,
         chk_amt=chk_amt,
+        canceled=normalize_flag(row.get("CANCELED")) == "Y",
     )
 
 
-def frames_to_bills(frame: pd.DataFrame, *, kind: str | None = None) -> list[PosBill]:
+def frames_to_bills(
+    frame: pd.DataFrame,
+    *,
+    kind: str | None = None,
+    include_canceled: bool = False,
+) -> list[PosBill]:
     bills: list[PosBill] = []
     for _, row in frame.iterrows():
         bill = row_to_bill(row, kind=kind)
-        if bill is not None:
-            bills.append(bill)
+        if bill is None:
+            continue
+        # Voided in Part9 — never list as unsent.
+        if bill.canceled and not include_canceled:
+            continue
+        bills.append(bill)
     return bills

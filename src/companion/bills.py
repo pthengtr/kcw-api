@@ -22,6 +22,8 @@ class PosBill:
     # Part9 SIMAS tenders — Companion cash vs QR lists split on these.
     cash_amt: Decimal | None = None
     chk_amt: Decimal | None = None
+    # Part9 SIMAS.CANCELED = 'Y' (bill voided after it was cashed).
+    canceled: bool = False
 
     def pos_tender(self) -> str:
         """Classify Part9 tender: cash | chk | mixed | unknown."""
@@ -242,3 +244,26 @@ def get_open_bill(pos_bill_id: str) -> PosBill | None:
         if bill.id == pos_bill_id:
             return bill
     return None
+
+
+def list_canceled_bill_ids(pos_bill_ids: list[str]) -> set[str]:
+    """Ids (of ``pos_bill_ids``) whose Part9 bill is now canceled.
+
+    Used to re-check bills that already have a Tiger payment row. Raises on
+    lookup failure so callers can decide (we do not guess "not canceled").
+    """
+    ids = [str(i).strip() for i in pos_bill_ids if str(i).strip()]
+    if not ids:
+        return set()
+    settings = get_companion_bill_settings()
+    if settings.pos_bill_source == "mssql":
+        from src.companion.mssql_bills import list_mssql_canceled_bill_ids
+
+        return list_mssql_canceled_bill_ids(ids, settings)
+
+    canceled: set[str] = set()
+    for bill_id in ids:
+        bill = get_open_bill(bill_id)
+        if bill is not None and bill.canceled:
+            canceled.add(bill_id)
+    return canceled
