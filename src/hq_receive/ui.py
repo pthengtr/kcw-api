@@ -286,6 +286,8 @@ dialog h3{margin:0 0 10px;font-size:16px}
         <button type="button" id="btnPrintDl">ดาวน์โหลด .prn</button>
         <button type="button" class="ghost" id="btnPrintLan">พิมพ์ LAN</button>
       </div>
+      <p class="meta" id="prnHelper">ครั้งแรกบนเครื่องนี้? ติดตั้งตัวช่วย แล้วดับเบิลคลิกไฟล์ .prn <span id="prnHelperVer"></span>
+        <a id="prnHelperDownload" href="/tools/prn-printer/install.cmd">ดาวน์โหลดตัวติดตั้ง</a></p>
       <img id="stickerPreview" class="preview" hidden alt="preview"/>
       <div id="stickerJobs" class="list" style="margin-top:10px"></div>
     </div>
@@ -1247,6 +1249,16 @@ function renderStickerLines(){
   });
 }
 
+// Same localStorage keys as the transfer service, so the remembered printer is shared.
+function savedPrinterModel(){ try{ return localStorage.getItem('kcw_sticker_model') || ''; }catch(_e){ return ''; } }
+function savedPrinterHost(){ try{ return localStorage.getItem('kcw_sticker_host') || ''; }catch(_e){ return ''; } }
+function rememberPrinter(){
+  try{
+    localStorage.setItem('kcw_sticker_model', el('printerModel').value);
+    localStorage.setItem('kcw_sticker_host', el('printerHost').value.trim());
+  }catch(_e){}
+}
+
 function selectedStickers(){
   return state.stickerSource.filter(ln => ln.selected).map(ln => ({bcode: ln.bcode, qty: ln.qty, descr: ln.descr||''}));
 }
@@ -1266,6 +1278,7 @@ async function previewStickers(){
 async function printStickers(action){
   const lines = selectedStickers();
   if(!lines.length){ showBanner('เลือกสินค้าอย่างน้อย 1 รายการ', true); return; }
+  rememberPrinter();
   const body = {
     lines, action, printer_model: el('printerModel').value,
     printer_host: el('printerHost').value.trim(),
@@ -1280,8 +1293,9 @@ async function printStickers(action){
     a.click();
     showBanner('ดาวน์โหลด .prn แล้ว');
   }else{
-    await api('/stickers/print', {method:'POST', body: JSON.stringify(body)});
-    showBanner('ส่งพิมพ์แล้ว');
+    const result = await api('/stickers/print', {method:'POST', body: JSON.stringify(body)});
+    if(!result || !result.printed) throw new Error('พิมพ์ไม่สำเร็จ');
+    showBanner('พิมพ์แล้ว ' + (result.copies||'') + ' ดวง');
   }
   loadStickerJobs();
 }
@@ -1372,6 +1386,14 @@ el('btnConfirm').addEventListener('click', ()=> setTimeout(loadStatusBar, 800));
     if(meta.sticker_printer_model) el('printerModel').value = meta.sticker_printer_model;
     const cfg = await api('/stickers/config');
     if(cfg.default_host) el('printerHost').value = cfg.default_host;
+    if(savedPrinterModel()) el('printerModel').value = savedPrinterModel();
+    if(savedPrinterHost()) el('printerHost').value = savedPrinterHost();
+    el('printerModel').onchange = el('printerHost').onchange = rememberPrinter;
+    el('printerHost').oninput = rememberPrinter;
+    fetch('/tools/prn-printer/version', {credentials:'same-origin'})
+      .then(r=>r.ok?r.json():null)
+      .then(v=>{ if(v && v.version) el('prnHelperVer').textContent = '· v'+v.version; })
+      .catch(()=>{});
     await loadVendors();
   }catch(e){ showBanner(e.message || String(e), true); }
 })();
