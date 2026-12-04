@@ -178,3 +178,79 @@ def test_html_to_pdf_with_chrome_when_available():
     )
     assert pdf[:4] == b"%PDF"
     assert len(pdf) > 500
+
+
+def test_share_link_bytea_hex_roundtrip_and_legacy_decode():
+    import base64
+    from types import SimpleNamespace
+
+    from src.hq_po.db import _decode_share_pdf_bytes, get_share_link, save_share_link
+
+    sample_pdf = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
+    stored_rows: dict[str, dict] = {}
+
+    class FakeQuery:
+        def __init__(self):
+            self._action = None
+            self._payload = None
+            self._eq_hash = None
+
+        def insert(self, row):
+            self._action = "insert"
+            self._payload = dict(row)
+            return self
+
+        def select(self, _cols):
+            self._action = "select"
+            return self
+
+        def eq(self, col, val):
+            if col == "token_hash":
+                self._eq_hash = val
+            return self
+
+        def limit(self, _n):
+            return self
+
+        def execute(self):
+            if self._action == "insert":
+                # Simulate Postgres bytea: \x<hex> stores raw bytes and returns \x<hex>.
+                raw = self._payload["pdf_bytes"]
+                assert raw.startswith("\\x"), f"expected Postgres bytea hex, got {raw[:16]!r}"
+                raw_bytes = bytes.fromhex(raw[2:])
+                self._payload["pdf_bytes"] = "\\x" + raw_bytes.hex()
+                stored_rows[self._payload["token_hash"]] = self._payload
+                return SimpleNamespace(data=[self._payload])
+            if self._action == "select":
+                row = stored_rows.get(self._eq_hash)
+                return SimpleNamespace(data=[dict(row)] if row else [])
+            return SimpleNamespace(data=[])
+
+    class FakeClient:
+        def schema(self, _name):
+            return self
+
+        def from_(self, _table):
+            return FakeQuery()
+
+    client = FakeClient()
+    token, _expires = save_share_link(
+        client,
+        doc_kind="hq_po",
+        site="HQ",
+        filename="HP6912-B083.pdf",
+        pdf=sample_pdf,
+    )
+    row = get_share_link(client, token)
+    assert row is not None
+    assert row["pdf"] == sample_pdf
+
+    # Legacy rows saved plain base64 into bytea, so Postgres returned \x + hex(ascii_base64).
+    legacy_b64_bytes = base64.b64encode(sample_pdf)
+    legacy_postgrest_hex = "\\x" + legacy_b64_bytes.hex()
+    assert _decode_share_pdf_bytes(legacy_postgrest_hex) == sample_pdf
+
+    # Plain base64 or raw bytes still decode cleanly.
+    assert _decode_share_pdf_bytes(legacy_b64_bytes.decode("ascii")) == sample_pdf
+    assert _decode_share_pdf_bytes(sample_pdf) == sample_pdf
+

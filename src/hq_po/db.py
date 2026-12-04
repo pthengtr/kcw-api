@@ -523,6 +523,41 @@ def token_hash(token: str) -> str:
     return hashlib.sha256((token or "").encode("utf-8")).hexdigest()
 
 
+def _decode_share_pdf_bytes(raw: Any) -> bytes:
+    """Decode PostgREST bytea (``\\x...`` hex) or legacy base64-in-bytea rows."""
+    import base64
+
+    if not raw:
+        return b""
+    if isinstance(raw, (bytes, bytearray, memoryview)):
+        data = bytes(raw)
+    else:
+        text = str(raw).strip()
+        if not text:
+            return b""
+        if text.startswith(("\\x", "\\X")):
+            try:
+                data = bytes.fromhex(text[2:])
+            except ValueError:
+                return b""
+        else:
+            try:
+                data = base64.b64decode(text.encode("ascii"), validate=False)
+            except Exception:
+                return b""
+    # Legacy rows saved plain base64 into a Postgres bytea column, which Postgres
+    # stored as ASCII base64 bytes (e.g. b"JVBERi0x..." instead of b"%PDF-1...").
+    # Unwrap those rows on read so already-shared links keep working.
+    if data and not data.startswith(b"%PDF-"):
+        try:
+            unwrapped = base64.b64decode(data, validate=True)
+            if unwrapped.startswith(b"%PDF-"):
+                return unwrapped
+        except Exception:
+            pass
+    return data
+
+
 def save_share_link(
     client: Client,
     *,
@@ -540,7 +575,6 @@ def save_share_link(
     The plaintext token is returned once; the row keeps only its
     SHA-256 hash so a leaked DB row cannot be replayed as a link.
     """
-    import base64
     import secrets
     from datetime import timedelta
 
@@ -552,7 +586,8 @@ def save_share_link(
         "doc_kind": doc_kind,
         "site": site,
         "filename": filename,
-        "pdf_bytes": base64.b64encode(pdf).decode("ascii"),
+        # Postgres bytea input over PostgREST expects \x<hex> format.
+        "pdf_bytes": "\\x" + bytes(pdf).hex(),
         "content_type": "application/pdf",
         "variant": variant or "simple",
         "docno": (docno or "")[:80],
@@ -566,7 +601,6 @@ def save_share_link(
 
 def get_share_link(client: Client, token: str) -> dict | None:
     """Return a live (non-expired, non-revoked) share row, else None."""
-    import base64
     from datetime import datetime as _dt
 
     key = (token or "").strip()
@@ -595,13 +629,7 @@ def get_share_link(client: Client, token: str) -> dict | None:
             return None
     except ValueError:
         return None
-    # pdf_bytes is base64 over PostgREST; decode defensively.
-    raw = row.get("pdf_bytes") or ""
-    try:
-        pdf = base64.b64decode(str(raw).encode("ascii"), validate=False) if raw else b""
-    except Exception:
-        pdf = b""
-    row["pdf"] = pdf
+    row["pdf"] = _decode_share_pdf_bytes(row.get("pdf_bytes"))
     return row
 
 
