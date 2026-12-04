@@ -2010,7 +2010,7 @@ def test_explorer_writes_pass_site_through(monkeypatch):
         "update_product_qtymin",
         lambda bcode, qtymin, site="hq": seen.setdefault("qtymin", site) and {"bcode": bcode},
     )
-    out = writes.update_product_from_explorer("03011941", {"descr": "x"}, site="SYP")
+    out = writes.update_product_from_explorer("03011941", {"location1": "A-1"}, site="SYP")
     assert seen["update"] == "syp" and out["site"] == "SYP"
     out = writes.update_qtymin_from_explorer("03011941", 4, site="syp")
     assert seen["qtymin"] == "syp" and out["site"] == "SYP"
@@ -2117,6 +2117,89 @@ def test_manage_dialog_shows_and_sends_selected_site():
         "body: JSON.stringify({site: site, qtyget: Number(G)})",
         "const body = {site: site};",
         "body: JSON.stringify({site: site, qty: Number(($(\"waitQty\")||{}).value)})",
-        "const body = {\n      site: site,\n      descr:",
+        "const orig = pfValuesForEdit(p);",
+        "if (!same(v, orig[k])) body[k] = v;",
+        "/parts9/api/product/\"+encodeURIComponent(p.bcode)+\"?site=hq\"",
     ):
         assert needle in html, needle
+
+
+# --- ข้อมูลกลางบันทึกที่ HQ เสมอ, เฉพาะที่เก็บตามสาขาที่เลือก -----------------------------
+
+
+def _record_updates(monkeypatch, writes, fail_on=None):
+    calls: list[tuple[str, dict]] = []
+
+    def fake(bcode, fields, actor="", site="hq"):
+        if fail_on == site:
+            raise writes.HqReceiveError("sql_error", "boom")
+        calls.append((site, dict(fields)))
+        return {"bcode": bcode, "location1": fields.get("location1", "")}
+
+    monkeypatch.setattr(writes, "update_product", fake)
+    return calls
+
+
+def test_syp_edit_splits_location_to_syp_and_central_to_hq(monkeypatch):
+    from src.parts9_explorer import writes
+
+    calls = _record_updates(monkeypatch, writes)
+    out = writes.update_product_from_explorer(
+        "03011941", {"descr": "new", "price1": 10, "location1": "S-9"}, site="syp"
+    )
+    assert calls == [("hq", {"descr": "new", "price1": 10}), ("syp", {"location1": "S-9"})]
+    assert out["site"] == "SYP" and out["location1"] == "S-9"
+
+
+def test_syp_edit_only_location_never_touches_hq(monkeypatch):
+    from src.parts9_explorer import writes
+
+    calls = _record_updates(monkeypatch, writes)
+    writes.update_product_from_explorer("03011941", {"location1": "S-9"}, site="syp")
+    assert calls == [("syp", {"location1": "S-9"})]
+
+
+def test_syp_edit_central_only_never_touches_syp(monkeypatch):
+    from src.parts9_explorer import writes
+
+    calls = _record_updates(monkeypatch, writes)
+    writes.update_product_from_explorer("03011941", {"brand": "B"}, site="syp")
+    assert calls == [("hq", {"brand": "B"})]
+
+
+def test_hq_edit_is_one_hq_write(monkeypatch):
+    from src.parts9_explorer import writes
+
+    calls = _record_updates(monkeypatch, writes)
+    writes.update_product_from_explorer("03011941", {"brand": "B", "location1": "H-1"}, site="hq")
+    assert calls == [("hq", {"brand": "B", "location1": "H-1"})]
+
+
+def test_partial_save_is_reported_when_syp_write_fails(monkeypatch):
+    from src.parts9_explorer import writes
+
+    calls = _record_updates(monkeypatch, writes, fail_on="syp")
+    with pytest.raises(writes.ExplorerWriteError) as exc:
+        writes.update_product_from_explorer(
+            "03011941", {"descr": "new", "location1": "S-9"}, site="syp"
+        )
+    assert calls == [("hq", {"descr": "new"})]
+    assert exc.value.extra["partial"] is True
+    assert exc.value.extra["saved"] == ["ข้อมูลสินค้า (HQ)"]
+    assert exc.value.extra["failed"] == ["ที่เก็บ (SYP)"]
+    assert "บางส่วน" in exc.value.message
+
+
+def test_syp_edit_extras_check_uses_hq_part_numbers(monkeypatch):
+    from src.parts9_explorer import writes
+
+    seen: dict = {}
+    monkeypatch.setattr(
+        writes, "_current_part_numbers", lambda code, site="hq": seen.setdefault("site", site) and ("P", "M")
+    )
+    monkeypatch.setattr(
+        "src.parts9_explorer.extra_numbers.replace_extra_numbers",
+        lambda code, nums, actor="", client=None: nums,
+    )
+    out = writes.update_product_from_explorer("1501", {"extra_numbers": ["A1"]}, site="syp")
+    assert seen["site"] == "hq" and out["extra_numbers"] == ["A1"]
