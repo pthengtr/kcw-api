@@ -2068,6 +2068,8 @@ function wireOrderPanel(p, idx) {
   };
   const putWaiting = $("putWaiting");
   if (putWaiting) putWaiting.onclick = async () => {
+    if (putWaiting.disabled) return;
+    putWaiting.disabled = true;
     setEditMsg("orderMsg", "กำลังใส่รอสั่ง…", true);
     const raw = ($("newWaitQty")||{}).value;
     const body = {};
@@ -2080,6 +2082,7 @@ function wireOrderPanel(p, idx) {
       setEditMsg("orderMsg", "ใส่รอสั่งแล้ว #"+d.iclow_id, true);
       refreshProductDetail(bcode, idx, {keepHist: true});
     } catch (e) {
+      putWaiting.disabled = false;
       setEditMsg("orderMsg", e.message || "ใส่รอสั่งไม่สำเร็จ", false);
       if (e.body && e.body.iclow_id) refreshProductDetail(bcode, idx, {keepHist: true});
     }
