@@ -329,6 +329,9 @@ dialog h3{margin:0 0 10px;font-size:16px}
         <button type="button" class="on" data-sub="pending" id="subPending">รอพิมพ์</button>
         <button type="button" data-sub="jobs" id="subJobs">ประวัติการพิมพ์</button>
       </div>
+      <div class="bar" style="margin:6px 0">
+        <input id="stickerQ" placeholder="ค้นหา เลขที่บิลเจ้าหนี้ / เลข BN / รหัสบริษัท" style="flex:1;min-width:14rem"/>
+      </div>
       <div class="meta" id="pendingSelCount" style="margin:4px 0"></div>
       <div id="stickerPending" class="hist-wrap"></div>
       <div id="stickerJobs" class="hist-wrap" hidden></div>
@@ -409,6 +412,7 @@ const state = {
   stickerReceiptId: null,
   stickerBillno: null,
   stickerPending: [],
+  stickerJobsAll: [],
   stickerPendingSel: [],
   editIdx: null,
   addHits: [],
@@ -1631,6 +1635,15 @@ function rebuildStickerFromPendingSel(){
   renderStickerLines();
 }
 
+/* Barcode tab bill column: vendor bill no. (เลขที่บิลเจ้าหนี้), falling back to the BN number */
+function stickerBillLabel(r){ return r.vendor_billno || r.pimas_billno || r.short_id || r.receipt_id || ''; }
+function stickerMatches(r){
+  const q = (el('stickerQ').value || '').trim().toLowerCase();
+  if(!q) return true;
+  return [r.vendor_billno, r.pimas_billno, r.short_id, r.vendor_acctno, r.vendor_name, r.printer_model, r.action]
+    .join(' ').toLowerCase().includes(q);
+}
+
 /* รอพิมพ์: confirmed receipts with no print job yet (same rule as the top status bar) */
 function setStickerSub(name){
   document.querySelectorAll('#stickerSubtabs button').forEach(b=> b.classList.toggle('on', b.dataset.sub === name));
@@ -1649,6 +1662,9 @@ async function loadStickerPending(){
   state.stickerPendingSel = keep;
   if(pruned) rebuildStickerFromPendingSel();
   updateStickerSubLabels();
+  renderStickerPending();
+}
+function renderStickerPending(){
   const box = el('stickerPending');
   box.innerHTML = '';
   if(!state.stickerPending.length){
@@ -1657,26 +1673,35 @@ async function loadStickerPending(){
   }
   const tbl = document.createElement('table');
   tbl.className = 'sticker-tbl';
-  tbl.innerHTML = '<thead><tr><th style="width:2rem"><input type="checkbox" id="pendingSelAll" title="เลือกทั้งหมด"/></th><th>เลขที่บิล</th><th>รหัสบริษัท</th><th class="num">รายการ</th><th></th></tr></thead><tbody></tbody>';
+  tbl.innerHTML = '<thead><tr><th style="width:2rem"><input type="checkbox" id="pendingSelAll" title="เลือกทั้งหมด"/></th><th>เลขที่บิลเจ้าหนี้</th><th>รหัสบริษัท</th><th class="num">รายการ</th><th></th></tr></thead><tbody></tbody>';
   const tb = tbl.querySelector('tbody');
   const selAll = tbl.querySelector('#pendingSelAll');
+  const visible = state.stickerPending.filter(stickerMatches);
   const syncSelAll = ()=>{
-    const n = state.stickerPending.length, k = state.stickerPendingSel.length;
+    const n = visible.length, k = visible.filter(r => state.stickerPendingSel.includes(r.receipt_id)).length;
+    const total = state.stickerPending.length, sel = state.stickerPendingSel.length;
     selAll.checked = n > 0 && k === n;
     selAll.indeterminate = k > 0 && k < n;
-    el('pendingSelCount').textContent = k ? `เลือก ${k}/${n} บิล` : '';
+    el('pendingSelCount').textContent = sel ? `เลือก ${sel}/${total} บิล` : '';
   };
   selAll.onchange = ()=>{
-    state.stickerPendingSel = selAll.checked ? state.stickerPending.map(r => r.receipt_id) : [];
+    const vis = new Set(visible.map(r => r.receipt_id));
+    const set = new Set(state.stickerPendingSel);
+    vis.forEach(id => selAll.checked ? set.add(id) : set.delete(id));
+    state.stickerPendingSel = state.stickerPending.map(r => r.receipt_id).filter(id => set.has(id));
     rebuildStickerFromPendingSel();
     loadStickerPending().catch(()=>{});
   };
-  state.stickerPending.forEach(r=>{
+  if(!visible.length){
+    box.innerHTML = '<div class="meta">ไม่พบรายการที่ค้นหา</div>';
+    return;
+  }
+  visible.forEach(r=>{
     const row = document.createElement('tr');
     const checked = state.stickerPendingSel.includes(r.receipt_id);
     row.className = checked || r.receipt_id === state.stickerReceiptId ? 'on' : '';
     row.innerHTML = `<td><input type="checkbox" class="bill-sel" ${checked?'checked':''}/></td>
-      <td class="nowrap"><strong>${esc(r.pimas_billno || r.short_id || r.receipt_id)}</strong></td>
+      <td class="nowrap"><strong>${esc(stickerBillLabel(r))}</strong></td>
       <td class="nowrap">${esc(r.vendor_acctno||'')}</td>
       <td class="num">${r.lines.length}</td>
       <td><div class="acts"><button type="button" class="ghost mini-btn">เลือกบิลนี้</button></div></td>`;
@@ -1760,23 +1785,27 @@ async function printStickers(action){
 /* ประวัติการพิมพ์: every job (all bills) so any past print can be re-printed */
 async function loadStickerJobs(){
   const data = await api('/stickers/jobs');
+  state.stickerJobsAll = data.jobs || [];
+  renderStickerJobs();
+}
+function renderStickerJobs(){
   const box = el('stickerJobs');
   box.innerHTML = '';
-  const jobs = data.jobs || [];
+  const jobs = state.stickerJobsAll.filter(stickerMatches);
   if(!jobs.length){
-    box.innerHTML = '<div class="meta">ยังไม่มีประวัติการพิมพ์</div>';
+    box.innerHTML = '<div class="meta">' + (state.stickerJobsAll.length ? 'ไม่พบรายการที่ค้นหา' : 'ยังไม่มีประวัติการพิมพ์') + '</div>';
     return;
   }
   box.insertAdjacentHTML('beforeend', '<div class="meta" style="margin-bottom:6px">กด "พิมพ์ซ้ำ" เพื่อเลือกรายการเดิมกลับมา (ไม่กระทบสต็อก)</div>');
   const tbl = document.createElement('table');
   tbl.className = 'sticker-tbl';
-  tbl.innerHTML = '<thead><tr><th>เลขที่บิล</th><th>วันที่</th><th>การพิมพ์</th><th class="num">แผ่น</th><th class="num">รายการ</th><th>เครื่องพิมพ์</th><th></th></tr></thead><tbody></tbody>';
+  tbl.innerHTML = '<thead><tr><th>เลขที่บิลเจ้าหนี้</th><th>วันที่</th><th>การพิมพ์</th><th class="num">แผ่น</th><th class="num">รายการ</th><th>เครื่องพิมพ์</th><th></th></tr></thead><tbody></tbody>';
   const tb = tbl.querySelector('tbody');
   jobs.forEach(j=>{
     const row = document.createElement('tr');
     const nLines = (j.lines||[]).length;
     const jid = String(j.job_id||'');
-    row.innerHTML = `<td class="nowrap"><strong>${esc(j.pimas_billno||j.receipt_id||'-')}</strong></td>
+    row.innerHTML = `<td class="nowrap"><strong>${esc(stickerBillLabel(j) || '-')}</strong></td>
       <td class="nowrap">${esc(isoToDmy(String(j.created_at||'').slice(0,10)) || String(j.created_at||'').slice(0,10))}</td>
       <td><span class="chip" title="${esc(jid)}">${esc(j.action)}</span></td>
       <td class="num">${j.copies||0}</td>
@@ -1994,6 +2023,7 @@ el('stickerSelAll').onchange = (e)=>{
 };
 el('btnHistory').onclick = ()=> loadHistory().catch(e=> showBanner(e.message, true));
 el('historyQ').addEventListener('input', renderHistory);
+el('stickerQ').addEventListener('input', ()=>{ renderStickerPending(); renderStickerJobs(); });
 document.querySelectorAll('#historyTable th[data-sort]').forEach(th=>{
   th.onclick = ()=> histSetSort(th.dataset.sort);
 });

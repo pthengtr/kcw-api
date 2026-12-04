@@ -402,6 +402,28 @@ def test_sticker_pending_lists_waiting_print_receipts_only():
     assert out["receipts"][0]["lines"] == [{"bcode": "A", "qty": 3, "descr": "a"}]
 
 
+def test_sticker_pending_and_jobs_expose_vendor_billno_for_display():
+    hist = [{"receipt_id": "r1", "status": "confirmed", "pimas_billno": "7KC001", "short_id": "s1",
+             "vendor_billno": " INV-9 "}]
+    receipt = {"receipt_id": "r1", "status": "confirmed",
+               "lines": [{"line_no": 1, "bcode": "A", "received_qty": 1, "status": "ok"}]}
+    with patch.object(putaway.db, "list_history", return_value=hist), \
+         patch.object(putaway.db_v2, "list_putaway_closures", return_value={}), \
+         patch.object(putaway.db, "list_print_jobs", return_value=[]), \
+         patch.object(putaway.db, "get_receipt", return_value=receipt), \
+         patch.object(service.db, "get_receipt", return_value=receipt):
+        out = service.sticker_pending_payload()
+    assert out["receipts"][0]["vendor_billno"] == "INV-9"
+    assert out["receipts"][0]["pimas_billno"] == "7KC001"
+
+    jobs = [{"job_id": "j1", "receipt_id": "r1", "pimas_billno": "7KC001"}]
+    with patch.object(service.sticker_svc, "list_jobs", return_value=jobs), \
+         patch.object(service.db, "list_history", return_value=hist):
+        res = service.sticker_jobs()
+    assert res["jobs"][0]["vendor_billno"] == "INV-9"
+    assert res["jobs"][0]["pimas_billno"] == "7KC001"
+
+
 def test_sticker_tab_supports_select_all_pending_and_reprint():
     from src.hq_receive.ui import _HTML
 
