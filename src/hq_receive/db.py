@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -9,6 +10,8 @@ from supabase import Client, create_client
 
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.guards import HqReceiveError
+
+logger = logging.getLogger(__name__)
 
 SCHEMA = "hq_receive"
 
@@ -107,26 +110,38 @@ def create_receipt(payload: dict[str, Any]) -> dict[str, Any]:
         row["_storage"] = "memory"
         return row
 
+    inserted_id = None
     try:
         client = get_hq_receive_supabase_client()
         lines = row.pop("lines")
         inserted = _first(_table(client, "receipts").insert(row).execute())
+        if not inserted or not inserted.get("receipt_id"):
+            raise HqReceiveError(
+                "supabase_write_failed",
+                "บันทึกใบรับสินค้าลงฐานข้อมูลใหม่ไม่สำเร็จ",
+            )
+        inserted_id = inserted["receipt_id"]
         line_rows = []
         for i, line in enumerate(lines, start=1):
-            line_rows.append(_line_row(inserted["receipt_id"], i * 10, line))
+            line_rows.append(_line_row(inserted_id, i * 10, line))
         if line_rows:
             _table(client, "lines").insert(line_rows).execute()
         inserted["lines"] = line_rows
         inserted["_storage"] = "supabase"
         return inserted
-    except Exception:
-        # Migration may lag code; fall back to memory so drafts stay usable.
-        if "lines" not in row:
-            row["lines"] = payload.get("lines") or []
-        _MEMORY[receipt_id] = row
-        out = dict(row)
-        out["_storage"] = "memory"
-        return out
+    except HqReceiveError:
+        raise
+    except Exception as exc:
+        logger.exception("Failed to create hq_receive receipt in Supabase")
+        if inserted_id:
+            try:
+                _table(client, "receipts").delete().eq("receipt_id", inserted_id).execute()
+            except Exception:
+                pass
+        raise HqReceiveError(
+            "supabase_write_failed",
+            f"บันทึกใบรับสินค้าลงฐานข้อมูลใหม่ไม่สำเร็จ: {exc}",
+        ) from exc
 
 
 def _line_row(receipt_id: str, line_no: int, line: dict[str, Any]) -> dict[str, Any]:
@@ -348,6 +363,11 @@ def mark_confirmed(
         .eq("receipt_id", rid)
         .execute()
     )
+    if not updated:
+        raise HqReceiveError(
+            "supabase_write_failed",
+            f"ไม่พบใบรับสินค้า {rid} ในฐานข้อมูลใหม่ระหว่างอัปเดตสถานะยืนยัน",
+        )
     updated["lines"] = _rows(
         _table(client, "lines").select("*").eq("receipt_id", rid).order("line_no").execute()
     )
