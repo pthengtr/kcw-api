@@ -810,3 +810,222 @@ def delete_transport_event(event_id: str) -> None:
         _table(client, "transport_round_events").delete().eq("event_id", event_id).execute()
     except Exception:
         pass
+
+
+# ---- Amend a confirmed receipt (edit history in hq_receive.receipt_amendments) ----
+_MEMORY_AMENDMENTS: list[dict[str, Any]] = []
+
+_AMEND_RECEIPT_KEYS = (
+    "vendor_billno",
+    "vendor_bill_date",
+    "receive_date",
+    "pay_method",
+    "po_docnos",
+    "subtotal",
+    "discount",
+    "vat",
+    "net",
+    "notes",
+    "doc_type",
+    "doc_no",
+    "doc_date",
+    "vat_mode",
+    "calc_mode",
+    "header_discount_type",
+    "header_discount_value",
+    "rounding_adj",
+    "bill_net",
+    "net_adjust",
+)
+
+
+def assert_amendment_log_ready() -> None:
+    """Fail *before* PARTS9 is touched when the edit-history table is not available."""
+    if _use_memory():
+        return
+    try:
+        client = get_hq_receive_supabase_client()
+        _table(client, "receipt_amendments").select("amendment_id").limit(1).execute()
+    except Exception as exc:
+        raise HqReceiveError(
+            "migration_missing",
+            "ยังไม่ได้ติดตั้งตารางประวัติการแก้ไขบิล (hq_receive.receipt_amendments) — "
+            "ยังไม่แก้ไขบิล กรุณาแจ้งทีมไอที",
+        ) from exc
+
+
+def claim_amend(receipt_id: str, *, actor: str) -> dict[str, Any]:
+    """Atomically move confirmed → confirming so two edits (or an edit and a confirm) cannot overlap."""
+    rid = str(receipt_id or "").strip()
+    _require_supabase_active(receipt_id=rid)
+    if rid in _MEMORY or _use_memory():
+        row = _MEMORY.get(rid)
+        if not row:
+            raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
+        if row.get("status") != "confirmed":
+            raise HqReceiveError("not_amendable", "บิลนี้กำลังถูกแก้ไขหรือยืนยันอยู่ — ลองใหม่ภายหลัง")
+        row["status"] = "confirming"
+        row["updated_by"] = actor
+        row["updated_at"] = _now()
+        _MEMORY[rid] = row
+        return dict(row)
+    client = get_hq_receive_supabase_client()
+    updated = _first(
+        _table(client, "receipts")
+        .update({"status": "confirming", "updated_by": actor, "updated_at": _now()})
+        .eq("receipt_id", rid)
+        .eq("status", "confirmed")
+        .execute()
+    )
+    if not updated:
+        raise HqReceiveError("not_amendable", "บิลนี้กำลังถูกแก้ไขหรือยืนยันอยู่ — ลองใหม่ภายหลัง")
+    return updated
+
+
+def release_amend_claim(receipt_id: str, *, actor: str) -> None:
+    """Back to confirmed after an edit that failed *before* PARTS9 changed."""
+    rid = str(receipt_id or "").strip()
+    if rid in _MEMORY:
+        row = _MEMORY[rid]
+        if row.get("status") == "confirming":
+            row["status"] = "confirmed"
+            row["updated_by"] = actor
+            row["updated_at"] = _now()
+        return
+    try:
+        client = get_hq_receive_supabase_client()
+        _table(client, "receipts").update(
+            {"status": "confirmed", "updated_by": actor, "updated_at": _now()}
+        ).eq("receipt_id", rid).eq("status", "confirming").execute()
+    except Exception:
+        pass
+
+
+def amend_receipt(
+    receipt_id: str,
+    *,
+    body: dict[str, Any],
+    lines: list[dict[str, Any]],
+    audit: dict[str, Any],
+    actor: str,
+) -> dict[str, Any]:
+    """Persist an amendment on a receipt held in the amend claim (status confirming).
+
+    The audit row (before/after snapshot) is written first so the history exists even if a
+    later step fails. Existing ``line_no`` values are kept so putaway logs stay attached.
+    """
+    from src.hq_receive.db import _line_row
+
+    rid = str(receipt_id or "").strip()
+    row_audit = {
+        "amendment_id": str(_uuid.uuid4()),
+        "receipt_id": rid,
+        "pimas_billno": audit.get("pimas_billno"),
+        "amended_by": (actor or "")[:80],
+        "amended_at": _now(),
+        "reason": audit.get("reason"),
+        "changes": audit.get("changes") or [],
+        "before": audit.get("before") or {},
+        "after": audit.get("after") or {},
+        "parts9": audit.get("parts9") or {},
+        "sticker_increase": bool(audit.get("sticker_increase")),
+    }
+    used = {int(ln.get("line_no")) for ln in lines if ln.get("line_no")}
+    next_no = (max(used) if used else 0) + 10
+    line_rows: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for ln in lines:
+        no = int(ln.get("line_no") or 0)
+        if not no or no in seen:
+            no = next_no
+            next_no += 10
+        seen.add(no)
+        line_rows.append(_line_row(rid, no, ln))
+    line_rows.sort(key=lambda r: r["line_no"])
+    patch = {k: body[k] for k in _AMEND_RECEIPT_KEYS if k in body}
+    patch.update({"status": "confirmed", "updated_by": actor, "updated_at": _now()})
+
+    if rid in _MEMORY or _use_memory():
+        row = _MEMORY.get(rid)
+        if not row:
+            raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
+        _MEMORY_AMENDMENTS.insert(0, row_audit)
+        row.update(patch)
+        if body.get("header_discounts") or row.get("header_discounts"):
+            row["header_discounts"] = body.get("header_discounts")
+        row["lines"] = line_rows
+        _MEMORY[rid] = row
+        out = dict(row)
+        out["_storage"] = "memory"
+        return out
+
+    client = get_hq_receive_supabase_client()
+    try:
+        _table(client, "receipt_amendments").insert(row_audit).execute()
+        existing = _first(
+            _table(client, "receipts").select("*").eq("receipt_id", rid).limit(1).execute()
+        )
+        if body.get("header_discounts") or existing.get("header_discounts"):
+            patch["header_discounts"] = body.get("header_discounts")
+        updated = _first(_table(client, "receipts").update(patch).eq("receipt_id", rid).execute())
+        if not updated:
+            raise HqReceiveError("supabase_write_failed", "ไม่พบใบรับสินค้าในฐานข้อมูลใหม่ระหว่างบันทึกการแก้ไข")
+        _table(client, "lines").delete().eq("receipt_id", rid).execute()
+        if line_rows:
+            _table(client, "lines").insert(line_rows).execute()
+    except HqReceiveError:
+        raise
+    except Exception as exc:
+        raise HqReceiveError("supabase_write_failed", f"บันทึกการแก้ไขลงฐานข้อมูลใหม่ไม่สำเร็จ: {exc}") from exc
+    updated["lines"] = line_rows
+    updated["_storage"] = "supabase"
+    return updated
+
+
+def list_amendments(receipt_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+    rid = str(receipt_id or "").strip()
+    mem = [dict(r) for r in _MEMORY_AMENDMENTS if str(r.get("receipt_id") or "") == rid]
+    if _use_memory():
+        return mem[:limit]
+    try:
+        client = get_hq_receive_supabase_client()
+        return _rows(
+            _table(client, "receipt_amendments")
+            .select("*")
+            .eq("receipt_id", rid)
+            .order("amended_at", desc=True)
+            .limit(limit)
+            .execute()
+        )
+    except Exception:  # noqa: BLE001 - history display only
+        return mem[:limit]
+
+
+def sticker_increase_map() -> dict[str, str]:
+    """receipt_id → latest edit time that raised the printable qty (one query; best effort)."""
+    out: dict[str, str] = {}
+
+    def keep(rows: list[dict[str, Any]]) -> None:
+        for r in rows:
+            rid = str(r.get("receipt_id") or "")
+            at = str(r.get("amended_at") or "")
+            if rid and at and r.get("sticker_increase") and at > out.get(rid, ""):
+                out[rid] = at
+
+    keep(_MEMORY_AMENDMENTS)
+    if _use_memory():
+        return out
+    try:
+        client = get_hq_receive_supabase_client()
+        keep(
+            _rows(
+                _table(client, "receipt_amendments")
+                .select("receipt_id,amended_at,sticker_increase")
+                .eq("sticker_increase", True)
+                .limit(1000)
+                .execute()
+            )
+        )
+    except Exception:  # noqa: BLE001 - advisory: without it the queue behaves as before
+        pass
+    return out

@@ -24,6 +24,7 @@ from src.hq_receive.iclow_open import (
 )
 from src.hq_receive.rules import (
     RULES_SUMMARY,
+    line_stock_qty,
     VARIANCE_CHANGE_PRODUCT,
     VARIANCE_ACTIONS,
     line_bill_qty,
@@ -31,6 +32,7 @@ from src.hq_receive.rules import (
     totals_mismatch,
 )
 from src.hq_receive.writers.credit_note_pimas import stamp_vendor_cn_doc
+from src.hq_receive.writers.receive_amend import amend_vendor_receive, plan_amend
 from src.hq_receive.writers.receive_pimas import post_vendor_receive
 from src.transfer.writers._engine import writer_engine_for_branch
 
@@ -68,6 +70,7 @@ def _normalize_line(
         status = "hold"
         raw = {**raw, "hold_reason": raw.get("hold_reason") or "เปลี่ยนสินค้า"}
     row = {
+        "line_no": raw.get("line_no"),
         "iclow_id": raw.get("iclow_id"),
         "bcode": str(raw.get("bcode") or "").strip(),
         "descr": raw.get("descr") or "",
@@ -416,7 +419,16 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
             {**ln, "storable_qty": storable, "stored_qty": done, "store_status": stage}
         )
     receipt = {k: v for k, v in receipt.items() if k != "lines"}
-    return {"receipt": receipt, "lines": lines}
+    try:
+        amendments = db_v2.list_amendments(rid)
+    except Exception:  # noqa: BLE001 - history display only
+        amendments = []
+    return {
+        "receipt": receipt,
+        "lines": lines,
+        "amendments": amendments,
+        "can_amend": str(receipt.get("status") or "") == "confirmed",
+    }
 
 
 def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
@@ -532,6 +544,328 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
         "write_enabled": get_hq_receive_settings().write_enabled,
         "warnings": warnings,
     }
+
+
+# ---------------------------------------------------------------------------
+# Amend a confirmed receipt (same PARTS9 bill, difference only)
+# ---------------------------------------------------------------------------
+
+_DIFF_HEADER = (
+    ("vendor_billno", "เลขบิลเจ้าหนี้"),
+    ("vendor_bill_date", "วันที่บิล"),
+    ("receive_date", "วันที่รับ"),
+    ("pay_method", "วิธีชำระ"),
+    ("doc_type", "ประเภทเอกสาร"),
+    ("vat_mode", "รูปแบบ VAT"),
+    ("header_discount_type", "ชนิดส่วนลดท้ายบิล"),
+    ("header_discount_value", "ส่วนลดท้ายบิล"),
+    ("bill_net", "ยอดสุทธิตามบิล"),
+    ("subtotal", "ยอดสินค้า"),
+    ("discount", "ส่วนลดรวม"),
+    ("vat", "VAT"),
+    ("net", "ยอดสุทธิ"),
+    ("notes", "หมายเหตุ"),
+)
+_DIFF_LINE = (
+    ("bcode", "รหัสสินค้า"),
+    ("bill_qty", "จำนวนบิล"),
+    ("received_qty", "จำนวนรับ"),
+    ("free_qty", "จำนวนแถม"),
+    ("ui", "หน่วย"),
+    ("line_total", "ยอดรวมรายการ"),
+    ("line_discount_value", "ส่วนลดรายการ"),
+    ("line_discount_type", "ชนิดส่วนลดรายการ"),
+    ("unit_cost_4dp", "ทุน/หน่วย"),
+    ("status", "สถานะ"),
+)
+
+
+def _cmp(value: Any) -> Any:
+    if value is None or value == "":
+        return ""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return round(float(value), 4)
+    return str(value).strip()
+
+
+def _line_snapshot(ln: dict[str, Any]) -> dict[str, Any]:
+    total = ln.get("entry_total_inc_vat")
+    if total is None:
+        total = ln.get("entry_total_ex_vat")
+    if total is None:
+        total = ln.get("amount")
+    disc = ln.get("line_discount_value", ln.get("discount"))
+    disc = 0 if disc in (None, "") else disc
+    return {
+        "line_no": ln.get("line_no"),
+        "bcode": str(ln.get("bcode") or "").strip(),
+        "descr": ln.get("descr") or "",
+        "bill_qty": ln.get("bill_qty", ln.get("qty")),
+        "received_qty": ln.get("received_qty"),
+        "free_qty": ln.get("free_qty") or 0,
+        "ui": ln.get("ui") or "",
+        "line_total": total,
+        "line_discount_type": (ln.get("line_discount_type") or "") if float(disc or 0) else "",
+        "line_discount_value": disc,
+        "unit_cost_4dp": ln.get("unit_cost_4dp", ln.get("cost")),
+        "status": ln.get("status") or "ok",
+        "po_docno": ln.get("po_docno") or "",
+    }
+
+
+def _receipt_snapshot(receipt: dict[str, Any]) -> dict[str, Any]:
+    head = {k: receipt.get(k) for k, _ in _DIFF_HEADER}
+    return {"header": head, "lines": [_line_snapshot(ln) for ln in receipt.get("lines") or []]}
+
+
+def amendment_changes(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, Any]]:
+    """Human-readable list of what an edit changed (header fields and lines by line_no)."""
+    changes: list[dict[str, Any]] = []
+    for key, label in _DIFF_HEADER:
+        if _cmp(old.get(key)) != _cmp(new.get(key)):
+            changes.append({"scope": "header", "field": key, "label": label,
+                            "old": old.get(key), "new": new.get(key)})
+    old_by = {int(ln["line_no"]): _line_snapshot(ln) for ln in old.get("lines") or [] if ln.get("line_no")}
+    seen: set[int] = set()
+    for ln in new.get("lines") or []:
+        snap = _line_snapshot(ln)
+        no = int(ln["line_no"]) if ln.get("line_no") else None
+        if no is None or no not in old_by:
+            changes.append({"scope": "line", "action": "added", "bcode": snap["bcode"],
+                            "label": "เพิ่มรายการ", "new": snap})
+            continue
+        seen.add(no)
+        before = old_by[no]
+        for key, label in _DIFF_LINE:
+            if _cmp(before.get(key)) != _cmp(snap.get(key)):
+                changes.append({"scope": "line", "action": "changed", "line_no": no,
+                                "bcode": snap["bcode"], "field": key, "label": label,
+                                "old": before.get(key), "new": snap.get(key)})
+    for no, snap in old_by.items():
+        if no not in seen:
+            changes.append({"scope": "line", "action": "removed", "line_no": no,
+                            "bcode": snap["bcode"], "label": "ลบรายการ", "old": snap})
+    return changes
+
+
+def _storable(line: dict[str, Any]) -> float:
+    if str(line.get("status") or "ok").lower() == "hold":
+        return 0.0
+    return max(0.0, line_stock_qty(line) - float(line.get("quarantine_qty") or 0))
+
+
+def _assert_amend_links(receipt_id: str, old: dict[str, Any], new_lines: list[dict[str, Any]]) -> None:
+    """Things outside PARTS9 that an edit must not silently invalidate."""
+    from src.hq_receive import db_v2
+
+    billno = str(old.get("pimas_billno") or "").strip()
+    cn = db.find_active_credit_note_for_source(billno) if billno else None
+    if cn:
+        raise HqReceiveError(
+            "amend_credit_note",
+            f"บิลนี้มีใบลดหนี้ {cn.get('cn_billno')} — แก้ไขบิลไม่ได้ (ใบลดหนี้อ้างอิงยอดบิลเดิม)",
+        )
+    if db_v2.list_tax_allocations(receipt_id=receipt_id):
+        raise HqReceiveError(
+            "amend_tax_matched",
+            "บิลนี้จับคู่กับใบกำกับภาษีแล้ว — แก้ไขไม่ได้ (จะทำให้ยอดใบกำกับไม่ตรง)",
+        )
+    stored: dict[int, float] = {}
+    for log in db_v2.list_putaway(receipt_id=receipt_id):
+        no = int(log.get("line_no") or 0)
+        stored[no] = stored.get(no, 0.0) + float(log.get("qty_stored") or 0)
+    by_no = {int(ln["line_no"]): ln for ln in new_lines if ln.get("line_no")}
+    for no, done in stored.items():
+        if done <= 0:
+            continue
+        ln = by_no.get(no)
+        if ln is None or done > _storable(ln) + 1e-9:
+            raise HqReceiveError(
+                "amend_putaway",
+                f"รายการที่ {no} จัดเก็บเข้าที่แล้ว {done:,.2f} — ลบรายการหรือลดจำนวนรับต่ำกว่าที่จัดเก็บแล้วไม่ได้",
+            )
+
+
+def _sticker_totals(lines: list[dict[str, Any]]) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for ln in lines:
+        bcode = str(ln.get("bcode") or "").strip()
+        if bcode and str(ln.get("status") or "ok").lower() != "hold":
+            out[bcode] = out.get(bcode, 0.0) + line_sticker_qty(ln)
+    return out
+
+
+def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
+    """Edit a confirmed receipt: same PARTS9 bill (BN), money/stock/PO applied as a difference.
+
+    The vendor and every PO-consuming quantity stay fixed; see ``writers/receive_amend.py``.
+    """
+    from src.hq_receive import db_v2
+
+    rid = str(receipt_id or "").strip()
+    old = db.get_receipt(rid)
+    status = str(old.get("status") or "")
+    if status == "canceled":
+        raise HqReceiveError("already_canceled", "บิลนี้ถูกยกเลิกแล้ว แก้ไขไม่ได้")
+    if status != "confirmed":
+        raise HqReceiveError(
+            "not_amendable", "แก้ไขบิลได้เฉพาะบิลที่ยืนยันรับเข้าแล้ว (บิลร่างให้แก้ในหน้าคีย์สินค้า)"
+        )
+    reason = str(payload.get("reason") or "").strip()
+    if not reason:
+        raise HqReceiveError("missing_reason", "ระบุเหตุผลการแก้ไขบิล")
+    acct = str(old.get("vendor_acctno") or "").strip()
+    given = str(payload.get("vendor_acctno") or "").strip()
+    if given and given != acct:
+        raise HqReceiveError(
+            "vendor_locked", "เปลี่ยนเจ้าหนี้ของบิลที่ยืนยันแล้วไม่ได้ (กระทบยอดเจ้าหนี้) — ยกเลิกแล้วคีย์ใหม่"
+        )
+
+    head = _header_body(
+        {**payload, "vendor_acctno": acct, "vendor_name": old.get("vendor_name"),
+         "receiver": old.get("receiver"), "extraction_id": old.get("extraction_id"),
+         "notes": payload.get("notes") if payload.get("notes") is not None else old.get("notes")},
+        actor=actor,
+    )
+    lines = _normalize_lines(payload.get("lines"), head["vat_mode"])
+    if not lines:
+        raise HqReceiveError("empty_lines", "ยังไม่มีรายการสินค้า")
+    old_nos = {int(ln["line_no"]) for ln in old.get("lines") or [] if ln.get("line_no")}
+    claimed_nos: set[int] = set()
+    for ln in lines:  # only trust line_no values that belong to this bill, once each
+        try:
+            no = int(ln.get("line_no") or 0)
+        except (TypeError, ValueError):
+            no = 0
+        if no in old_nos and no not in claimed_nos:
+            claimed_nos.add(no)
+            ln["line_no"] = no
+        else:
+            ln["line_no"] = None
+    totals = _totals(lines, {**payload, **head})
+    stored_keys = set(db_v2._AMEND_RECEIPT_KEYS) | {"header_discounts"}
+    new_body = {**head, "po_docnos": _po_docnos(payload, lines), **totals}
+    new_receipt = {
+        **old,
+        **{k: v for k, v in new_body.items() if k in stored_keys},
+        "lines": lines,
+    }
+
+    plan_amend(old, new_receipt)  # raises on any unsupported / inconsistent edit
+    _assert_amend_links(rid, old, lines)
+    changes = amendment_changes(old, new_receipt)
+    if not changes:
+        raise HqReceiveError("no_changes", "ไม่มีการเปลี่ยนแปลงจากบิลเดิม")
+
+    settings = get_hq_receive_settings()
+    claimed = False
+    if settings.write_enabled:
+        db_v2.assert_amendment_log_ready()
+        db_v2.claim_amend(rid, actor=actor)
+        claimed = True
+    try:
+        result = amend_vendor_receive(old, new_receipt, operator=actor)
+    except Exception:
+        if claimed:
+            db_v2.release_amend_claim(rid, actor=actor)
+        raise
+    dry_run = bool(result.get("dry_run"))
+    if dry_run:
+        return {
+            "receipt": old,
+            "write": {k: v for k, v in result.items() if k not in {"old_lines", "lines"}},
+            "write_enabled": False,
+            "dry_run": True,
+            "changes": changes,
+            "warnings": ["Dry-run: ยังไม่เขียน PARTS9 และยังไม่บันทึกการแก้ไข"],
+        }
+
+    old_stickers = _sticker_totals(old.get("lines") or [])
+    new_stickers = _sticker_totals(lines)
+    sticker_changes = [
+        {"bcode": b, "old_qty": old_stickers.get(b, 0.0), "new_qty": new_stickers.get(b, 0.0)}
+        for b in sorted(set(old_stickers) | set(new_stickers))
+        if abs(new_stickers.get(b, 0.0) - old_stickers.get(b, 0.0)) > 1e-9
+    ]
+    audit = {
+        "pimas_billno": result.get("pimas_billno"),
+        "reason": reason,
+        "changes": changes,
+        "before": _receipt_snapshot(old),
+        "after": _receipt_snapshot(new_receipt),
+        "parts9": {
+            "old_aftertax": result.get("old_aftertax"),
+            "aftertax": result.get("aftertax"),
+            "beforetax": result.get("beforetax"),
+            "tax": result.get("tax"),
+            "stock_changes": result.get("stock_changes"),
+            "cost_changes": result.get("cost_changes"),
+            "sticker_changes": sticker_changes,
+            "warnings": result.get("warnings"),
+        },
+        "sticker_increase": any(c["new_qty"] > c["old_qty"] for c in sticker_changes),
+    }
+    saved = _save_amendment_with_retry(
+        rid, body={**new_body, "header_discounts": head.get("header_discounts")},
+        lines=lines, audit=audit, actor=actor, billno=str(result.get("pimas_billno") or ""),
+    )
+    warnings = list(result.get("warnings") or [])
+    for c in result.get("cost_changes") or []:
+        warnings.append(
+            f"ทุน {c.get('bcode')} เปลี่ยน {float(c.get('old_cost') or 0):,.4f} → {float(c.get('new_cost') or 0):,.4f}"
+            " — ตรวจผลกระทบกับต้นทุนขายที่ตัดไปแล้ว"
+        )
+    if audit["sticker_increase"]:
+        warnings.append("จำนวนรับเพิ่มขึ้น — พิมพ์บาร์โค้ดเพิ่มสำหรับส่วนที่เพิ่ม")
+    sticker_lines = [
+        {"bcode": ln.get("bcode"), "qty": line_sticker_qty(ln), "descr": ln.get("descr") or ""}
+        for ln in (saved.get("lines") or lines)
+        if str(ln.get("status") or "ok").lower() != "hold" and line_sticker_qty(ln) > 0
+    ]
+    return {
+        "receipt": saved,
+        "write": {k: v for k, v in result.items() if k not in {"old_lines", "lines"}},
+        "write_enabled": True,
+        "dry_run": False,
+        "changes": changes,
+        "sticker_lines": sticker_lines,
+        "sticker_changes": sticker_changes,
+        "warnings": warnings,
+    }
+
+
+def _save_amendment_with_retry(
+    receipt_id: str,
+    *,
+    body: dict[str, Any],
+    lines: list[dict[str, Any]],
+    audit: dict[str, Any],
+    actor: str,
+    billno: str,
+) -> dict[str, Any]:
+    """Persist the amendment in Supabase after PARTS9 committed (retry; never release the claim)."""
+    from src.hq_receive import db_v2
+
+    delays = _MARK_CONFIRMED_RETRY_DELAYS
+    last_exc: Exception | None = None
+    for attempt in range(len(delays) + 1):
+        try:
+            return db_v2.amend_receipt(receipt_id, body=body, lines=lines, audit=audit, actor=actor)
+        except Exception as exc:
+            last_exc = exc
+            if attempt < len(delays):
+                time.sleep(delays[attempt])
+    logger.critical(
+        "PARTS9 amended %s but Supabase amend_receipt failed for receipt %s",
+        billno, receipt_id, exc_info=last_exc,
+    )
+    raise HqReceiveError(
+        "amend_saved_supabase_failed",
+        f"แก้ไขบิล {billno} ในระบบเก่าสำเร็จแล้ว แต่บันทึกประวัติ/ข้อมูลลงระบบใหม่ไม่สำเร็จ — "
+        "ห้ามกดแก้ไขซ้ำ กรุณาแจ้งทีมไอทีเพื่อซิงค์บิล",
+    ) from last_exc
 
 
 def _mark_confirmed_with_retry(

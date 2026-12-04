@@ -1,0 +1,642 @@
+"""Amend an already-posted vendor receive on HQ PARTS9 (PIMAS/PIDET) *in place*.
+
+A confirmed receive owns one purchase invoice (``PIMAS.BILLNO`` = ``BNyymmnnnnn``)
+that ICLOW (``RCVDNO``), pay notes (``PIMAS.NOTENO``/``VOUCNO2``) and credit notes
+(``PO`` = BN billno) all point at. Editing therefore keeps the *same* BILLNO and
+applies only the **difference** to everything that the first post already touched:
+
+- ``PIMAS`` header + ``PIDET`` rows are rewritten by LINE (surplus rows are
+  soft-canceled, never deleted — the writer has no DELETE grant).
+- ``ICMAS.QTYOH2`` moves by (new stock qty − old stock qty) per product. Stock is
+  never added a second time.
+- ``ICLOW`` is untouched: PO consumption must stay identical, so a PO line can
+  never be consumed (or re-opened) twice by an edit.
+- ``ICMAS.COSTLAST`` follows the new cost only while this bill is still the one
+  that set it.
+- AP (``AFTERTAX``/``DUEAMT``) is rewritten on the same invoice, never added.
+
+Refused (nothing written): paid / pay-noted bill, posted or closed period,
+canceled bill, credit-note bills, or when PARTS9 no longer matches the new
+system's record of the bill (the two systems must agree before and after).
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import date, datetime
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, ProgrammingError
+
+from src.hq_receive.config import get_hq_receive_settings
+from src.hq_receive.guards import HqReceiveError
+from src.hq_receive.legacy_text import NOTENO_LEN, clean_text
+from src.hq_receive.rules import (
+    assert_confirmable,
+    line_free_qty,
+    line_received_qty,
+    line_stock_qty,
+    qty_tolerance,
+)
+from src.hq_receive.writers.receive_pimas import (
+    BILLTYPE,
+    BOOKNO_CASH,
+    BOOKNO_CREDIT,
+    _is_vat,
+    _money,
+    plan_receive,
+    sql_error_reason,
+)
+from src.transfer.writers._engine import (
+    _fetch_icmas_row,
+    transfer_write_permission_hint,
+    writer_engine_for_branch,
+)
+
+logger = logging.getLogger(__name__)
+
+_MONEY_TOL = 0.011
+
+
+def _flag(value: Any) -> str:
+    return str(value or "").strip().upper()
+
+
+def _num(value: Any) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _day(value: Any) -> date | None:
+    raw = str(value or "")[:10]
+    if not raw:
+        return None
+    try:
+        return datetime.strptime(raw, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def period_lock_date() -> date | None:
+    return _day(getattr(get_hq_receive_settings(), "hq_receive_period_lock_through", ""))
+
+
+# --------------------------------------------------------------------------
+# Pure checks (no DB) — shared by the dry-run preview and the live write
+# --------------------------------------------------------------------------
+
+
+def stock_by_bcode(lines: list[dict[str, Any]]) -> dict[str, float]:
+    """Physical stock the post bumped, per BCODE (same rule as ``post_vendor_receive``)."""
+    out: dict[str, float] = {}
+    for ln in lines:
+        bcode = str(ln.get("bcode") or "").strip()
+        if not bcode:
+            continue
+        qty = line_stock_qty(ln)
+        if qty <= 0:
+            qty = _num(ln.get("qty"))
+        out[bcode] = round(out.get(bcode, 0.0) + qty, 4)
+    return out
+
+
+def _cost_by_bcode(lines: list[dict[str, Any]]) -> dict[str, float]:
+    return {
+        str(ln.get("bcode") or "").strip(): _money(ln)[1]
+        for ln in lines
+        if str(ln.get("bcode") or "").strip()
+    }
+
+
+def po_consumption(lines: list[dict[str, Any]]) -> dict[int, tuple[float, bool, str]]:
+    """ICLOW id → (PO qty consumed, close remaining, variance action) for posted lines."""
+    out: dict[int, tuple[float, bool, str]] = {}
+    for ln in lines:
+        if not ln.get("iclow_id"):
+            continue
+        consumed = max(0.0, line_received_qty(ln) - line_free_qty(ln))
+        out[int(ln["iclow_id"])] = (
+            round(consumed, 4),
+            bool(ln.get("po_close_remaining")),
+            str(ln.get("variance_action") or "").strip().lower(),
+        )
+    return out
+
+
+def assert_amend_scope(old_lines: list[dict[str, Any]], new_lines: list[dict[str, Any]]) -> None:
+    """Edits that would touch PO ค้างรับ or credit notes are not supported (never double-post)."""
+    for ln in list(old_lines) + list(new_lines):
+        if str(ln.get("variance_action") or "").strip().lower() == "credit_note" and (
+            abs(line_received_qty(ln) - _num(ln.get("bill_qty") or ln.get("qty"))) > qty_tolerance()
+        ):
+            raise HqReceiveError(
+                "amend_credit_note",
+                f"รายการ {ln.get('bcode')} เป็นบิลที่มีใบลดหนี้ — แก้ไขบิลนี้ไม่ได้ "
+                "(ใบลดหนี้ต้องปรับในระบบเก่า/ฝ่ายบัญชีก่อน)",
+            )
+    old_po = po_consumption(old_lines)
+    new_po = po_consumption(new_lines)
+    if old_po != new_po:
+        changed = sorted(set(old_po) ^ set(new_po) | {k for k in old_po if k in new_po and old_po[k] != new_po[k]})
+        raise HqReceiveError(
+            "amend_po_changed",
+            "แก้ไขจำนวนรับ/การผูก PO ของรายการที่ตัดยอดค้างรับ PO ไปแล้วไม่ได้ "
+            f"(ICLOW {', '.join(str(i) for i in changed)}) — ระบบจะไม่ตัดหรือเปิดยอดค้างรับซ้ำ; "
+            "แก้ได้เฉพาะชื่อ ราคา ส่วนลด VAT และหัวบิล หรือรายการที่ไม่ผูก PO",
+        )
+
+
+def assert_not_period_locked(*dates: Any) -> None:
+    lock = period_lock_date()
+    if lock is None:
+        return
+    for raw in dates:
+        d = _day(raw)
+        if d is not None and d <= lock:
+            raise HqReceiveError(
+                "period_closed",
+                f"บิลลงวันที่ {d.strftime('%d/%m/%Y')} อยู่ในงวดบัญชีที่ปิดแล้ว "
+                f"(ล็อกถึง {lock.strftime('%d/%m/%Y')}) — แก้ไขไม่ได้",
+            )
+
+
+def assert_pimas_amendable(row: dict[str, Any], *, old_noteno: str, acctno: str) -> None:
+    if _flag(row.get("CANCELED")) == "Y":
+        raise HqReceiveError("pimas_canceled", "บิลนี้ถูกยกเลิกในระบบเก่าแล้ว แก้ไขไม่ได้")
+    if str(row.get("ACCTNO") or "").strip() != acctno:
+        raise HqReceiveError(
+            "pimas_out_of_sync", "เจ้าหนี้ของบิลในระบบเก่าไม่ตรงกับระบบใหม่ — แก้ไขไม่ได้ กรุณาแจ้งทีมไอที"
+        )
+    if (
+        _flag(row.get("PAID")) == "Y"
+        or str(row.get("VOUCNO2") or "").strip()
+        or _num(row.get("CASHAMT")) > 0
+        or _num(row.get("CHKAMT")) > 0
+    ):
+        raise HqReceiveError(
+            "payable_paid",
+            "บิลนี้ชำระเจ้าหนี้แล้ว — แก้ไขไม่ได้ (ต้องยกเลิกการชำระก่อน)",
+        )
+    current_note = str(row.get("NOTENO") or "").strip()
+    if current_note != old_noteno:
+        raise HqReceiveError(
+            "payable_noted",
+            f"บิลนี้ถูกผูกกับใบวางบิล/ใบชำระ ({current_note or 'เลขที่เจ้าหนี้ถูกล้าง'}) แล้ว — "
+            "แก้ไขไม่ได้ (ยกเลิกใบวางบิลก่อน)",
+        )
+    if any(_flag(row.get(k)) == "Y" for k in ("POSTED1", "POSTED2", "DONE")):
+        raise HqReceiveError(
+            "period_closed",
+            "บิลนี้ผ่านรายการบัญชี/ปิดงวดในระบบเก่าแล้ว — แก้ไขไม่ได้",
+        )
+
+
+# --------------------------------------------------------------------------
+# Plan (dry-run)
+# --------------------------------------------------------------------------
+
+
+def plan_amend(old_receipt: dict[str, Any], new_receipt: dict[str, Any]) -> dict[str, Any]:
+    """Validate and describe the change without touching PARTS9."""
+    old_lines = assert_confirmable(old_receipt)
+    new_plan = plan_receive(new_receipt)
+    if new_plan.get("credit_note"):
+        raise HqReceiveError(
+            "amend_credit_note",
+            "บิลที่แก้ไขมีรายการทำใบลดหนี้ — แก้ไขบิลที่ยืนยันแล้วไม่รองรับใบลดหนี้",
+        )
+    assert_amend_scope(old_lines, new_plan["lines"])
+    assert_not_period_locked(old_receipt.get("receive_date"), new_receipt.get("receive_date"))
+    old_stock = stock_by_bcode(old_lines)
+    new_stock = stock_by_bcode(new_plan["lines"])
+    stock_changes = [
+        {
+            "bcode": b,
+            "old_qty": old_stock.get(b, 0.0),
+            "new_qty": new_stock.get(b, 0.0),
+            "delta": round(new_stock.get(b, 0.0) - old_stock.get(b, 0.0), 4),
+        }
+        for b in sorted(set(old_stock) | set(new_stock))
+        if abs(new_stock.get(b, 0.0) - old_stock.get(b, 0.0)) > qty_tolerance()
+    ]
+    old_cost = _cost_by_bcode(old_lines)
+    new_cost = _cost_by_bcode(new_plan["lines"])
+    cost_changes = [
+        {"bcode": b, "old_cost": old_cost.get(b), "new_cost": new_cost.get(b)}
+        for b in sorted(set(old_cost) | set(new_cost))
+        if abs((old_cost.get(b) or 0.0) - (new_cost.get(b) or 0.0)) > 0.00005
+    ]
+    return {
+        **new_plan,
+        "dry_run": True,
+        "amend": True,
+        "old_lines": old_lines,
+        "stock_changes": stock_changes,
+        "cost_changes": cost_changes,
+    }
+
+
+# --------------------------------------------------------------------------
+# Live write
+# --------------------------------------------------------------------------
+
+
+def amend_vendor_receive(
+    old_receipt: dict[str, Any],
+    new_receipt: dict[str, Any],
+    *,
+    operator: str,
+) -> dict[str, Any]:
+    """Rewrite the posted PIMAS/PIDET of ``old_receipt`` to ``new_receipt`` (one transaction)."""
+    plan = plan_amend(old_receipt, new_receipt)
+    settings = get_hq_receive_settings()
+    billno = str(old_receipt.get("pimas_billno") or "").strip()
+    if not billno or billno == "(preview)":
+        raise HqReceiveError("missing_billno", "บิลนี้ไม่มีเลขที่บิลในระบบเก่า — แก้ไขไม่ได้")
+    if not settings.write_enabled:
+        return {
+            **plan,
+            "status": "dry_run",
+            "pimas_billno": billno,
+            "message": "HQ_RECEIVE_PIMAS_WRITE_ENABLED ยังปิด — ยังไม่เขียน PARTS9",
+        }
+
+    acctno = str(old_receipt.get("vendor_acctno") or "").strip()
+    old_noteno = clean_text(old_receipt.get("vendor_billno"), NOTENO_LEN)
+    new_noteno = clean_text(new_receipt.get("vendor_billno"), NOTENO_LEN)
+    old_lines = plan["old_lines"]
+    new_lines = plan["lines"]
+    old_stock = stock_by_bcode(old_lines)
+    new_stock = stock_by_bcode(new_lines)
+    old_cost = _cost_by_bcode(old_lines)
+
+    now = datetime.now()
+    day = _day(new_receipt.get("receive_date")) or now.date()
+    billdate = datetime(day.year, day.month, day.day)
+    doc_date = _day(new_receipt.get("vendor_bill_date"))
+    doc_date_dt = datetime(doc_date.year, doc_date.month, doc_date.day) if doc_date else None
+    old_day = _day(old_receipt.get("receive_date"))
+    date_changed = old_day is not None and old_day != day
+
+    before = float(plan["beforetax"])
+    tax = float(plan["tax"])
+    after = float(plan["aftertax"])
+    is_vat_bill = _is_vat(tax, new_receipt)
+    jourmode = "1" if is_vat_bill else "2"
+    pay_method = str(new_receipt.get("pay_method") or "credit").lower()
+    cashed = "Y" if pay_method in {"cash", "ชำระสด", "สด"} else "N"
+    bookno = BOOKNO_CASH if cashed == "Y" else BOOKNO_CREDIT
+    remarks = str(new_receipt.get("receive_date") or now.strftime("%d/%m/%y"))[:30]
+
+    warnings: list[str] = []
+    applied_stock: list[dict[str, Any]] = []
+    applied_cost: list[dict[str, Any]] = []
+    engine = writer_engine_for_branch("hq")
+    try:
+        with engine.begin() as conn:
+            head = conn.execute(
+                text(
+                    """
+                    SELECT TOP 1
+                      LTRIM(RTRIM(BILLNO)) AS BILLNO, BILLDATE,
+                      LTRIM(RTRIM(COALESCE(ACCTNO,''))) AS ACCTNO,
+                      LTRIM(RTRIM(COALESCE(NOTENO,''))) AS NOTENO,
+                      CONVERT(float, COALESCE(AFTERTAX,0)) AS AFTERTAX,
+                      LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(PAID,'')))) AS PAID,
+                      LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(VOUCNO2,'')))) AS VOUCNO2,
+                      CONVERT(float, COALESCE(CASHAMT,0)) AS CASHAMT,
+                      CONVERT(float, COALESCE(CHKAMT,0)) AS CHKAMT,
+                      LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) AS CANCELED,
+                      LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(POSTED1,'')))) AS POSTED1,
+                      LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(POSTED2,'')))) AS POSTED2,
+                      LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(DONE,'')))) AS DONE
+                    FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
+                    WHERE LTRIM(RTRIM(BILLNO)) = :bn
+                      AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
+                    """
+                ),
+                {"bn": billno, "bt": BILLTYPE},
+            ).mappings().first()
+            if not head:
+                raise HqReceiveError(
+                    "pimas_missing", f"ไม่พบบิล {billno} ในระบบเก่า — แก้ไขไม่ได้ กรุณาแจ้งทีมไอที"
+                )
+            head = dict(head)
+            assert_pimas_amendable(head, old_noteno=old_noteno, acctno=acctno)
+            head_day = head.get("BILLDATE")
+            assert_not_period_locked(
+                head_day.date() if isinstance(head_day, datetime) else head_day
+            )
+
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    text(
+                        """
+                        SELECT CONVERT(int, LINE) AS LINE,
+                               LTRIM(RTRIM(COALESCE(BCODE,''))) AS BCODE,
+                               CONVERT(float, COALESCE(QTY,0)) AS QTY,
+                               LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) AS CANCELED
+                        FROM dbo.PIDET WITH (UPDLOCK, HOLDLOCK)
+                        WHERE LTRIM(RTRIM(BILLNO)) = :bn
+                          AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
+                        ORDER BY LINE
+                        """
+                    ),
+                    {"bn": billno, "bt": BILLTYPE},
+                ).mappings().all()
+            ]
+            active = [r for r in rows if _flag(r.get("CANCELED")) != "Y"]
+            # The two systems must agree before we touch anything.
+            expected = [
+                (str(ln.get("bcode") or "").strip(), _money(ln)[0]) for ln in old_lines
+            ]
+            got = [(str(r["BCODE"]), _num(r["QTY"])) for r in active]
+            if len(expected) != len(got) or any(
+                e[0] != g[0] or abs(e[1] - g[1]) > 0.0001 for e, g in zip(expected, got)
+            ):
+                raise HqReceiveError(
+                    "pidet_out_of_sync",
+                    f"รายการสินค้าของบิล {billno} ในระบบเก่าไม่ตรงกับระบบใหม่ "
+                    "(อาจถูกแก้ในระบบเก่าแล้ว) — แก้ไขไม่ได้ กรุณาแจ้งทีมไอทีให้ซิงค์ก่อน",
+                )
+            try:
+                old_plan_after = plan_receive(old_receipt)["aftertax"]
+            except HqReceiveError:
+                old_plan_after = _num(old_receipt.get("net"))
+            if abs(_num(head.get("AFTERTAX")) - float(old_plan_after)) > _MONEY_TOL:
+                raise HqReceiveError(
+                    "pimas_out_of_sync",
+                    f"ยอดสุทธิบิล {billno} ในระบบเก่า ({_num(head.get('AFTERTAX')):,.2f}) "
+                    f"ไม่ตรงกับระบบใหม่ ({float(old_plan_after):,.2f}) — แก้ไขไม่ได้ กรุณาแจ้งทีมไอที",
+                )
+
+            if new_noteno and new_noteno != old_noteno:
+                dup = conn.execute(
+                    text(
+                        """
+                        SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO
+                        FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
+                        WHERE LTRIM(RTRIM(ACCTNO)) = :a
+                          AND LTRIM(RTRIM(COALESCE(NOTENO,''))) = :n
+                          AND BILLDATE = :d
+                          AND LTRIM(RTRIM(BILLNO)) <> :bn
+                          AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
+                          AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
+                        """
+                    ),
+                    {"a": acctno, "n": new_noteno, "d": billdate, "bn": billno, "bt": BILLTYPE},
+                ).mappings().first()
+                if dup:
+                    raise HqReceiveError(
+                        "duplicate_vendor_bill",
+                        f"บิลเจ้าหนี้ {new_noteno} ถูกบันทึกเป็น {dup.get('BILLNO')} ในระบบเก่าแล้ว — ไม่บันทึกซ้ำ",
+                    )
+
+            for line in new_lines:
+                bcode = str(line.get("bcode") or "").strip()
+                if not bcode or not _fetch_icmas_row(conn, bcode):
+                    raise HqReceiveError("missing_icmas", f"ไม่พบรหัส {bcode} ใน ICMAS")
+
+            # ---- PIMAS header (same BILLNO) ----
+            updated = conn.execute(
+                text(
+                    """
+                    UPDATE dbo.PIMAS
+                    SET JOURMODE = :jourmode, JOURDATE = :billdate, BILLDATE = :billdate,
+                        BOOKNO = :bookno, LINES = :lines,
+                        DISCOUNT = :discount, BEFORETAX = :beforetax, VAT = :vat,
+                        TAX = :tax, AFTERTAX = :aftertax,
+                        CASHED = :cashed, DUEAMT = :dueamt,
+                        NOTENO = :noteno, REMARKS = :remarks
+                    WHERE LTRIM(RTRIM(BILLNO)) = :bn
+                      AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
+                    """
+                ),
+                {
+                    "jourmode": jourmode,
+                    "billdate": billdate,
+                    "bookno": bookno,
+                    "lines": len(new_lines),
+                    "discount": float(plan.get("discount") or 0),
+                    "beforetax": before,
+                    "vat": 7.0 if is_vat_bill else 0.0,
+                    "tax": tax,
+                    "aftertax": after,
+                    "cashed": cashed,
+                    "dueamt": 0 if cashed == "Y" else after,
+                    "noteno": new_noteno or None,
+                    "remarks": remarks,
+                    "bn": billno,
+                    "bt": BILLTYPE,
+                },
+            )
+            if updated.rowcount != 1:
+                raise HqReceiveError("pimas_update_failed", f"แก้ไขหัวบิล {billno} ในระบบเก่าไม่สำเร็จ")
+            try:
+                conn.execute(
+                    text("UPDATE dbo.PIMAS SET NOTEDATE = :nd WHERE LTRIM(RTRIM(BILLNO)) = :bn"),
+                    {"nd": doc_date_dt, "bn": billno},
+                )
+            except Exception:
+                pass  # NOTEDATE column may not exist on all KSS builds
+
+            # ---- PIDET rows by LINE (update / insert / soft-cancel surplus) ----
+            by_line = {int(r["LINE"]): r for r in rows}
+            pidet_values = lambda i, line, product: {  # noqa: E731
+                "jourmode": jourmode,
+                "billdate": billdate,
+                "billtype": BILLTYPE,
+                "billno": billno,
+                "line": i * 10,
+                "bcode": str(line.get("bcode") or "").strip(),
+                "pcode": product.get("PCODE") or None,
+                "mcode": product.get("MCODE") or None,
+                "detail": (line.get("descr") or "")[:60],
+                "location1": str(product.get("LOCATION1") or "")[:10] or None,
+                "isvat": "Y" if is_vat_bill else "N",
+                "qty": _money(line)[0],
+                "ui": (line.get("ui") or product.get("UI1") or "unit")[:10],
+                "mtp": 1.0,
+                "price": _money(line)[1],
+                "xprice": _money(line)[1],
+                "vat": 7.0 if is_vat_bill else 0.0,
+                "amount": _money(line)[2],
+            }
+            pidet_update = text(
+                """
+                UPDATE dbo.PIDET
+                SET JOURMODE = :jourmode, JOURDATE = :billdate, BILLDATE = :billdate,
+                    BCODE = :bcode, PCODE = :pcode, MCODE = :mcode, DETAIL = :detail,
+                    LOCATION1 = :location1, ISVAT = :isvat,
+                    QTY = :qty, UI = :ui, MTP = :mtp, PRICE = :price, XPRICE = :xprice,
+                    VAT = :vat, AMOUNT = :amount, CANCELED = 'N'
+                WHERE LTRIM(RTRIM(BILLNO)) = :billno
+                  AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :billtype
+                  AND CONVERT(int, LINE) = :line
+                """
+            )
+            pidet_insert = text(
+                """
+                INSERT INTO dbo.PIDET (
+                  JOURMODE, JOURTYPE, JOURDATE, BILLTYPE, BILLDATE, BILLNO,
+                  LINE, ITEMNO, BCODE, PCODE, MCODE, DETAIL, WHNUMBER, LOCATION1,
+                  STATUS, SERIAL, TAXIC, EXMPT, ISVAT,
+                  QTY, UI, MTP, PRICE, XPRICE, VAT, AMOUNT,
+                  PAID, DONE, CANCELED
+                ) VALUES (
+                  :jourmode, 'PJ', :billdate, :billtype, :billdate, :billno,
+                  :line, 1, :bcode, :pcode, :mcode, :detail, 'Y', :location1,
+                  1, 'N', 'N', 'N', :isvat,
+                  :qty, :ui, :mtp, :price, :xprice, :vat, :amount,
+                  'N', 'N', 'N'
+                )
+                """
+            )
+            for i, line in enumerate(new_lines, start=1):
+                product = _fetch_icmas_row(conn, str(line.get("bcode") or "").strip()) or {}
+                values = pidet_values(i, line, product)
+                if i * 10 in by_line:
+                    res = conn.execute(pidet_update, values)
+                    if res.rowcount != 1:
+                        raise HqReceiveError(
+                            "pidet_update_failed", f"แก้ไขรายการที่ {i} ของบิล {billno} ไม่สำเร็จ"
+                        )
+                else:
+                    conn.execute(pidet_insert, values)
+            for line_no in sorted(by_line):
+                if line_no % 10 == 0 and 1 <= line_no // 10 <= len(new_lines):
+                    continue
+                if _flag(by_line[line_no].get("CANCELED")) == "Y":
+                    continue
+                conn.execute(
+                    text(
+                        """
+                        UPDATE dbo.PIDET SET CANCELED = 'Y'
+                        WHERE LTRIM(RTRIM(BILLNO)) = :billno
+                          AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :billtype
+                          AND CONVERT(int, LINE) = :line
+                        """
+                    ),
+                    {"billno": billno, "billtype": BILLTYPE, "line": line_no},
+                )
+
+            # ---- ICMAS: stock by DELTA only; COSTLAST only while this bill set it ----
+            new_cost = _cost_by_bcode(new_lines)
+            for bcode in sorted(set(old_stock) | set(new_stock)):
+                delta = round(new_stock.get(bcode, 0.0) - old_stock.get(bcode, 0.0), 4)
+                cost_moved = abs((old_cost.get(bcode) or 0.0) - (new_cost.get(bcode) or 0.0)) > 0.00005
+                if abs(delta) <= qty_tolerance() and not cost_moved:
+                    continue
+                try:
+                    cur = conn.execute(
+                        text(
+                            """
+                            SELECT CONVERT(float, COALESCE(QTYOH2,0)) AS QTYOH2,
+                                   CONVERT(float, COALESCE(COSTLAST,0)) AS COSTLAST
+                            FROM dbo.ICMAS WITH (UPDLOCK, ROWLOCK)
+                            WHERE LTRIM(RTRIM(BCODE)) = :bcode
+                            """
+                        ),
+                        {"bcode": bcode},
+                    ).mappings().first()
+                    has_cost = True
+                except Exception:
+                    cur = conn.execute(
+                        text(
+                            """
+                            SELECT CONVERT(float, COALESCE(QTYOH2,0)) AS QTYOH2
+                            FROM dbo.ICMAS WITH (UPDLOCK, ROWLOCK)
+                            WHERE LTRIM(RTRIM(BCODE)) = :bcode
+                            """
+                        ),
+                        {"bcode": bcode},
+                    ).mappings().first()
+                    has_cost = False
+                if not cur:
+                    raise HqReceiveError("missing_icmas", f"ไม่พบรหัส {bcode} ใน ICMAS")
+                qty_now = _num(cur.get("QTYOH2"))
+                qty_new = round(qty_now + delta, 4)
+                if delta < 0 and qty_new < -qty_tolerance():
+                    raise HqReceiveError(
+                        "stock_insufficient",
+                        f"ลดจำนวนรับ {bcode} ไม่ได้: สต็อกคงเหลือ {qty_now:,.2f} "
+                        f"แต่ต้องหักออก {abs(delta):,.2f} (สินค้าถูกขาย/ย้ายออกไปแล้ว)",
+                    )
+                sets = ["QTYOH2 = :qty"]
+                params: dict[str, Any] = {"qty": qty_new, "bcode": bcode}
+                new_c = new_cost.get(bcode)
+                old_c = old_cost.get(bcode)
+                if has_cost and cost_moved and new_c and new_c > 0:
+                    last = _num(cur.get("COSTLAST"))
+                    if old_c is None or abs(last - old_c) <= 0.0051:
+                        sets.append("COSTLAST = :cost")
+                        params["cost"] = new_c
+                        applied_cost.append({"bcode": bcode, "old_cost": last, "new_cost": new_c})
+                    else:
+                        warnings.append(
+                            f"ทุนล่าสุด {bcode} ({last:,.4f}) ถูกอัปเดตโดยบิลอื่นแล้ว — ไม่แก้ทุนในสินค้า "
+                            f"(ทุนบิลนี้เปลี่ยน {old_c or 0:,.4f} → {new_c:,.4f})"
+                        )
+                elif cost_moved and not new_c:
+                    warnings.append(f"รายการ {bcode} ถูกนำออกจากบิล — ตรวจทุนล่าสุดในสินค้าด้วยตนเอง")
+                conn.execute(
+                    text(f"UPDATE dbo.ICMAS SET {', '.join(sets)} WHERE LTRIM(RTRIM(BCODE)) = :bcode"),
+                    params,
+                )
+                if abs(delta) > qty_tolerance():
+                    applied_stock.append(
+                        {"bcode": bcode, "old_qty": old_stock.get(bcode, 0.0),
+                         "new_qty": new_stock.get(bcode, 0.0), "delta": delta,
+                         "qtyoh2_before": qty_now, "qtyoh2_after": qty_new}
+                    )
+
+            # ICLOW quantities / RECEIVED are intentionally untouched (PO consumption
+            # is unchanged — enforced by assert_amend_scope). Only the stamp date follows.
+            if date_changed:
+                try:
+                    conn.execute(
+                        text(
+                            """
+                            UPDATE dbo.ICLOW SET RCVDDATE = :d
+                            WHERE LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(RCVDNO,'')))) = :bn
+                              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(RECEIVED,'')))) = 'Y'
+                            """
+                        ),
+                        {"d": billdate, "bn": billno},
+                    )
+                except Exception:
+                    warnings.append("ปรับวันที่รับของใน PO ไม่สำเร็จ (ไม่กระทบสต็อก/ยอดค้างรับ)")
+    except HqReceiveError:
+        raise
+    except (ProgrammingError, DBAPIError) as exc:
+        hint = transfer_write_permission_hint(exc, branch="hq", tables="PIMAS/PIDET/ICMAS")
+        if hint:
+            raise HqReceiveError("permission_denied", hint) from exc
+        logger.exception("HQ receive PIMAS amend failed (rolled back)")
+        msg = (
+            f"แก้ไขบิลในระบบเก่าไม่สำเร็จ: {sql_error_reason(exc)}. "
+            "ยังไม่มีการแก้ไขใดๆ (ไม่เปลี่ยนสต็อก ยอดเจ้าหนี้ หรือ PO) "
+            "สามารถกดบันทึกใหม่ได้ หากยังไม่ได้ให้แจ้งทีมไอที"
+        )
+        raise HqReceiveError("sql_error", msg) from exc
+
+    return {
+        "status": "amended",
+        "dry_run": False,
+        "pimas_billno": billno,
+        "kcw_billno": billno,
+        "vendor_acctno": acctno,
+        "line_count": len(new_lines),
+        "beforetax": before,
+        "tax": tax,
+        "aftertax": after,
+        "old_aftertax": float(old_plan_after),
+        "stock_changes": applied_stock,
+        "cost_changes": applied_cost or plan["cost_changes"],
+        "warnings": warnings,
+        "lines": new_lines,
+    }

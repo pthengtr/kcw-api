@@ -17,6 +17,7 @@ from src.hq_receive.product_lookup import (
     search_payload,
 )
 from src.hq_receive.service import (
+    amend_receipt,
     calc_payload,
     cancel_receipt,
     confirm_receipt,
@@ -92,6 +93,12 @@ class ReceiptBody(BaseModel):
     header_discounts: list[dict[str, Any]] | None = None
     bill_net: float | None = None
     accept_rounding: bool = False
+
+
+class AmendBody(ReceiptBody):
+    """Edit of a confirmed receipt: the keyed bill again plus the reason for the edit."""
+
+    reason: str = ""
 
 
 class MatchBody(BaseModel):
@@ -614,6 +621,18 @@ def api_confirm(request: Request, receipt_id: str):
         return err
     try:
         return confirm_receipt(receipt_id, actor=_actor(ident))
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/receipts/{receipt_id}/amend")
+def api_amend(request: Request, receipt_id: str, body: AmendBody):
+    """Edit a confirmed bill (same PARTS9 bill; stock/AP/PO applied as a difference)."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return amend_receipt(receipt_id, body.model_dump(), actor=_actor(ident))
     except Exception as exc:
         return _err(exc)
 

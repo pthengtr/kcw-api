@@ -1,0 +1,603 @@
+"""Editing a confirmed HQ receipt: same PARTS9 bill, differences only."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from src.hq_receive import db, db_v2, service
+from src.hq_receive.guards import HqReceiveError
+from src.hq_receive.rules import assert_confirmable
+from src.hq_receive.ui import page
+from src.hq_receive.writers import receive_amend
+from src.hq_receive.writers.receive_amend import (
+    assert_amend_scope,
+    assert_not_period_locked,
+    assert_pimas_amendable,
+    plan_amend,
+    stock_by_bcode,
+)
+from src.hq_receive.writers.receive_pimas import plan_receive
+
+BILLNO = "BN691200001"
+
+
+@pytest.fixture
+def memory(monkeypatch):
+    # Hermetic: the dev shell may carry live Supabase / PARTS9 settings — never use them.
+    monkeypatch.setattr(db, "_use_memory", lambda: True)
+    monkeypatch.setattr(db_v2, "_use_memory", lambda: True)
+    _settings(monkeypatch, write_enabled=False)
+    db._MEMORY.clear()
+    db_v2._MEMORY_AMENDMENTS.clear()
+    monkeypatch.setattr(service, "_MARK_CONFIRMED_RETRY_DELAYS", (0, 0))
+    yield db
+    db._MEMORY.clear()
+    db_v2._MEMORY_AMENDMENTS.clear()
+
+
+def _payload(**over: Any) -> dict[str, Any]:
+    base = {
+        "vendor_acctno": "V1",
+        "vendor_name": "Vendor One",
+        "vendor_billno": "INV-1",
+        "vendor_bill_date": "2026-12-01",
+        "receive_date": "2026-12-01",
+        "vat_mode": "inclusive",
+        "doc_type": "tax_invoice",
+        "bill_net": 267.5,
+        "lines": [
+            {"bcode": "A1", "descr": "alpha", "ui": "ชิ้น", "bill_qty": 2, "received_qty": 2,
+             "entry_mode": "price", "bill_price": 107},
+            {"bcode": "B2", "descr": "beta", "ui": "ชิ้น", "bill_qty": 5, "received_qty": 5,
+             "entry_mode": "price", "bill_price": 10.7, "iclow_id": 55, "po_docno": "PO1"},
+        ],
+    }
+    base.update(over)
+    return base
+
+
+def _confirmed(memory) -> dict[str, Any]:
+    rid = service.create_draft(_payload(), actor="tester")["receipt_id"]
+    memory.mark_confirmed(rid, kcw_billno=BILLNO, pimas_billno=BILLNO, actor="tester", dry_run=False)
+    return memory.get_receipt(rid)
+
+
+def _edit_payload(old: dict[str, Any], **over: Any) -> dict[str, Any]:
+    """What the key-in page posts back after loading the confirmed bill."""
+    lines = []
+    for ln in old["lines"]:
+        lines.append({
+            "line_no": ln["line_no"], "iclow_id": ln.get("iclow_id"), "bcode": ln["bcode"],
+            "descr": ln["descr"], "ui": ln["ui"], "bill_qty": ln["bill_qty"],
+            "received_qty": ln["received_qty"], "po_docno": ln.get("po_docno"),
+            "entry_mode": "total", "line_total": ln["entry_total_inc_vat"],
+            "line_discount_type": "baht", "line_discount_value": 0,
+        })
+    payload = {
+        "vendor_acctno": old["vendor_acctno"], "vendor_billno": old["vendor_billno"],
+        "vendor_bill_date": old["vendor_bill_date"], "receive_date": old["receive_date"],
+        "vat_mode": "inclusive", "doc_type": "tax_invoice", "bill_net": float(old["net"]),
+        "pay_method": "credit", "reason": "คีย์ราคาผิด", "lines": lines,
+    }
+    payload.update(over)
+    return payload
+
+
+def _settings(monkeypatch, *, write_enabled: bool):
+    cfg = SimpleNamespace(write_enabled=write_enabled, hq_receive_require_supabase=False,
+                          hq_receive_period_lock_through="")
+    monkeypatch.setattr(service, "get_hq_receive_settings", lambda: cfg)
+    monkeypatch.setattr(db_v2, "get_hq_receive_settings", lambda: cfg)
+    monkeypatch.setattr(receive_amend, "get_hq_receive_settings", lambda: cfg)
+
+
+def _enabled(monkeypatch):
+    """Live-write mode with the in-memory store standing in for Supabase."""
+    _settings(monkeypatch, write_enabled=True)
+    monkeypatch.setattr(db_v2, "_require_supabase_active", lambda **kw: True)
+
+
+# ---------------------------------------------------------------- pure rules
+
+
+def test_line_no_survives_normalisation_and_diff_has_no_false_positives(memory):
+    old = _confirmed(memory)
+    assert [ln["line_no"] for ln in old["lines"]] == [10, 20]
+    payload = _edit_payload(old)
+    same = service._normalize_lines(payload["lines"], "inclusive")
+    assert [ln["line_no"] for ln in same] == [10, 20]
+    service._totals(same, {**payload, **service._header_body(payload, actor="t")})
+    assert service.amendment_changes(old, {**old, "lines": same}) == []
+
+
+def test_amendment_changes_lists_header_and_line_edits(memory):
+    old = _confirmed(memory)
+    payload = _edit_payload(old, vendor_billno="INV-2")
+    payload["lines"][0]["line_total"] = 250.0
+    payload["lines"] = payload["lines"][:1] + [
+        {"bcode": "C3", "bill_qty": 1, "received_qty": 1, "entry_mode": "total", "line_total": 10.0}
+    ]
+    lines = service._normalize_lines(payload["lines"], "inclusive")
+    lines[1]["line_no"] = None
+    changes = service.amendment_changes(
+        old, {**old, "vendor_billno": "INV-2", "lines": lines}
+    )
+    keys = {(c["scope"], c.get("action"), c.get("field")) for c in changes}
+    assert ("header", None, "vendor_billno") in keys
+    assert ("line", "changed", "line_total") in keys
+    assert ("line", "added", None) in keys
+    assert ("line", "removed", None) in keys
+
+
+def test_scope_blocks_po_consumption_change_but_allows_price_edit(memory):
+    old = _confirmed(memory)
+    old_lines = assert_confirmable(old)
+    new_ok = [dict(ln, entry_total_inc_vat=999.0) for ln in old_lines]
+    assert_amend_scope(old_lines, new_ok)  # money only → fine
+
+    more = [dict(ln, received_qty=6, bill_qty=6, qty=6) if ln.get("iclow_id") else dict(ln) for ln in old_lines]
+    with pytest.raises(HqReceiveError) as e:
+        assert_amend_scope(old_lines, more)
+    assert e.value.code == "amend_po_changed"
+
+    dropped = [dict(ln) for ln in old_lines if not ln.get("iclow_id")]
+    with pytest.raises(HqReceiveError) as e:
+        assert_amend_scope(old_lines, dropped)
+    assert e.value.code == "amend_po_changed"
+
+    added_po = old_lines + [dict(old_lines[0], iclow_id=99)]
+    with pytest.raises(HqReceiveError) as e:
+        assert_amend_scope(old_lines, added_po)
+    assert e.value.code == "amend_po_changed"
+
+
+def test_scope_blocks_credit_note_lines():
+    line = {"bcode": "A", "bill_qty": 10, "received_qty": 9, "qty": 10, "variance_action": "credit_note"}
+    with pytest.raises(HqReceiveError) as e:
+        assert_amend_scope([line], [line])
+    assert e.value.code == "amend_credit_note"
+
+
+def test_stock_by_bcode_uses_received_incl_free_once():
+    lines = [
+        {"bcode": "A", "bill_qty": 23, "free_qty": 1, "received_qty": 24, "qty": 23},
+        {"bcode": "A", "bill_qty": 1, "received_qty": 1, "qty": 1},
+        {"bcode": "B", "bill_qty": 2, "received_qty": 2, "qty": 2},
+    ]
+    assert stock_by_bcode(lines) == {"A": 25.0, "B": 2.0}
+
+
+@pytest.mark.parametrize(
+    "patch,code",
+    [
+        ({"CANCELED": "Y"}, "pimas_canceled"),
+        ({"PAID": "Y"}, "payable_paid"),
+        ({"VOUCNO2": "PV001"}, "payable_paid"),
+        ({"CHKAMT": 5}, "payable_paid"),
+        ({"NOTENO": "PN-77"}, "payable_noted"),
+        ({"POSTED1": "Y"}, "period_closed"),
+        ({"DONE": "Y"}, "period_closed"),
+        ({"ACCTNO": "OTHER"}, "pimas_out_of_sync"),
+    ],
+)
+def test_pimas_guards_paid_noted_closed(patch, code):
+    row = {"CANCELED": "N", "ACCTNO": "V1", "PAID": "N", "VOUCNO2": "", "CASHAMT": 0,
+           "CHKAMT": 0, "NOTENO": "INV-1", "POSTED1": "N", "POSTED2": "N", "DONE": "N"}
+    assert_pimas_amendable(row, old_noteno="INV-1", acctno="V1")
+    with pytest.raises(HqReceiveError) as e:
+        assert_pimas_amendable({**row, **patch}, old_noteno="INV-1", acctno="V1")
+    assert e.value.code == code
+
+
+def test_period_lock_setting(monkeypatch):
+    live = SimpleNamespace(hq_receive_period_lock_through="2026-11-30")
+    monkeypatch.setattr(receive_amend, "get_hq_receive_settings", lambda: live)
+    assert_not_period_locked("2026-12-01")
+    with pytest.raises(HqReceiveError) as e:
+        assert_not_period_locked("2026-12-01", "2026-11-30")
+    assert e.value.code == "period_closed"
+
+
+def _new_receipt(old, *, lines_patch=None, **line_over):
+    payload = _edit_payload(old)
+    payload["lines"][0].update(line_over)
+    for patch in lines_patch or []:
+        payload["lines"].append(patch)
+    net = sum(float(l["line_total"]) for l in payload["lines"])
+    payload["bill_net"] = round(net, 2)
+    lines = service._normalize_lines(payload["lines"], "inclusive")
+    head = service._header_body(payload, actor="t")
+    totals = service._totals(lines, {**payload, **head})
+    return {**old, **head, "lines": lines, "po_docnos": ["PO1"],
+            **{k: totals[k] for k in ("subtotal", "discount", "vat", "net", "rounding_adj", "net_adjust")}}
+
+
+def test_plan_amend_reports_stock_and_cost_delta(memory):
+    old = _confirmed(memory)
+    plan = plan_amend(old, _new_receipt(old, bill_qty=3, received_qty=3, line_total=330.0))
+    assert [(c["bcode"], c["delta"]) for c in plan["stock_changes"]] == [("A1", 1.0)]
+    assert [c["bcode"] for c in plan["cost_changes"]] == ["A1"]
+    assert plan["aftertax"] == pytest.approx(383.5)
+
+
+# ----------------------------------------------------- PARTS9 writer (fake SQL)
+
+
+class _Res:
+    def __init__(self, rows=None, rowcount=1):
+        self._rows = rows or []
+        self.rowcount = rowcount
+
+    def mappings(self):
+        return self
+
+    def first(self):
+        return self._rows[0] if self._rows else None
+
+    def all(self):
+        return list(self._rows)
+
+
+class FakeConn:
+    def __init__(self, *, pimas, pidet, icmas):
+        self.pimas, self.pidet, self.icmas = pimas, pidet, icmas
+        self.log: list[tuple[str, dict]] = []
+
+    def execute(self, stmt, params=None):
+        sql = " ".join(str(stmt).split())
+        params = dict(params or {})
+        self.log.append((sql, params))
+        if "FROM dbo.PIMAS" in sql and "AS PAID" in sql:
+            return _Res([self.pimas] if self.pimas else [])
+        if "FROM dbo.PIDET" in sql:
+            return _Res(self.pidet)
+        if "FROM dbo.PIMAS" in sql and "<> :bn" in sql:
+            return _Res([])
+        if "FROM dbo.ICMAS" in sql:
+            return _Res([self.icmas[params["bcode"]]])
+        return _Res([], rowcount=1)
+
+    def sql(self, needle):
+        return [(s, p) for s, p in self.log if needle in s]
+
+
+def _wire_writer(monkeypatch, conn):
+    @contextmanager
+    def begin():
+        yield conn
+
+    monkeypatch.setattr(receive_amend, "writer_engine_for_branch", lambda b: SimpleNamespace(begin=begin))
+    monkeypatch.setattr(receive_amend, "_fetch_icmas_row", lambda c, b: {"PCODE": "P", "MCODE": "M", "UI1": "pc"})
+
+
+def _conn_for(old, **pimas_over):
+    plan = plan_receive(old)
+    pimas = {"BILLNO": BILLNO, "BILLDATE": None, "ACCTNO": "V1", "NOTENO": "INV-1",
+             "AFTERTAX": plan["aftertax"], "PAID": "N", "VOUCNO2": "",
+             "CASHAMT": 0, "CHKAMT": 0, "CANCELED": "N", "POSTED1": "N", "POSTED2": "N", "DONE": "N"}
+    pimas.update(pimas_over)
+    pidet = [
+        {"LINE": 10 * i, "BCODE": ln["bcode"], "QTY": ln["qty"], "CANCELED": "N"}
+        for i, ln in enumerate(plan["lines"], start=1)
+    ]
+    icmas = {"A1": {"QTYOH2": 10.0, "COSTLAST": plan["lines"][0]["cost"]},
+             "B2": {"QTYOH2": 50.0, "COSTLAST": plan["lines"][1]["cost"]},
+             "C3": {"QTYOH2": 1.0, "COSTLAST": 0.0}}
+    return FakeConn(pimas=pimas, pidet=pidet, icmas=icmas)
+
+
+def test_amend_writes_difference_only(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    conn = _conn_for(old)
+    _wire_writer(monkeypatch, conn)
+    new = _new_receipt(old, bill_qty=3, received_qty=3, line_total=330.0)
+    out = receive_amend.amend_vendor_receive(old, new, operator="tester")
+
+    assert out["status"] == "amended"
+    assert out["pimas_billno"] == BILLNO
+    # same BILLNO is rewritten, never inserted again (no second AP invoice)
+    assert not conn.sql("INSERT INTO dbo.PIMAS")
+    ((_, p),) = conn.sql("UPDATE dbo.PIMAS SET JOURMODE")
+    assert p["bn"] == BILLNO and p["aftertax"] == pytest.approx(383.5) and p["dueamt"] == pytest.approx(383.5)
+    # PIDET rows updated in place by LINE (no duplicate rows)
+    assert len(conn.sql("UPDATE dbo.PIDET SET JOURMODE")) == 2
+    assert not conn.sql("INSERT INTO dbo.PIDET")
+    # stock moves by the +1 difference only: 10 + 1, not 10 + 3
+    ((_, sp),) = [x for x in conn.sql("UPDATE dbo.ICMAS SET") if x[1]["bcode"] == "A1"]
+    assert sp["qty"] == pytest.approx(11.0)
+    assert not [x for x in conn.sql("UPDATE dbo.ICMAS SET") if x[1]["bcode"] == "B2"]
+    assert out["stock_changes"][0]["delta"] == 1.0
+    # PO ค้างรับ untouched
+    assert not conn.sql("UPDATE dbo.ICLOW SET QTY")
+    assert not conn.sql("UPDATE dbo.ICLOW SET RECEIVED")
+
+
+def test_amend_cost_only_follows_when_bill_set_costlast(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    conn = _conn_for(old)
+    conn.icmas["A1"]["COSTLAST"] = 999.0  # another bill updated the cost since
+    _wire_writer(monkeypatch, conn)
+    out = receive_amend.amend_vendor_receive(old, _new_receipt(old, line_total=250.0), operator="tester")
+    assert any("A1" in w and "ถูกอัปเดตโดยบิลอื่น" in w for w in out["warnings"])
+    assert not [x for x in conn.sql("UPDATE dbo.ICMAS SET") if "COSTLAST" in x[0]]
+
+    conn2 = _conn_for(old)
+    _wire_writer(monkeypatch, conn2)
+    receive_amend.amend_vendor_receive(old, _new_receipt(old, line_total=250.0), operator="tester")
+    assert [x for x in conn2.sql("UPDATE dbo.ICMAS SET") if "COSTLAST" in x[0]]
+
+
+def test_amend_replaces_line_without_delete(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    conn = _conn_for(old)
+    _wire_writer(monkeypatch, conn)
+    payload = _edit_payload(old)
+    payload["lines"][0] = {"bcode": "C3", "descr": "gamma", "bill_qty": 1, "received_qty": 1,
+                           "entry_mode": "total", "line_total": 214.0}
+    payload["bill_net"] = 214.0 + 53.5
+    lines = service._normalize_lines(payload["lines"], "inclusive")
+    head = service._header_body(payload, actor="t")
+    totals = service._totals(lines, {**payload, **head})
+    new = {**old, **head, "lines": lines,
+           **{k: totals[k] for k in ("subtotal", "discount", "vat", "net", "rounding_adj", "net_adjust")}}
+    out = receive_amend.amend_vendor_receive(old, new, operator="tester")
+    deltas = {c["bcode"]: c["delta"] for c in out["stock_changes"]}
+    assert deltas == {"A1": -2.0, "C3": 1.0}
+    assert not conn.sql("DELETE")
+
+
+def test_amend_surplus_pidet_rows_are_soft_canceled(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    conn = _conn_for(old)
+    _wire_writer(monkeypatch, conn)
+    # hold A1 → it leaves the posted lines, so PIDET LINE 20 becomes surplus
+    payload = _edit_payload(old)
+    payload["lines"][0]["status"] = "hold"
+    payload["bill_net"] = 53.5
+    lines = service._normalize_lines(payload["lines"], "inclusive")
+    head = service._header_body(payload, actor="t")
+    totals = service._totals(lines, {**payload, **head})
+    new = {**old, **head, "lines": lines,
+           **{k: totals[k] for k in ("subtotal", "discount", "vat", "net", "rounding_adj", "net_adjust")}}
+    receive_amend.amend_vendor_receive(old, new, operator="t")
+    ((sql, p),) = conn.sql("UPDATE dbo.PIDET SET CANCELED = 'Y'")
+    assert p["line"] == 20 and not conn.sql("DELETE")
+
+
+def test_amend_blocked_when_paid_or_posted_or_out_of_sync(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    new = _new_receipt(old, line_total=250.0)
+    for over, code in (({"PAID": "Y"}, "payable_paid"), ({"NOTENO": "PN-1"}, "payable_noted"),
+                       ({"POSTED2": "Y"}, "period_closed"), ({"AFTERTAX": 1.0}, "pimas_out_of_sync")):
+        conn = _conn_for(old, **over)
+        _wire_writer(monkeypatch, conn)
+        with pytest.raises(HqReceiveError) as e:
+            receive_amend.amend_vendor_receive(old, new, operator="t")
+        assert e.value.code == code
+        assert not conn.sql("UPDATE dbo.PIMAS SET JOURMODE")
+        assert not conn.sql("UPDATE dbo.ICMAS")
+    conn = _conn_for(old)
+    conn.pidet.pop()  # PARTS9 lost a row the new system still has
+    _wire_writer(monkeypatch, conn)
+    with pytest.raises(HqReceiveError) as e:
+        receive_amend.amend_vendor_receive(old, new, operator="t")
+    assert e.value.code == "pidet_out_of_sync"
+
+
+def test_amend_refuses_to_push_stock_negative(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    conn = _conn_for(old)
+    conn.icmas["A1"]["QTYOH2"] = 0.5  # most of it already sold
+    _wire_writer(monkeypatch, conn)
+    new = _new_receipt(old, bill_qty=1, received_qty=1, line_total=107.0)
+    with pytest.raises(HqReceiveError) as e:
+        receive_amend.amend_vendor_receive(old, new, operator="t")
+    assert e.value.code == "stock_insufficient"
+
+
+def test_amend_dry_run_does_not_touch_parts9(memory, monkeypatch):
+    old = _confirmed(memory)
+    new = _new_receipt(old, line_total=250.0)
+
+    def no_engine(branch):
+        raise AssertionError("PARTS9 touched")
+
+    monkeypatch.setattr(receive_amend, "writer_engine_for_branch", no_engine)
+    out = receive_amend.amend_vendor_receive(old, new, operator="t")
+    assert out["dry_run"] is True and out["status"] == "dry_run"
+
+
+# ------------------------------------------------------------------ service
+
+
+def test_service_rejects_unconfirmed_missing_reason_vendor_change_and_noop(memory):
+    draft = service.create_draft(_payload(), actor="t")
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(draft["receipt_id"], {"reason": "x"}, actor="t")
+    assert e.value.code == "not_amendable"
+
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(rid, _edit_payload(old, reason=""), actor="t")
+    assert e.value.code == "missing_reason"
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(rid, _edit_payload(old, vendor_acctno="V9"), actor="t")
+    assert e.value.code == "vendor_locked"
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(rid, _edit_payload(old), actor="t")
+    assert e.value.code == "no_changes"
+
+
+def test_service_blocks_po_qty_change_credit_note_tax_doc_and_putaway(memory, monkeypatch):
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    payload = _edit_payload(old)
+    payload["lines"][1].update(bill_qty=6, received_qty=6, line_total=64.2)
+    payload["bill_net"] = 214.0 + 64.2
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(rid, payload, actor="t")
+    assert e.value.code == "amend_po_changed"
+
+    ok = _edit_payload(old)
+    ok["lines"][0]["line_total"] = 250.0
+    ok["bill_net"] = 303.5
+    monkeypatch.setattr(db, "find_active_credit_note_for_source", lambda b: {"cn_billno": "KCCN1"})
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(rid, ok, actor="t")
+    assert e.value.code == "amend_credit_note"
+    monkeypatch.setattr(db, "find_active_credit_note_for_source", lambda b: None)
+    monkeypatch.setattr(db_v2, "list_tax_allocations", lambda **kw: [{"id": 1}])
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(rid, ok, actor="t")
+    assert e.value.code == "amend_tax_matched"
+    monkeypatch.setattr(db_v2, "list_tax_allocations", lambda **kw: [])
+    monkeypatch.setattr(db_v2, "list_putaway", lambda **kw: [{"line_no": 10, "qty_stored": 2}])
+    low = _edit_payload(old)
+    low["lines"][0].update(bill_qty=1, received_qty=1, line_total=107.0)
+    low["bill_net"] = 107.0 + 53.5
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(rid, low, actor="t")
+    assert e.value.code == "amend_putaway"
+
+
+def test_service_dry_run_changes_nothing(memory):
+    old = _confirmed(memory)
+    payload = _edit_payload(old)
+    payload["lines"][0]["line_total"] = 250.0
+    payload["bill_net"] = 303.5
+    out = service.amend_receipt(old["receipt_id"], payload, actor="t")
+    assert out["dry_run"] is True
+    assert memory.get_receipt(old["receipt_id"])["net"] == old["net"]
+    assert db_v2.list_amendments(old["receipt_id"]) == []
+
+
+def test_service_amend_persists_receipt_and_audit(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    payload = _edit_payload(old, vendor_billno="INV-9")
+    payload["lines"][0].update(bill_qty=3, received_qty=3, line_total=330.0)
+    payload["bill_net"] = 383.5
+    seen: dict[str, Any] = {}
+
+    def fake_amend(o, n, *, operator):
+        seen["status_during"] = memory.get_receipt(rid)["status"]
+        seen["operator"] = operator
+        return {"dry_run": False, "status": "amended", "pimas_billno": BILLNO, "aftertax": 383.5,
+                "old_aftertax": 267.5, "beforetax": 350.0, "tax": 24.5, "warnings": [],
+                "stock_changes": [{"bcode": "A1", "delta": 1.0}],
+                "cost_changes": [{"bcode": "A1", "old_cost": 100.0, "new_cost": 100.3738}]}
+
+    monkeypatch.setattr(service, "amend_vendor_receive", fake_amend)
+    out = service.amend_receipt(rid, payload, actor="สมชาย")
+    assert seen == {"status_during": "confirming", "operator": "สมชาย"}  # claimed while writing
+    saved = memory.get_receipt(rid)
+    assert saved["status"] == "confirmed"
+    assert saved["pimas_billno"] == BILLNO and saved["kcw_billno"] == BILLNO  # same bill
+    assert saved["vendor_billno"] == "INV-9"
+    assert saved["net"] == pytest.approx(383.5)
+    assert [ln["line_no"] for ln in saved["lines"]] == [10, 20]  # putaway keys preserved
+    (audit,) = db_v2.list_amendments(rid)
+    assert audit["amended_by"] == "สมชาย" and audit["reason"] == "คีย์ราคาผิด"
+    assert audit["amended_at"]
+    assert audit["sticker_increase"] is True
+    assert {c.get("field") for c in audit["changes"]} >= {"vendor_billno", "bill_qty", "net"}
+    assert audit["before"]["header"]["net"] == pytest.approx(267.5)
+    assert audit["after"]["header"]["net"] == pytest.approx(383.5)
+    assert out["sticker_changes"] == [{"bcode": "A1", "old_qty": 2.0, "new_qty": 3.0}]
+    assert any("ทุน A1" in w for w in out["warnings"])
+    detail = service.history_detail_payload(rid)
+    assert detail["can_amend"] is True and len(detail["amendments"]) == 1
+
+
+def test_service_live_write_refuses_receipt_not_in_supabase(memory, monkeypatch):
+    _settings(monkeypatch, write_enabled=True)
+    old = _confirmed(memory)
+    payload = _edit_payload(old)
+    payload["lines"][0]["line_total"] = 250.0
+    payload["bill_net"] = 303.5
+    called = []
+    monkeypatch.setattr(service, "amend_vendor_receive", lambda *a, **k: called.append(1))
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(old["receipt_id"], payload, actor="t")
+    assert e.value.code == "supabase_required"
+    assert called == []
+
+
+def test_service_failed_parts9_write_releases_claim_and_keeps_data(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    payload = _edit_payload(old)
+    payload["lines"][0]["line_total"] = 250.0
+    payload["bill_net"] = 303.5
+
+    def boom(o, n, *, operator):
+        raise HqReceiveError("payable_paid", "บิลนี้ชำระเจ้าหนี้แล้ว")
+
+    monkeypatch.setattr(service, "amend_vendor_receive", boom)
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(rid, payload, actor="t")
+    assert e.value.code == "payable_paid"
+    assert memory.get_receipt(rid)["status"] == "confirmed"
+    assert memory.get_receipt(rid)["net"] == old["net"]
+    assert db_v2.list_amendments(rid) == []
+
+
+def test_service_supabase_failure_after_parts9_keeps_claim(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    payload = _edit_payload(old)
+    payload["lines"][0]["line_total"] = 250.0
+    payload["bill_net"] = 303.5
+    monkeypatch.setattr(service, "amend_vendor_receive", lambda o, n, *, operator: {
+        "dry_run": False, "pimas_billno": BILLNO, "aftertax": 303.5, "old_aftertax": 267.5})
+
+    def down(*a, **k):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(db_v2, "amend_receipt", down)
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(rid, payload, actor="t")
+    assert e.value.code == "amend_saved_supabase_failed"
+    assert BILLNO in e.value.message and "ห้าม" in e.value.message
+    assert memory.get_receipt(rid)["status"] == "confirming"  # blocked until IT syncs
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(rid, payload, actor="t")
+    assert e.value.code == "not_amendable"
+
+
+def test_barcode_queue_asks_for_reprint_after_qty_increase(monkeypatch):
+    from src.hq_receive import putaway
+
+    jobs = [{"created_at": "2026-12-01T10:00:00+00:00"}]
+    monkeypatch.setattr(putaway.db, "list_print_jobs", lambda **kw: jobs)
+    assert putaway._has_current_print_job("r", {}) is True
+    assert putaway._has_current_print_job("r", {"r": "2026-12-02T09:00:00+00:00"}) is False
+    jobs.append({"created_at": "2026-12-02T11:00:00+00:00"})
+    assert putaway._has_current_print_job("r", {"r": "2026-12-02T09:00:00+00:00"}) is True
+
+
+def test_ui_has_edit_bill_flow():
+    html = page(user_name="x", write_enabled=False)
+    for needle in ('id="hdAmend"', 'id="btnAmend"', 'id="amendReason"', "/amend", "startAmend", 'id="hdAmendLog"'):
+        assert needle in html
+
+
+def test_router_exposes_amend_endpoint():
+    from app.routers import hq_receive as router
+
+    paths = {(r.path, tuple(sorted(r.methods))) for r in router.router.routes if hasattr(r, "methods")}
+    assert ("/hq-receive/api/receipts/{receipt_id}/amend", ("POST",)) in paths
