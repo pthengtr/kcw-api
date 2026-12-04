@@ -5,6 +5,7 @@ Flag-gated via HQ_RECEIVE_PIMAS_WRITE_ENABLED. When off, returns a dry-run plan.
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Any
 
@@ -14,6 +15,15 @@ from sqlalchemy.exc import DBAPIError, ProgrammingError
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.docno import bn_prefix, format_bn
 from src.hq_receive.guards import HqReceiveError
+from src.hq_receive.legacy_text import (
+    ACCTNAME_LEN,
+    NOTENO_LEN,
+    PO_LEN,
+    RE_LEN,
+    SALE_LEN,
+    clean_text,
+    legacy_staff_name,
+)
 from src.hq_receive.rules import (
     VARIANCE_CREDIT_NOTE,
     VARIANCE_WAIT_REST,
@@ -29,9 +39,56 @@ from src.transfer.writers._engine import (
     writer_engine_for_branch,
 )
 
+logger = logging.getLogger(__name__)
+
 BOOKNO_CREDIT = "1"
 BOOKNO_CASH = "2"
 BILLTYPE = "1"  # purchase invoice style used by live BN bills
+
+
+def friendly_sql_error(exc: BaseException) -> str:
+    """Staff-readable message for a failed PARTS9 write (no raw SQL text)."""
+    raw = str(exc)
+    if "8152" in raw or "truncated" in raw.lower():
+        why = (
+            "ข้อมูลบางช่อง (ชื่อผู้ใช้ ชื่อเจ้าหนี้ หรือเลขที่บิล) ยาวเกินหรือมีอักขระพิเศษที่ระบบเก่าไม่รองรับ"
+        )
+    elif "2627" in raw or "2601" in raw or "duplicate key" in raw.lower():
+        why = "เลขที่เอกสารซ้ำกับที่มีอยู่แล้วในระบบเก่า"
+    elif "1205" in raw or "deadlock" in raw.lower() or "timeout" in raw.lower():
+        why = "ระบบเก่าไม่ว่างชั่วคราว"
+    else:
+        why = "ระบบเก่าไม่ยอมรับข้อมูล"
+    return (
+        f"บันทึกรับสินค้าเข้าระบบเก่าไม่สำเร็จ: {why}. "
+        "ยังไม่มีการบันทึกใดๆ (ไม่เกิดบิล ไม่ตัดยอด PO ไม่เพิ่มสต็อก) "
+        "สามารถกดยืนยันใหม่ได้ หากยังไม่ได้ให้แจ้งทีมไอที"
+    )
+
+
+def _assert_not_already_posted(conn, acctno: str, noteno: str, billdate: datetime) -> None:
+    """Refuse to post the same vendor doc twice on the same day (retry safety)."""
+    if not noteno:
+        return
+    row = conn.execute(
+        text(
+            """
+            SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO
+            FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
+            WHERE LTRIM(RTRIM(ACCTNO)) = :a
+              AND LTRIM(RTRIM(COALESCE(NOTENO,''))) = :n
+              AND BILLDATE = :d
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
+            """
+        ),
+        {"a": acctno, "n": noteno, "d": billdate, "bt": BILLTYPE},
+    ).mappings().first()
+    if row:
+        raise HqReceiveError(
+            "duplicate_vendor_bill",
+            f"บิลเจ้าหนี้ {noteno} ถูกบันทึกเป็น {row.get('BILLNO')} ในระบบเก่าแล้ว — ไม่บันทึกซ้ำ",
+        )
 
 
 def _is_vat(receipt_tax: float, receipt: dict[str, Any]) -> bool:
@@ -290,18 +347,23 @@ def post_vendor_receive(
             pass
     billtime = f"{now.hour:02d}{now.minute:02d}"
     acctno = plan["vendor_acctno"]
-    acctname = (plan.get("vendor_name") or "")[:60]
-    vendor_billno = (plan.get("vendor_billno") or "")[:15]
+    acctname = clean_text(plan.get("vendor_name"), ACCTNAME_LEN)
+    vendor_billno = clean_text(plan.get("vendor_billno"), NOTENO_LEN)
     po_docnos = receipt.get("po_docnos") or []
     po_field = ""
     if isinstance(po_docnos, list) and po_docnos:
-        po_field = str(po_docnos[0])[:15]
+        po_field = clean_text(po_docnos[0], PO_LEN)
     elif receipt.get("lines"):
-        po_field = str((receipt["lines"][0] or {}).get("po_docno") or "")[:15]
+        po_field = clean_text((receipt["lines"][0] or {}).get("po_docno"), PO_LEN)
 
     pay_method = str(receipt.get("pay_method") or "credit").lower()
     cashed = "Y" if pay_method in {"cash", "ชำระสด", "สด"} else "N"
     remarks = (str(receipt.get("receive_date") or now.strftime("%d/%m/%y"))[:30])
+
+    # Old system columns are short (SALE 15 / RE 10); LINE names with emoji or
+    # fancy Unicode overflow them (SQL 8152) — use a roster/safe name instead.
+    sale_name = legacy_staff_name(operator, SALE_LEN)
+    re_name = legacy_staff_name(operator, RE_LEN)
 
     cn_billno = None
     cn_plan = None
@@ -309,6 +371,7 @@ def post_vendor_receive(
     before = float(plan["beforetax"])
     tax = float(plan["tax"])
     after = float(plan["aftertax"])
+    doc_no_for_guard = vendor_billno
     try:
         with engine.begin() as conn:
             # Resolve vendor name from APMAS when missing.
@@ -323,13 +386,14 @@ def post_vendor_receive(
                     ),
                     {"a": acctno},
                 ).mappings().first()
-                acctname = str((row or {}).get("ACCTNAME") or acctno)[:60]
+                acctname = clean_text((row or {}).get("ACCTNAME") or acctno, ACCTNAME_LEN)
 
             for line in plan["lines"]:
                 bcode = str(line.get("bcode") or "").strip()
                 if not bcode or not _fetch_icmas_row(conn, bcode):
                     raise HqReceiveError("missing_icmas", f"ไม่พบรหัส {bcode} ใน ICMAS")
 
+            _assert_not_already_posted(conn, acctno, doc_no_for_guard, billdate)
             billno = _next_bn(conn, now)
             is_vat_bill = _is_vat(tax, receipt)
             jourmode = "1" if is_vat_bill else "2"
@@ -386,8 +450,8 @@ def post_vendor_receive(
                     "acctno": acctno,
                     "acctname": acctname,
                     "po": po_field or None,
-                    "sale": (operator or "")[:15],
-                    "re": (operator or "")[:10],
+                    "sale": sale_name,
+                    "re": re_name,
                     "noteno": doc_no,
                     "remarks": remarks,
                 },
@@ -498,7 +562,8 @@ def post_vendor_receive(
         hint = transfer_write_permission_hint(exc, branch="hq", tables="PIMAS/PIDET/ICMAS/ICLOW")
         if hint:
             raise HqReceiveError("permission_denied", hint) from exc
-        raise HqReceiveError("sql_error", str(exc)) from exc
+        logger.exception("HQ receive PIMAS write failed (rolled back)")
+        raise HqReceiveError("sql_error", friendly_sql_error(exc)) from exc
 
     return {
         "status": "confirmed",
