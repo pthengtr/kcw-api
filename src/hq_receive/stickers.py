@@ -26,12 +26,43 @@ from src.transfer.sticker import (
 _MEMORY_JOBS: list[dict[str, Any]] = []
 
 
-def config_payload() -> dict[str, Any]:
+def _stock_check_printer() -> tuple[str, str, int | None]:
+    """LAN printer configured for the stock-check service (model, host, port)."""
+    try:
+        from src.stock_check.config import get_stock_check_settings
+
+        sc = get_stock_check_settings()
+        return (
+            (sc.stock_check_sticker_printer_model or "").strip(),
+            (sc.stock_check_sticker_printer_host or "").strip(),
+            int(sc.stock_check_sticker_printer_port or 0) or None,
+        )
+    except Exception:
+        return "", "", None
+
+
+def resolve_printer(model: str = "", host: str = "") -> tuple[str, str, int]:
+    """Effective (model, host, port): request > HQ_RECEIVE_* > STOCK_CHECK_STICKER_* > defaults.
+
+    The stock-check LAN printer is reused so staff need not re-enter the IP.
+    """
     settings = get_hq_receive_settings()
-    return sticker_config_payload(
-        model=settings.hq_receive_sticker_printer_model,
-        host=settings.hq_receive_sticker_printer_host,
+    sc_model, sc_host, sc_port = _stock_check_printer()
+    hq_host = (settings.hq_receive_sticker_printer_host or "").strip()
+    eff_host = (host or hq_host or sc_host).strip()
+    eff_model = normalize_printer_model(
+        model or settings.hq_receive_sticker_printer_model or sc_model or "te310"
     )
+    if eff_host and not hq_host and eff_host == sc_host and sc_port:
+        port = sc_port
+    else:
+        port = _printer_port()
+    return eff_model, eff_host, port
+
+
+def config_payload() -> dict[str, Any]:
+    model, host, _port = resolve_printer()
+    return sticker_config_payload(model=model, host=host)
 
 
 def _labels_from_lines(lines: list[dict[str, Any]]):
@@ -49,9 +80,7 @@ def preview(lines: list[dict[str, Any]], *, printer_model: str = "", all_preview
     problem = validate_batch(labels)
     if problem and not labels:
         raise HqReceiveError("sticker_invalid", problem)
-    model = normalize_printer_model(
-        printer_model or get_hq_receive_settings().hq_receive_sticker_printer_model
-    )
+    model, _host, _port = resolve_printer(printer_model)
     label_payloads = []
     preview_b64 = ""
     for i, label in enumerate(labels):
@@ -142,16 +171,14 @@ def print_or_download(
 ) -> dict[str, Any]:
     if not lines:
         raise HqReceiveError("empty_stickers", "ยังไม่ได้เลือกสินค้าสำหรับสติ๊กเกอร์")
-    settings = get_hq_receive_settings()
     labels = _labels_from_lines(lines)
     problem = validate_batch(labels)
     if problem:
         raise HqReceiveError("sticker_invalid", problem)
-    model = normalize_printer_model(printer_model or settings.hq_receive_sticker_printer_model)
+    model, host, port = resolve_printer(printer_model, printer_host)
     payload = build_batch_tspl(labels, printer_model=model)
     copies = count_copies(labels)
     act = (action or "download").strip().lower()
-    host = (printer_host or settings.hq_receive_sticker_printer_host or "").strip()
 
     jobs = _build_jobs(
         lines,
@@ -186,7 +213,6 @@ def print_or_download(
         )
     if not is_lan_printer_host(host):
         raise HqReceiveError("bad_host", "IP เครื่องพิมพ์ต้องอยู่ในวง LAN / Tailscale")
-    port = _printer_port()
     try:
         # Same signature/port as the transfer service: send_tspl(payload, host=, port=).
         send_tspl(payload, host=host, port=port)

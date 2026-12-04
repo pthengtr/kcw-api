@@ -444,6 +444,53 @@ def test_hq_sticker_lan_print_failure_not_recorded(monkeypatch):
     assert saved == []
 
 
+def _fake_settings(**kw):
+    from types import SimpleNamespace
+
+    base = dict(
+        hq_receive_sticker_printer_model="",
+        hq_receive_sticker_printer_host="",
+        stock_check_sticker_printer_model="ttp244pro",
+        stock_check_sticker_printer_host="192.168.1.77",
+        stock_check_sticker_printer_port=9101,
+    )
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+def test_hq_sticker_reuses_stock_check_printer(monkeypatch):
+    from src.hq_receive import stickers as sticker_mod
+    import src.stock_check.config as sc_cfg
+
+    fake = _fake_settings()
+    monkeypatch.setattr(sticker_mod, "get_hq_receive_settings", lambda: fake)
+    monkeypatch.setattr(sc_cfg, "get_stock_check_settings", lambda: fake)
+    assert sticker_mod.resolve_printer() == ("ttp244pro", "192.168.1.77", 9101)
+    assert sticker_mod.config_payload()["default_host"] == "192.168.1.77"
+
+    saved, calls = [], []
+    _patch_stickers(monkeypatch, sticker_mod, saved)
+    monkeypatch.setattr(
+        sticker_mod, "send_tspl",
+        lambda payload, *, host, port=9100, timeout=5: calls.append((host, port)),
+    )
+    out = sticker_mod.print_or_download(_sticker_lines(), action="print")
+    assert out["printed"] is True and calls == [("192.168.1.77", 9101)]
+
+
+def test_hq_sticker_own_config_overrides_stock_check(monkeypatch):
+    from src.hq_receive import stickers as sticker_mod
+    import src.stock_check.config as sc_cfg
+
+    fake = _fake_settings(
+        hq_receive_sticker_printer_host="10.0.0.5", hq_receive_sticker_printer_model="te310"
+    )
+    monkeypatch.setattr(sticker_mod, "get_hq_receive_settings", lambda: fake)
+    monkeypatch.setattr(sc_cfg, "get_stock_check_settings", lambda: fake)
+    model, host, _port = sticker_mod.resolve_printer()
+    assert (model, host) == ("te310", "10.0.0.5")
+
+
 # ---- cancel bill before confirm ----
 
 @pytest.fixture

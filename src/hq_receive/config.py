@@ -35,7 +35,7 @@ class HqReceiveSettings(BaseSettings):
         default="", validation_alias="HQ_RECEIVE_AI_MODEL"
     )
     hq_receive_sticker_printer_model: str = Field(
-        default="te310", validation_alias="HQ_RECEIVE_STICKER_PRINTER_MODEL"
+        default="", validation_alias="HQ_RECEIVE_STICKER_PRINTER_MODEL"
     )
     hq_receive_sticker_printer_host: str = Field(
         default="", validation_alias="HQ_RECEIVE_STICKER_PRINTER_HOST"

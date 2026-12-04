@@ -724,6 +724,6 @@ def meta_payload() -> dict[str, Any]:
         "cost_tolerance_pct": settings.hq_receive_cost_tolerance_pct,
         "qty_tolerance": settings.hq_receive_qty_tolerance,
         "total_tolerance": settings.hq_receive_total_tolerance,
-        "sticker_printer_model": settings.hq_receive_sticker_printer_model,
+        "sticker_printer_model": sticker_svc.resolve_printer()[0],
         "rules": RULES_SUMMARY,
     }
