@@ -112,7 +112,10 @@ def test_api_multipart_receive_edit_cancel(monkeypatch):
                               ttl_seconds=3600, app="kcw-hq-receive")
     c = TestClient(app)
     with patch("src.staff_shell.access_log.log_service_access"):
-        assert c.get(f"/hq-transport/?t={token}").status_code == 200
+        page = c.get(f"/hq-transport/?t={token}")
+    assert page.status_code == 200
+    assert 'id="boxes"' in page.text and "จำนวนที่รับ" in page.text
+    assert "จำนวนกล่อง" not in page.text and "เพิ่มหน่วย" not in page.text
 
     # no photo → rejected, nothing created
     r = c.post("/hq-transport/api/rounds", data={"client_token": "tok-abcdef12", "box_count": "2"})
