@@ -708,8 +708,7 @@ async function loadVendorVatPref(acctno){
     const mode = data && data.pref && data.pref.default_vat_mode;
     if(mode === 'non_vat'){ el('docType').value = 'non_vat'; }
     else if(mode === 'inclusive' || mode === 'exclusive'){ el('priceBasis').value = mode; }
-    syncDocType();
-    if(!el('draftPanel').hidden) recompute();
+    vatBasisChanged();
   }catch(e){ /* preference is advisory */ }
 }
 function syncDocType(){
@@ -781,7 +780,7 @@ function lineFromOpen(ln){
     price1: ln.price1 != null ? Number(ln.price1) : null,
     qty: q, bill_qty: q, received_qty: q, open_qty: q, variance_action: null,
     ui: ln.ui || '', cost: cost, po_cost: cost,
-    bill_price: null, line_total: null, drv: 'price', disc_type: 'baht', disc_value: 0,
+    bill_price: null, line_total: null, drv: 'price', disc_type: 'pct', disc_value: 0, price_auto: cost > 0,
     po_docno: ln.hq_po_docno || ln.docno || '', status: 'ok', flags: []
   };
 }
@@ -854,7 +853,7 @@ function lineFromProduct(p, flags){
     price1: p.price1 != null && p.price1 !== '' ? Number(p.price1) : null,
     qty: 1, bill_qty: 1, received_qty: 1, open_qty: null, variance_action: null,
     ui: p.ui || 'ชิ้น', cost: cost, po_cost: cost,
-    bill_price: null, line_total: null, drv: 'price', disc_type: 'baht', disc_value: 0,
+    bill_price: null, line_total: null, drv: 'price', disc_type: 'pct', disc_value: 0, price_auto: cost > 0,
     po_docno: '', status: 'ok', flags: flags || [], manual: true
   };
 }
@@ -1130,14 +1129,38 @@ function rawNum(raw){
 }
 const STATUS_LABEL = {ok:'ครบ'};
 
+/* ราคา/หน่วย เริ่มต้น = ทุนล่าสุด (ทุนหลังหักส่วนลดแล้ว, ไม่รวม VAT) ปรับตามรูปแบบ VAT ของบิล:
+   บิลรวม VAT → ทุน × 1.07 ; แยก VAT / Non-VAT → ทุนตรง ๆ ไม่ดึงส่วนลดเดิมมาหักซ้ำ
+   เติมเฉพาะช่องที่พนักงานยังไม่ได้กรอก (price_auto) — แก้ราคา/ยอดแล้วจะไม่ถูกเขียนทับ */
+function autoPriceFor(cost){
+  const c = Number(cost || 0);
+  if(!(c > 0)) return null;
+  const f = vatModeValue() === 'inclusive' ? 1.07 : 1;
+  return Math.round(c * f * 10000) / 10000;
+}
+function applyAutoPrices(){
+  state.draftLines.forEach(ln=>{
+    if(!ln.price_auto) return;
+    if(ln.drv !== 'price' || ln.line_total != null){ ln.price_auto = false; return; }
+    ln.bill_price = autoPriceFor(ln.po_cost);
+    if(ln.bill_price == null) ln.price_auto = false;
+  });
+}
+function vatBasisChanged(){
+  syncDocType();
+  applyAutoPrices();
+  if(!el('draftPanel').hidden) renderDraft(); else userChanged();
+}
+
 function renderDraft(){
+  applyAutoPrices();
   const body = el('draftLines');
   body.innerHTML = '';
   state.draftLines.forEach((ln, idx)=>{
     if(ln.bill_qty == null) ln.bill_qty = Number(ln.qty||0);
     if(ln.received_qty == null) ln.received_qty = Number(ln.bill_qty||0);
     if(!ln.drv) ln.drv = 'price';
-    if(!ln.disc_type) ln.disc_type = 'baht';
+    if(!ln.disc_type) ln.disc_type = 'pct';
     if(ln.disc_value == null) ln.disc_value = 0;
     const tr = document.createElement('tr');
     const st = ln.status || 'ok';
@@ -1178,8 +1201,8 @@ function renderDraft(){
   const onEdit = (inp)=>{
     const i = Number(inp.dataset.i); const k = inp.dataset.k;
     const ln = state.draftLines[i];
-    if(k === 'bill_price'){ ln.bill_price = rawNum(inp.value); ln.drv = 'price'; }
-    else if(k === 'line_total'){ ln.line_total = rawNum(inp.value); ln.drv = 'total'; }
+    if(k === 'bill_price'){ ln.bill_price = rawNum(inp.value); ln.drv = 'price'; ln.price_auto = false; }
+    else if(k === 'line_total'){ ln.line_total = rawNum(inp.value); ln.drv = 'total'; ln.price_auto = false; }
     else if(k === 'disc_type'){ ln.disc_type = inp.value; }
     else if(k === 'disc_value'){ const t = String(inp.value||'').trim(); ln.disc_value = t.includes('+') ? t : Math.max(0, numVal(t)); }  /* "1+0.50" = หลายขั้น เก็บตามที่กรอก */
     else{
@@ -2209,8 +2232,8 @@ el('billDiscount').addEventListener('input', userChanged);
 el('billDiscType').addEventListener('change', userChanged);
 el('btnAddDisc').onclick = ()=>{ addDiscountRow('pct', 0).querySelector('input').focus(); userChanged(); };
 el('billNet').addEventListener('input', userChanged);
-el('docType').addEventListener('change', ()=>{ syncDocType(); userChanged(); });
-el('priceBasis').addEventListener('change', ()=>{ syncDocType(); userChanged(); });
+el('docType').addEventListener('change', ()=>{ state.acceptRounding = false; vatBasisChanged(); });
+el('priceBasis').addEventListener('change', ()=>{ state.acceptRounding = false; vatBasisChanged(); });
 el('btnAcceptRounding').onclick = ()=>{
   state.acceptRounding = true;
   runCalc().catch(e=> showCalcError(e));
