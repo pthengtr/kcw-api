@@ -403,6 +403,21 @@ label.chk {
   white-space:nowrap; flex:0 0 auto; line-height:1.2; min-height:var(--filter-h);
 }
 label.chk input { margin:0; flex-shrink:0; }
+/* Modern Teal: checkbox/radio, links, search clear (X) and field focus follow --acc (light #176D70 / dark #65B5AE). */
+input[type=checkbox], input[type=radio] { accent-color:var(--acc); }
+a, a:visited { color:var(--acc); }
+input[type=search]::-webkit-search-cancel-button {
+  -webkit-appearance:none; appearance:none; cursor:pointer;
+  height:.9rem; width:.9rem; margin-left:.35rem;
+  background-color:var(--acc);
+  -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 3l10 10M13 3L3 13' stroke='black' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") center/contain no-repeat;
+  mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 3l10 10M13 3L3 13' stroke='black' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") center/contain no-repeat;
+}
+input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):focus,
+input[type=search]:focus, #q:focus, select:focus, textarea:focus {
+  outline:none; border-color:var(--acc);
+  box-shadow:0 0 0 3px color-mix(in srgb, var(--acc) 28%, transparent);
+}
 .kpis { display:grid; grid-template-columns:repeat(2,1fr); gap:.45rem; margin:.2rem 0 .8rem; }
 @media (min-width:560px) { .kpis { grid-template-columns:repeat(4,1fr);} }
 .kpi { background:var(--card); border:1px solid var(--line); border-radius:.55rem; padding:.55rem .65rem; }
