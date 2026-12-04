@@ -66,6 +66,23 @@ button{border:0;border-radius:10px;padding:10px 14px;background:#8B632F;color:#F
 .pbtn{display:block;margin:3px 0;padding:7px 4px;border-radius:10px;background:#8B632F;color:#FFFFFF;font-size:12px;font-weight:600;cursor:pointer}
 .pbtn.alt{background:#FFFFFF;color:#8B632F;border:1px solid #8B632F}
 .tabs button.on{background:#8B632F;color:#FFFFFF}
+.cl,.ms{display:none}
+@media (max-width:640px){
+.tw{display:none}
+.cl{display:block;background:#FFFFFF;border:1px solid #dbe3ef;border-radius:12px;overflow:hidden}
+.ms{display:flex;gap:8px;align-items:center;margin-bottom:10px;font-size:13px;color:#475569}
+.ms select{flex:1;min-width:0;border:1px solid #d0d5dd;border-radius:10px;padding:6px 9px;font:inherit;background:#fff}
+.ci{display:flex;flex-direction:column;gap:2px;padding:9px 12px;border-bottom:1px solid #eef1f6;cursor:pointer}
+.ci:last-child{border-bottom:0}
+.ci:active{background:#F6F2EB}
+.ci .r1,.ci .r2{display:flex;justify-content:space-between;align-items:baseline;gap:8px;min-width:0}
+.ci .r1 b{font-size:14px;overflow-wrap:anywhere}
+.ci .qt{font-size:13px;font-weight:600;white-space:nowrap;color:#8B632F}
+.ci .r2{font-size:12px;color:#64748b}
+.ci .r2 span{min-width:0;overflow-wrap:anywhere}
+.ci .st2{white-space:nowrap}
+.ci .empty{text-align:center;color:#64748b}
+}
 </style>
 </head><body>
 <header><h1>จัดเก็บสินค้า HQ</h1><p>ผู้ใช้: __USER__ · รอพิมพ์ / รอเก็บ / ประวัติ</p></header>
@@ -76,6 +93,8 @@ button{border:0;border-radius:10px;padding:10px 14px;background:#8B632F;color:#F
 <div class="df"><label for="dm">วันที่รับสินค้า</label>
 <select id="dm"><option value="all">ทุกวันที่</option><option value="day">วันเดียว</option><option value="range">ช่วงวันที่</option></select>
 <span id="dwrap" style="display:none"><input id="d1" type="date"/><span id="dto" style="display:none"> ถึง <input id="d2" type="date"/></span></span></div>
+<div class="ms"><label for="ms">จัดเรียง</label>
+<select id="ms"><option value="bill:desc">เลขที่บิล (ใหม่→เก่า)</option><option value="bill:asc">เลขที่บิล (เก่า→ใหม่)</option><option value="date:desc">วันที่รับ (ใหม่→เก่า)</option><option value="date:asc">วันที่รับ (เก่า→ใหม่)</option><option value="vendor:asc">รหัสบริษัท (ก→ฮ)</option><option value="vendor:desc">รหัสบริษัท (ฮ→ก)</option><option value="qty:asc">เก็บแล้ว/ทั้งหมด (น้อย→มาก)</option><option value="qty:desc">เก็บแล้ว/ทั้งหมด (มาก→น้อย)</option></select></div>
 <div id="list"><div class="panel">กำลังโหลด...</div></div>
 </div>
 <div id="detail" style="display:none"></div>
@@ -168,7 +187,11 @@ function renderRows(){
   const rows=visibleRows(),s=Q.sort;
   const th=(k,l,cls)=>`<th class="sortable${cls?' '+cls:''}" data-sort="${k}">${l}<span class="sort-arrow">${s.key===k?(s.dir==='desc'?'↓':'↑'):''}</span></th>`;
   const body=rows.map(r=>`<tr class="rc" data-rid="${esc(r.receipt_id)}"><td class="nw"><b>${esc(billNo(r))}</b></td><td class="nw">${esc(fmtDate(r.receive_date))}</td><td>${esc(r.vendor_acctno||r.vendor_name)}</td><td>${esc(statusText(r))}</td><td class="num">${r.stage==='closed'?'-':fq(r.stored_qty)+'/'+fq(r.storable_qty)}</td></tr>`).join('');
-  document.getElementById('list').innerHTML=`<div class="tw"><table class="tbl"><thead><tr>${th('bill','เลขที่บิล')}${th('date','วันที่รับสินค้าเข้า')}${th('vendor','รหัสบริษัท')}${th('status','สถานะ')}${th('qty','เก็บแล้ว/ทั้งหมด','num')}</tr></thead><tbody>${body||'<tr><td colspan="5" style="text-align:center;color:#64748b">ไม่มีรายการ</td></tr>'}</tbody></table></div>`;
+  const showSt=Q.tab==='history';
+  const cl=rows.map(r=>`<div class="ci rc" data-rid="${esc(r.receipt_id)}"><div class="r1"><b>${esc(billNo(r))}</b><span class="qt">${r.stage==='closed'?'-':fq(r.stored_qty)+'/'+fq(r.storable_qty)}</span></div><div class="r2"><span>${esc(r.vendor_acctno||r.vendor_name||'-')} · ${esc(fmtDate(r.receive_date))}</span>${showSt?`<span class="st2">${esc(statusText(r))}</span>`:''}</div></div>`).join('')||'<div class="ci empty">ไม่มีรายการ</div>';
+  const ms=document.getElementById('ms');
+  if(ms){const v=s.key+':'+s.dir;if([...ms.options].some(o=>o.value===v))ms.value=v;}
+  document.getElementById('list').innerHTML=`<div class="cl">${cl}</div><div class="tw"><table class="tbl"><thead><tr>${th('bill','เลขที่บิล')}${th('date','วันที่รับสินค้าเข้า')}${th('vendor','รหัสบริษัท')}${th('status','สถานะ')}${th('qty','เก็บแล้ว/ทั้งหมด','num')}</tr></thead><tbody>${body||'<tr><td colspan="5" style="text-align:center;color:#64748b">ไม่มีรายการ</td></tr>'}</tbody></table></div>`;
 }
 function render(){renderCards();renderRows();}
 async function load(){
@@ -315,7 +338,8 @@ function syncDateUi(){
 }
 document.addEventListener('change',ev=>{
   const id=ev.target&&ev.target.id;
-  if(id==='dm'){Q.dm=ev.target.value;if(Q.dm==='all'){Q.d1='';Q.d2='';}syncDateUi();renderRows();}
+  if(id==='ms'){const [k,d]=ev.target.value.split(':');Q.sort={key:k,dir:d};renderRows();}
+  else if(id==='dm'){Q.dm=ev.target.value;if(Q.dm==='all'){Q.d1='';Q.d2='';}syncDateUi();renderRows();}
   else if(id==='d1'||id==='d2'){Q[id]=ev.target.value||'';renderRows();}
 });
 document.addEventListener('input',ev=>{
