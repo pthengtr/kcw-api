@@ -481,3 +481,68 @@ def test_putaway_page_has_date_filter_and_single_line_bill():
 
     for token in ('id="dm"', 'id="d1"', 'id="d2"', "ทุกวันที่", "วันที่รับสินค้าเข้า", "vendor_billno", "inDateFilter"):
         assert token in _PAGE_HTML
+
+
+def _batch_receipt():
+    return {
+        "receipt_id": "r1",
+        "status": "confirmed",
+        "lines": [
+            {"line_no": 10, "bcode": "B1", "received_qty": 5, "status": "ok", "location1": "A-01"},
+            {"line_no": 20, "bcode": "B2", "received_qty": 3, "status": "ok", "location1": "A-02"},
+        ],
+    }
+
+
+def test_putaway_store_batch_validates_and_reports_per_item():
+    rid = "0b5d6c0e-8f3f-4a53-9d1a-6a9d8f0c1111"
+    items = [
+        {"line_no": 10, "qty_stored": 2, "request_id": rid},
+        {"line_no": 20, "qty_stored": 9},  # over remaining
+        {"line_no": 99, "qty_stored": 1},  # unknown line
+        {"line_no": 10, "qty_stored": 1},  # duplicate in request
+        {"line_no": 20, "qty_stored": 0},  # line already seen
+    ]
+    with patch.object(putaway.db, "get_receipt", return_value=_batch_receipt()), \
+         patch.object(putaway.db_v2, "list_putaway_closures", return_value={}), \
+         patch.object(putaway.db_v2, "list_putaway", return_value=[]), \
+         patch.object(putaway, "_current_locations", return_value={}), \
+         patch.object(putaway.db_v2, "save_putaway", side_effect=lambda p: p) as save:
+        out = putaway.confirm_store_batch(receipt_id="r1", items=items, stored_by="u")
+    assert [r["ok"] for r in out] == [True, False, False, False, False]
+    assert [r.get("error") for r in out[1:]] == ["over_store", "not_found", "duplicate_line", "duplicate_line"]
+    save.assert_called_once()
+    assert save.call_args[0][0]["log_id"] == rid and save.call_args[0][0]["qty_stored"] == 2
+
+
+def test_putaway_store_batch_retry_with_same_request_id_does_not_save_twice():
+    rid = "0b5d6c0e-8f3f-4a53-9d1a-6a9d8f0c1111"
+    logs = [{"log_id": rid, "receipt_id": "r1", "line_no": 10, "qty_stored": 5}]
+    with patch.object(putaway.db, "get_receipt", return_value=_batch_receipt()), \
+         patch.object(putaway.db_v2, "list_putaway_closures", return_value={}), \
+         patch.object(putaway.db_v2, "list_putaway", return_value=logs), \
+         patch.object(putaway.db_v2, "save_putaway") as save:
+        out = putaway.confirm_store_batch(receipt_id="r1", items=[{"line_no": 10, "qty_stored": 5, "request_id": rid}])
+    assert out[0]["ok"] and out[0]["duplicate"]
+    save.assert_not_called()
+
+
+def test_putaway_store_batch_location_failure_does_not_block_other_items():
+    err = putaway.HqReceiveError("location_update_failed", "x")
+    with patch.object(putaway.db, "get_receipt", return_value=_batch_receipt()), \
+         patch.object(putaway.db_v2, "list_putaway_closures", return_value={}), \
+         patch.object(putaway.db_v2, "list_putaway", return_value=[]), \
+         patch.object(putaway, "_current_locations", return_value={}), \
+         patch.object(putaway, "_sync_product_location", side_effect=[err, None]), \
+         patch.object(putaway.db_v2, "save_putaway", side_effect=lambda p: p) as save:
+        out = putaway.confirm_store_batch(receipt_id="r1", items=[
+            {"line_no": 10, "qty_stored": 1, "location1": "Z"}, {"line_no": 20, "qty_stored": 1, "location1": "Y"}])
+    assert [r["ok"] for r in out] == [False, True]
+    assert save.call_count == 1
+
+
+def test_putaway_page_has_batch_select_ui():
+    from app.routers.hq_putaway import _PAGE_HTML as html
+
+    for token in ('id="selall"', 'id="sbtn"', "store-batch", "position:sticky", "askMissingPhoto", "snapshot()"):
+        assert token in html

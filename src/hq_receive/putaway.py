@@ -279,16 +279,90 @@ def confirm_store(*, receipt_id: str, line_no: int, qty_stored: float,
     })
 
 
+def _request_id(item: dict[str, Any]) -> str:
+    """Client idempotency key; only a valid UUID is usable as putaway_logs.log_id."""
+    import uuid
+
+    try:
+        return str(uuid.UUID(str(item.get("request_id") or "").strip()))
+    except ValueError:
+        return ""
+
+
 def confirm_store_batch(*, receipt_id: str, items: list[dict[str, Any]], stored_by: str = "") -> list[dict[str, Any]]:
-    results = []
-    for item in items or []:
-        results.append(confirm_store(
-            receipt_id=receipt_id,
-            line_no=int(item.get("line_no") or 0),
-            qty_stored=float(item.get("qty_stored") or 0),
-            location1=item.get("location1"),
-            stored_by=stored_by,
-        ))
+    """Store several lines of one receipt; returns one result per item, in request order.
+
+    Every item is validated first (line exists, qty > 0, within remaining qty, no duplicate
+    line in the request); only valid items are written, so one bad line never blocks the rest.
+    An item may carry ``request_id``: a retry with an id already logged is reported as
+    ``duplicate`` without writing again. Receipt-level problems still raise HqReceiveError.
+    """
+    receipt = db.get_receipt(receipt_id)
+    if str(receipt.get("status") or "") != "confirmed":
+        raise HqReceiveError("not_confirmed", "รับเข้าแล้วยังไม่ confirm")
+    if str(receipt_id) in db_v2.list_putaway_closures():
+        raise HqReceiveError("putaway_closed", "ปิดงานจัดเก็บบิลนี้แล้ว")
+    lines = {int(ln.get("line_no") or 0): ln for ln in receipt.get("lines") or []}
+    logs = db_v2.list_putaway(receipt_id=receipt_id)
+    logged_ids = {str(lg.get("log_id")) for lg in logs if lg.get("log_id")}
+    stored = _stored_for_receipt(receipt_id)
+
+    results: list[dict[str, Any]] = [{} for _ in items or []]
+    plan: list[tuple[int, dict[str, Any], dict[str, Any], float]] = []
+    seen: set[int] = set()
+    for idx, item in enumerate(items or []):
+        try:
+            line_no = int(item.get("line_no") or 0)
+            qty = float(item.get("qty_stored") or 0)
+        except (TypeError, ValueError):
+            results[idx] = {"line_no": item.get("line_no"), "ok": False, "error": "bad_qty",
+                            "message": "ข้อมูลรายการไม่ถูกต้อง"}
+            continue
+        res: dict[str, Any] = {"line_no": line_no, "ok": False}
+        results[idx] = res
+        req_id = _request_id(item)
+        if req_id and req_id in logged_ids:
+            res.update(ok=True, duplicate=True, qty_stored=qty)
+            continue
+        target = lines.get(line_no)
+        if line_no in seen:
+            res.update(error="duplicate_line", message="มีรายการนี้ซ้ำในคำขอเดียวกัน")
+        elif not target:
+            res.update(error="not_found", message="ไม่พบรายการที่บรรทัดนี้")
+        elif qty <= 0:
+            res.update(error="bad_qty", message="จำนวนจัดเก็บต้องมากกว่า 0")
+        elif stored.get((receipt_id, line_no), 0.0) + qty > _storable_for_line(target) + 1e-9:
+            res.update(error="over_store", message="จำนวนจัดเก็บเกินยอดค้างจัดเก็บ")
+        else:
+            plan.append((idx, item, target, qty))
+        seen.add(line_no)
+
+    for idx, item, target, qty in plan:
+        res = results[idx]
+        bcode = str(target.get("bcode") or "")
+        try:
+            if str(item.get("location1") or "").strip():
+                loc = _parts9.normalize_location1(item.get("location1")) or None
+                _sync_product_location(bcode, loc or "")
+            else:
+                loc = (_current_locations([bcode]).get(bcode.strip()) or target.get("location1") or "")[:10] or None
+            payload = {
+                "receipt_id": str(receipt_id),
+                "line_no": res["line_no"],
+                "bcode": bcode,
+                "qty_stored": qty,
+                "location1": loc,
+                "stored_by": (stored_by or "")[:80],
+                "note": None,
+            }
+            req_id = _request_id(item)
+            if req_id:
+                payload["log_id"] = req_id
+            res.update(ok=True, qty_stored=qty, log=db_v2.save_putaway(payload))
+        except HqReceiveError as exc:
+            res.update(error=exc.code, message=exc.message)
+        except Exception as exc:  # noqa: BLE001 - report per item, keep storing the others
+            res.update(error="server_error", message=str(exc))
     return results
 
 

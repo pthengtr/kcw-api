@@ -181,17 +181,97 @@ function showList(){
   document.getElementById('listWrap').style.display='';
   load().catch(e=>{document.getElementById('list').innerHTML='<div class="panel">'+esc(e.message||String(e))+'</div>';});
 }
-async function openReceipt(rid){
+function snapshot(){
+  const m={};
+  document.querySelectorAll('#detail .ln').forEach(ln=>{
+    const q=ln.querySelector('.q');if(!q)return;
+    m[ln.dataset.line]={q:q.value,loc:ln.querySelector('.loc').value,sel:ln.querySelector('.sel').checked};
+  });
+  return m;
+}
+function resultHtml(results){
+  if(!results||!results.length)return '';
+  const ok=results.filter(r=>r.ok),bad=results.filter(r=>!r.ok);
+  const nm=r=>esc(r.bcode||'')+' (บรรทัด '+esc(r.line_no)+')';
+  return `<div class="panel" id="bres"><b>ผลการจัดเก็บ: สำเร็จ ${ok.length} · ไม่สำเร็จ ${bad.length}</b>`
+    +ok.map(r=>`<div style="color:#15803d;font-size:13px">✓ ${nm(r)} เก็บ ${fq(r.qty_stored)}${r.duplicate?' (บันทึกไว้แล้ว ไม่บันทึกซ้ำ)':''}</div>`).join('')
+    +bad.map(r=>`<div style="color:#b91c1c;font-size:13px">✗ ${nm(r)} ${esc(r.message||r.error||'ไม่สำเร็จ')}</div>`).join('')+`</div>`;
+}
+function syncSel(){
+  const all=[...document.querySelectorAll('#detail .ln .sel')],on=all.filter(x=>x.checked);
+  const sa=document.getElementById('selall'),sc=document.getElementById('selcnt'),sb=document.getElementById('sbtn');
+  if(sa){sa.checked=all.length>0&&on.length===all.length;sa.indeterminate=on.length>0&&on.length<all.length;}
+  if(sc)sc.textContent=on.length;
+  if(sb){sb.textContent='จัดเก็บรายการที่เลือก ('+on.length+')';sb.disabled=on.length===0||BATCH.busy;}
+}
+const BATCH={busy:false,pend:{}};
+function newId(){return (crypto&&crypto.randomUUID)?crypto.randomUUID():'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const r=Math.random()*16|0;return (c==='x'?r:(r&3|8)).toString(16);});}
+function askMissingPhoto(n,total){
+  return new Promise(res=>{
+    const o=document.createElement('div');
+    o.style.cssText='position:fixed;inset:0;z-index:10070;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;padding:16px';
+    o.innerHTML=`<div class="panel" style="max-width:340px;margin:0"><b>มี ${n} จาก ${total} รายการที่เลือกยังไม่มีรูปสินค้า</b><p style="font-size:13px;color:#475569">กลับไปเพิ่มรูป หรือจัดเก็บต่อโดยไม่มีรูปก็ได้</p><div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="pbtn alt" data-a="back" style="padding:9px 12px">กลับไปเพิ่มรูป</button><button type="button" data-a="go">จัดเก็บต่อ</button></div></div>`;
+    o.addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('button[data-a]');if(!a)return;o.remove();res(a.dataset.a==='go');});
+    document.body.appendChild(o);
+  });
+}
+async function storeSelected(){
+  if(BATCH.busy)return;
+  const box=document.getElementById('detail'),rid=box.dataset.rid;
+  const lns=[...box.querySelectorAll('.ln')].filter(ln=>{const c=ln.querySelector('.sel');return c&&c.checked;});
+  if(!lns.length)return;
+  const missing=lns.filter(ln=>!ln.querySelector('.ph img'));
+  if(missing.length){
+    const go=await askMissingPhoto(missing.length,lns.length);
+    if(!go){missing[0].scrollIntoView({behavior:'smooth',block:'center'});return;}
+  }
+  BATCH.busy=true;syncSel();
+  const items=lns.map(ln=>{
+    const line_no=parseInt(ln.dataset.line,10),qty_stored=parseFloat(ln.querySelector('.q').value)||0,location1=ln.querySelector('.loc').value||null;
+    const sig=qty_stored+'|'+(location1||''),p=BATCH.pend[rid+':'+line_no];
+    const request_id=(p&&p.sig===sig)?p.id:newId();
+    BATCH.pend[rid+':'+line_no]={sig,id:request_id};
+    return {line_no,qty_stored,location1,request_id};
+  });
+  try{
+    const j=await api('/receipts/'+encodeURIComponent(rid)+'/store-batch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items})});
+    const keep=snapshot(),results=(j.results||[]).map(r=>{
+      const ln=box.querySelector('.ln[data-line="'+r.line_no+'"]');
+      if(r.ok){delete BATCH.pend[rid+':'+r.line_no];delete keep[r.line_no];}
+      return {...r,bcode:ln?ln.dataset.bcode:''};
+    });
+    BATCH.busy=false;
+    await openReceipt(rid,keep,results);
+  }catch(e){BATCH.busy=false;syncSel();alert(e.message||e);}
+}
+async function openReceipt(rid,keep,results){
   const box=document.getElementById('detail');
+  keep=keep||{};
   box.style.display='';document.getElementById('listWrap').style.display='none';
-  box.innerHTML='<div class="panel">กำลังโหลด...</div>';
+  if(!results)box.innerHTML='<div class="panel">กำลังโหลด...</div>';
   try{
     const d=await api('/receipts/'+encodeURIComponent(rid));
     const rc=d.receipt||{};
-    const rows=(d.lines||[]).filter(l=>String(l.status||'ok').toLowerCase()!=='hold'&&(l.storable_qty||0)>0).map(l=>`<div class="panel ln" data-line="${esc(l.line_no)}" data-bcode="${esc(l.bcode)}"><div style="display:flex;gap:10px;align-items:flex-start"><div class="ph" style="flex:0 0 84px;text-align:center">${photoHtml(l.photo)}</div><div style="flex:1;min-width:0"><b>${esc(l.bcode)}</b> ${esc(l.descr)}</div></div><div style="height:6px"></div>เก็บแล้ว ${l.stored_qty} / ${l.storable_qty} · เหลือ ${l.remaining_qty}`+(l.remaining_qty>0&&!d.closure?`<div style="margin-top:8px"><input class="q" type="number" min="0" step="any" value="${l.remaining_qty}" style="width:80px;padding:8px"/> <input class="loc" maxlength="10" placeholder="ตำแหน่ง (กรอกถ้ายังไม่มี)" value="${esc(l.location1)}" style="width:140px;padding:8px"/> <button class="st">จัดเก็บ</button></div>`:' · ✓')+`</div>`).join('');
-    box.innerHTML=`<div class="panel"><button id="back">← กลับ</button> <b>${esc(rc.short_id||rid)}</b> ${esc(rc.vendor_name)} · ${esc(String(rc.vendor_billno||'').trim()||rc.pimas_billno)}</div>`+(d.closure?`<div class="panel">ปิดงานแล้ว: ${esc(d.closure.reason)}</div>`:'')+(rows||'<div class="panel">ไม่มีรายการให้จัดเก็บ</div>');
+    const errOf={};(results||[]).forEach(r=>{if(!r.ok)errOf[r.line_no]=r.message||r.error||'ไม่สำเร็จ';});
+    const open=!d.closure;
+    let nsel=0;
+    const rows=(d.lines||[]).filter(l=>String(l.status||'ok').toLowerCase()!=='hold'&&(l.storable_qty||0)>0).map(l=>{
+      const can=l.remaining_qty>0&&open,k=can?(keep[l.line_no]||{}):{};
+      if(can)nsel++;
+      return `<div class="panel ln" data-line="${esc(l.line_no)}" data-bcode="${esc(l.bcode)}"><div style="display:flex;gap:10px;align-items:flex-start">`
+        +(can?`<input type="checkbox" class="sel" aria-label="เลือกรายการ"${k.sel?' checked':''} style="width:20px;height:20px;margin-top:2px"/>`:'')
+        +`<div class="ph" style="flex:0 0 84px;text-align:center">${photoHtml(l.photo)}</div><div style="flex:1;min-width:0"><b>${esc(l.bcode)}</b> ${esc(l.descr)}</div></div><div style="height:6px"></div>เก็บแล้ว ${l.stored_qty} / ${l.storable_qty} · เหลือ ${l.remaining_qty}`
+        +(can?`<div style="margin-top:8px"><input class="q" type="number" min="0" step="any" value="${esc(k.q!=null?k.q:l.remaining_qty)}" style="width:80px;padding:8px"/> <input class="loc" maxlength="10" placeholder="ตำแหน่ง (กรอกถ้ายังไม่มี)" value="${esc(k.loc!=null?k.loc:l.location1)}" style="width:140px;padding:8px"/> <button class="st">จัดเก็บ</button></div>`:' · ✓')
+        +(errOf[l.line_no]?`<div style="margin-top:6px;font-size:13px;color:#b91c1c">✗ ${esc(errOf[l.line_no])}</div>`:'')+`</div>`;
+    }).join('');
+    box.innerHTML=`<div class="panel"><button id="back">← กลับ</button> <b>${esc(rc.short_id||rid)}</b> ${esc(rc.vendor_name)} · ${esc(String(rc.vendor_billno||'').trim()||rc.pimas_billno)}</div>`+(d.closure?`<div class="panel">ปิดงานแล้ว: ${esc(d.closure.reason)}</div>`:'')+resultHtml(results)
+      +(nsel>0?`<div class="panel"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="selall" style="width:20px;height:20px"/> เลือกทั้งหมด (<span id="selcnt">0</span>/${nsel} รายการที่รอเก็บ)</label></div>`:'')
+      +(rows||'<div class="panel">ไม่มีรายการให้จัดเก็บ</div>')
+      +(nsel>0?`<div id="sbar" style="position:sticky;bottom:0;z-index:5;background:#F6F2EB;padding:8px 0 max(8px,env(safe-area-inset-bottom));border-top:1px solid #dbe3ef"><button type="button" id="sbtn" style="width:100%;padding:13px 14px;font-size:15px" disabled>จัดเก็บรายการที่เลือก (0)</button></div>`:'');
     document.getElementById('back').onclick=showList;
     box.dataset.rid=rid;
+    syncSel();
+    if(results){const br=document.getElementById('bres');if(br)br.scrollIntoView({block:'nearest'});}
   }catch(e){
     box.innerHTML='<div class="panel"><button id="back">← กลับ</button> '+esc(e.message||e)+'</div>';
     document.getElementById('back').onclick=showList;
@@ -200,6 +280,8 @@ async function openReceipt(rid){
 document.addEventListener('change',ev=>{
   const t=ev.target;
   if(t&&t.classList&&t.classList.contains('pf'))uploadPhoto(t);
+  else if(t&&t.id==='selall'){document.querySelectorAll('#detail .ln .sel').forEach(x=>{x.checked=t.checked;});syncSel();}
+  else if(t&&t.classList&&t.classList.contains('sel'))syncSel();
 });
 document.addEventListener('click',async ev=>{
   const t=ev.target;
@@ -209,10 +291,12 @@ document.addEventListener('click',async ev=>{
     st.disabled=true;
     try{
       await api('/receipts/'+encodeURIComponent(rid)+'/store',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({line_no:parseInt(ln.dataset.line,10),qty_stored:parseFloat(ln.querySelector('.q').value)||0,location1:ln.querySelector('.loc').value||null})});
-      await openReceipt(rid);
+      const keep=snapshot();delete keep[ln.dataset.line];
+      await openReceipt(rid,keep);
     }catch(e){alert(e.message||e);st.disabled=false;}
     return;
   }
+  if(t&&t.id==='sbtn'){storeSelected();return;}
   const tab=t.closest&&t.closest('.card');
   if(tab){Q.tab=tab.dataset.tab;render();return;}
   const sh=t.closest&&t.closest('th[data-sort]');
@@ -311,7 +395,13 @@ def api_store_batch(request: Request, receipt_id: str, body: StoreBatchBody):
     if err is not None:
         return err
     try:
-        return {"stored": putaway.confirm_store_batch(receipt_id=receipt_id, items=body.items, stored_by=_hr._actor(ident))}
+        results = putaway.confirm_store_batch(receipt_id=receipt_id, items=body.items, stored_by=_hr._actor(ident))
+        return {
+            "stored": [r["log"] for r in results if r.get("ok") and r.get("log")],
+            "results": results,
+            "ok_count": sum(1 for r in results if r.get("ok")),
+            "failed_count": sum(1 for r in results if not r.get("ok")),
+        }
     except Exception as exc:
         return _err(exc)
 
