@@ -141,3 +141,19 @@ def test_recent_senders_distinct_and_optional():
     _receive(token="tok-dddddddd", note="บริษัท ก", photos=[_photo(b"d")])
     senders = transport.recent_senders()["senders"]
     assert len(senders) == 2 and {s.casefold() for s in senders} == {"kerry", "บริษัท ก"}
+
+
+def test_hundred_photos_per_round_in_batches():
+    assert transport.MAX_PHOTOS == 100
+    first = _receive(photos=[_photo(b"p%03d" % i) for i in range(8)])
+    rid = first["round_id"]
+    for start in range(8, 100, 8):
+        r = transport.add_photos(rid, photos=[_photo(b"p%03d" % i) for i in range(start, min(start + 8, 100))])
+    assert r["photo_count"] == 100
+    # a retried batch of already-attached photos is not counted against the limit
+    assert transport.add_photos(rid, photos=[_photo(b"p000")])["photo_count"] == 100
+    with pytest.raises(HqReceiveError) as e:
+        transport.add_photos(rid, photos=[_photo(b"extra")])
+    assert e.value.code == "too_many_photos"
+    with pytest.raises(HqReceiveError):
+        _receive(token="tok-too-many", photos=[_photo(b"x%03d" % i) for i in range(101)])
