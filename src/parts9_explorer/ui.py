@@ -2041,11 +2041,16 @@ function closeManageDlg() {
 }
 async function openManageDlg(p, idx) {
   const site = rowSite(p);
+  // Central product data (name / numbers / prices / note / extra numbers) always comes from HQ;
+  // only the location (and L / QTYGET / รอสั่ง) belong to the selected branch.
   // Search rows lack the full note / extra numbers — load detail first so saving can't blank them.
-  if (p.remarks_text === undefined) {
+  let central = p;
+  if (site !== "hq" || p.remarks_text === undefined) {
     try {
-      const d = await apiJson("/parts9/api/product/"+encodeURIComponent(p.bcode)+"?site="+encodeURIComponent(site));
-      if (d.product) {
+      const d = await apiJson("/parts9/api/product/"+encodeURIComponent(p.bcode)+"?site=hq");
+      if (!d.product) throw new Error("ไม่พบสินค้า "+p.bcode+" ใน HQ");
+      central = d.product;
+      if (site === "hq") {
         p = Object.assign({}, p, d.product);
         if (idx != null && ITEMS[idx]) ITEMS[idx] = Object.assign({}, ITEMS[idx], d.product);
       }
@@ -2054,13 +2059,24 @@ async function openManageDlg(p, idx) {
       return;
     }
   }
+  let siteLoc = p.location1;
+  if (siteLoc === undefined && site !== "hq") {
+    try {
+      const d = await apiJson("/parts9/api/product/"+encodeURIComponent(p.bcode)+"?site="+encodeURIComponent(site));
+      siteLoc = d.product ? d.product.location1 : "";
+    } catch (e) {
+      alert("โหลดที่เก็บ "+site.toUpperCase()+" ไม่สำเร็จ: " + (e.message || ""));
+      return;
+    }
+  }
+  p = Object.assign({}, central, {location1: siteLoc != null ? siteLoc : "", site: site});
   closeManageDlg();
   const dlg = document.createElement("div");
   dlg.id = "manageProductDlg";
   dlg.className = "dlg-backdrop";
   dlg.innerHTML = "<div class='dlg' role='dialog' aria-label='จัดการสินค้า' style='width:min(40rem,100%)'>"
     +"<h2 id='manageTitle'>จัดการสินค้า · "+esc(site.toUpperCase())+"</h2>"
-    +"<div class='pf-hint' style='margin:-.2rem 0 .4rem'>รหัส "+esc(p.bcode)+" · บันทึกลงสาขา "+esc(site.toUpperCase())+" เท่านั้น</div>"
+    +"<div class='pf-hint' style='margin:-.2rem 0 .4rem'>รหัส "+esc(p.bcode)+" · ที่เก็บบันทึกลงสาขา "+esc(site.toUpperCase())+" · ข้อมูลอื่นดึง/บันทึกที่ HQ (เฉพาะช่องที่แก้)</div>"
     +productFormHtml("mp", {mode: "edit", photosHtml: renderPhotoManage(p)})
     +"<div class='edit-actions'><button type='button' class='primary' id='saveEdit'>บันทึกข้อมูล</button>"
     +"<button type='button' id='cancelEdit'>ปิด</button></div>"
@@ -2147,28 +2163,28 @@ function wireManageDlg(p, idx) {
   const saveEdit = $("saveEdit");
   if (saveEdit) saveEdit.onclick = async () => {
     setEditMsg("editMsg", "กำลังบันทึก…", true);
-    const body = {
-      site: site,
-      descr: pfVal("mp", "Descr"),
-      pcode: pfVal("mp", "Pcode"),
-      mcode: pfVal("mp", "Mcode"),
-      brand: pfVal("mp", "Brand"),
-      model: pfVal("mp", "Model"),
-      location1: pfVal("mp", "Loc"),
-      code1: pfVal("mp", "Code1"),
-    };
-    const price = pfVal("mp", "Price1");
-    if (price !== "") body.price1 = Number(price);
-    // PRICE2–5 keep their slot: filled → set, cleared → null (only if it had a value).
-    for (let n = 2; n <= 5; n++) {
+    // Only fields the user actually changed are sent (values were loaded from HQ, location from
+    // this branch), so a save can never overwrite central data with a stale or branch-specific copy.
+    const body = {site: site};
+    const orig = pfValuesForEdit(p);
+    const same = (a, b) => String(a == null ? "" : a).trim() === String(b == null ? "" : b).trim();
+    [["descr","Descr"],["pcode","Pcode"],["mcode","Mcode"],["brand","Brand"],["model","Model"],
+     ["location1","Loc"],["code1","Code1"]].forEach(([k, f]) => {
+      const v = pfVal("mp", f);
+      if (!same(v, orig[k])) body[k] = v;
+    });
+    // PRICE1–5: filled + changed → set, cleared → null (only if it had a value).
+    for (let n = 1; n <= 5; n++) {
       const raw = pfVal("mp", "Price"+n);
-      if (raw !== "") body["price"+n] = Number(raw);
-      else if (priceSlotHas(p, n)) body["price"+n] = null;
+      const had = orig["price"+n];
+      const hadVal = had != null && had !== "";
+      if (raw !== "") { if (!hadVal || Number(raw) !== Number(had)) body["price"+n] = Number(raw); }
+      else if (hadVal && n > 1) body["price"+n] = null;
     }
     const remarks = (($("mpRemarks")||{}).value || "").trim();
     if (remarks !== String(p.remarks_text || "").trim()) body.remarks = remarks;
     const extras = pfExtras("mp");
-    const norms = [normPartNo(body.pcode), normPartNo(body.mcode)].filter(Boolean);
+    const norms = [normPartNo(pfVal("mp", "Pcode")), normPartNo(pfVal("mp", "Mcode"))].filter(Boolean);
     const seen = new Set(norms);
     for (const x of extras) {
       const k = normPartNo(x);
@@ -2180,7 +2196,11 @@ function wireManageDlg(p, idx) {
       seen.add(k);
     }
     if (JSON.stringify(extras) !== JSON.stringify((p.extra_numbers || []).filter(Boolean))) body.extra_numbers = extras;
-    if (CAN_SEE_COST && pfVal("mp", "Cost") !== "") body.cost = Number(pfVal("mp", "Cost"));
+    if (CAN_SEE_COST && pfVal("mp", "Cost") !== "" && Number(pfVal("mp", "Cost")) !== Number(p.costlast || 0)) body.cost = Number(pfVal("mp", "Cost"));
+    if (Object.keys(body).length === 1) {
+      setEditMsg("editMsg", "ยังไม่ได้แก้ข้อมูลช่องใด", false);
+      return;
+    }
     try {
       await apiJson("/parts9/api/products/"+encodeURIComponent(bcode), {
         method: "PUT", headers: {"Content-Type":"application/json"},
@@ -2191,6 +2211,11 @@ function wireManageDlg(p, idx) {
       refreshProductDetail(bcode, idx, {keepHist: true});
     } catch (e) {
       setEditMsg("editMsg", e.message || "บันทึกไม่สำเร็จ", false);
+      // Part of the save went through: tell the user explicitly and refresh what did change.
+      if (e.body && e.body.partial) {
+        alert(e.message);
+        refreshProductDetail(bcode, idx, {keepHist: true});
+      }
     }
   };
   document.querySelectorAll("#manageProductDlg [data-upload-slot]").forEach(inp => {

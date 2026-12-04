@@ -167,21 +167,61 @@ def _current_part_numbers(bcode: str, site: str = "hq") -> tuple[str, str]:
     return str(row.get("PCODE") or ""), str(row.get("MCODE") or "")
 
 
+# ICMAS columns that belong to the branch the operator picked. Everything else edited in
+# จัดการสินค้า (ชื่อ / เบอร์ / ราคา / หมายเหตุ / ทุน ...) is central product data: HQ only.
+_SITE_ICMAS_FIELDS = ("location1", "location")
+
+
+def _write_icmas(
+    bcode: str, fields: dict[str, Any], *, site_key: str, actor: str
+) -> dict[str, Any]:
+    try:
+        out = update_product(bcode, fields, actor=actor, site=site_key)
+    except HqReceiveError as exc:
+        raise ExplorerWriteError(exc.code, str(exc)) from exc
+    logger.info(
+        "parts9 explorer update site=%s bcode=%s actor=%s fields=%s",
+        site_key.upper(), (bcode or "").strip().upper(), actor, sorted(fields),
+    )
+    return out
+
+
+def _partial_error(
+    code: str, reason: str, *, saved: list[str], failed: list[str], extra: dict[str, Any] | None = None
+) -> ExplorerWriteError:
+    message = (
+        f"บันทึกสำเร็จบางส่วน — บันทึกแล้ว: {', '.join(saved)}; "
+        f"ยังไม่ได้บันทึก: {', '.join(failed)} ({reason})"
+    )
+    return ExplorerWriteError(
+        code, message, extra={"partial": True, "saved": saved, "failed": failed, **(extra or {})}
+    )
+
+
 def update_product_from_explorer(
     bcode: str, payload: dict[str, Any], *, site: str, actor: str = ""
 ) -> dict[str, Any]:
+    """Save จัดการสินค้า: location goes to ``site``; every other field stays on HQ.
+
+    Callers send only the fields that were actually edited. When the two writes hit different
+    databases (SYP selected) a failure after the first one reports exactly what was saved.
+    """
     from src.parts9_explorer import extra_numbers as extras
 
     site_key = normalize_site(site)
     fields = dict(payload)
     fields.pop("site", None)
     raw_extras = fields.pop("extra_numbers", None)
+    site_fields = {k: fields.pop(k) for k in _SITE_ICMAS_FIELDS if k in fields}
+    if "location1" not in site_fields and "location" in site_fields:
+        site_fields["location1"] = site_fields["location"]
+    site_fields.pop("location", None)
     numbers: list[str] | None = None
     if raw_extras is not None:
         pcode = fields.get("pcode")
         mcode = fields.get("mcode")
         if pcode is None or mcode is None:
-            cur_p, cur_m = _current_part_numbers((bcode or "").strip().upper(), site_key)
+            cur_p, cur_m = _current_part_numbers((bcode or "").strip().upper(), "hq")
             pcode = cur_p if pcode is None else pcode
             mcode = cur_m if mcode is None else mcode
         try:
@@ -190,25 +230,38 @@ def update_product_from_explorer(
             raise ExplorerWriteError(exc.code, exc.message) from exc
 
     result: dict[str, Any] = {}
-    if fields or numbers is None:
+    saved: list[str] = []
+    if site_key == "hq":
+        fields.update(site_fields)
+        site_fields = {}
+    if fields or (not site_fields and numbers is None):
+        result = _write_icmas(bcode, fields, site_key="hq", actor=actor)
+        saved.append("ข้อมูลสินค้า (HQ)")
+    if site_fields:
         try:
-            result = update_product(bcode, fields, actor=actor, site=site_key)
-        except HqReceiveError as exc:
-            raise ExplorerWriteError(exc.code, str(exc)) from exc
-        logger.info(
-            "parts9 explorer update site=%s bcode=%s actor=%s fields=%s",
-            site_key.upper(), (bcode or "").strip().upper(), actor, sorted(fields),
-        )
+            site_result = _write_icmas(bcode, site_fields, site_key=site_key, actor=actor)
+        except ExplorerWriteError as exc:
+            if not saved:
+                raise
+            raise _partial_error(
+                exc.code, exc.message, saved=saved, failed=[f"ที่เก็บ ({site_key.upper()})"]
+            ) from exc
+        saved.append(f"ที่เก็บ ({site_key.upper()})")
+        if result:
+            result["location1"] = site_result.get("location1", "")
+        else:
+            result = site_result
     if numbers is not None:
         code = str(result.get("bcode") or bcode or "").strip().upper()
         try:
             result["extra_numbers"] = extras.replace_extra_numbers(code, numbers, actor=actor)
         except Exception as exc:
-            raise ExplorerWriteError(
-                "extra_numbers_failed",
-                ("บันทึกข้อมูลสินค้าแล้ว แต่" if result else "")
-                + f"บันทึกเบอร์เพิ่มเติมไม่สำเร็จ: {exc}",
-            ) from exc
+            reason = f"บันทึกเบอร์เพิ่มเติมไม่สำเร็จ: {exc}"
+            if saved:
+                raise _partial_error(
+                    "extra_numbers_failed", reason, saved=saved, failed=["เบอร์เพิ่มเติม"]
+                ) from exc
+            raise ExplorerWriteError("extra_numbers_failed", reason) from exc
     result["site"] = site_key.upper()
     return result
 
