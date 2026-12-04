@@ -593,15 +593,15 @@ def delete_extra_waiting_draft(bcode: str) -> dict[str, Any]:
     return {"bcode": code, "deleted": True}
 
 
-def update_product_qtymin(bcode: str, qtymin: Any) -> dict[str, Any]:
-    """Set HQ ICMAS.QTYMIN (L) to a positive reorder point. L-1 stays on นำออก."""
+def update_product_qtymin(bcode: str, qtymin: Any, *, site: str = "hq") -> dict[str, Any]:
+    """Set ICMAS.QTYMIN (L) to a positive reorder point (HQ unless ``site``). L-1 stays on นำออก."""
     settings = get_hq_po_settings()
     if not settings.stamp_enabled:
         raise HqPoError(
             "stamp_disabled",
             "ยังไม่เปิด HQ_PO_ICLOW_STAMP_ENABLED จึงยังแก้สต็อกต่ำไม่ได้",
         )
-    return update_qtymin_icmas(bcode, qtymin)
+    return update_qtymin_icmas(bcode, qtymin, site=site)
 
 
 def _apply_confirm_qtymin(lines: list[dict[str, Any]]) -> None:

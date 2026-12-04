@@ -1,6 +1,6 @@
 # PARTS9 Explorer
 
-Search / detail UI on `:8788` (`kcw-parts9-explorer`). Product discovery is read-mostly; write surfaces below edit **HQ (KSS)** only so waiting rows show up in hq-po.
+Search / detail UI on `:8788` (`kcw-parts9-explorer`). Product discovery is read-mostly; write surfaces edit the **branch selected in the UI (HQ or SYP)**; creating a new product is HQ only.
 
 ## Product detail layout
 
@@ -22,11 +22,13 @@ Search / detail UI on `:8788` (`kcw-parts9-explorer`). Product discovery is read
 
 ## Writes (จัดการสินค้า / + สินค้าใหม่ / tab การสั่งซื้อ)
 
+**Branch targeting.** The dialog title shows the branch (`จัดการสินค้า · SYP`). Every edit request (`PUT /products/{bcode}`, `qtymin`, `qtyget`, `waiting`, `PATCH /waiting/{id}`) carries `site` (`hq` / `syp`) in the body and the writer opens that branch's DB (HQ on KSS, SYP on kss-pc). A missing / unknown `site` is refused with `400 bad_site` — there is no default to HQ (that default was the bug: an SYP edit was saved to HQ). ICLOW ids are per-branch, so `PATCH /waiting/{id}` needs the same `site`. `GET /product/{bcode}?site=` returns that branch's open `waiting` row. Not per branch (shared by BCODE): เบอร์เพิ่มเติม (Supabase `catalog.product_extra_numbers`) and photos. Every explorer ICMAS update logs `site / bcode / actor / fields`. To check data saved to the wrong branch before the fix, run `python scripts/audit_parts9_site_edits.py <BCODE ...>` (read-only HQ vs SYP comparison).
+
 | Action | Route | Backend | Flag |
 |--------|-------|---------|------|
 | Create ICMAS | `POST /parts9/api/products` | `hq_receive.icmas_create.create_product` | `HQ_RECEIVE_PIMAS_WRITE_ENABLED` |
 | Update master | `PUT /parts9/api/products/{bcode}` | `update_product` | same |
-| Edit L | `POST /parts9/api/products/{bcode}/qtymin` | `hq_po.update_qtymin` | `HQ_PO_ICLOW_STAMP_ENABLED` |
+| Edit L | `POST /parts9/api/products/{bcode}/qtymin` | `hq_po.update_qtymin(site=)` | `HQ_PO_ICLOW_STAMP_ENABLED` |
 | Edit QTYGET | `POST /parts9/api/products/{bcode}/qtyget` | Explorer writer | stamp |
 | Put in รอสั่ง | `POST /parts9/api/products/{bcode}/waiting` | `force_insert_waiting_iclow` → ICLOW `ORDERED='N'` | stamp |
 | Edit waiting qty | `PATCH /parts9/api/waiting/{iclow_id}` | ICLOW.QTY (รอสั่ง only) | stamp |

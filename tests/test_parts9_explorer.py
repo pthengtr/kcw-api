@@ -1245,24 +1245,24 @@ def test_put_in_waiting_force_insert_above_l(monkeypatch):
 
     conn = _Conn()
     monkeypatch.setattr(writes_mod, "_require_stamp", lambda **kwargs: None)
-    monkeypatch.setattr(writes_mod, "_engine", lambda: _Engine())
+    monkeypatch.setattr(writes_mod, "_engine", lambda site="hq": _Engine())
     monkeypatch.setattr(
         writes_mod,
         "force_insert_waiting_iclow",
         lambda c, **kw: (setattr(conn, "force_kw", kw) or 777),
     )
     monkeypatch.setattr(writes_mod, "open_iclow_id", lambda c, b: None)
-    monkeypatch.setattr(writes_mod, "_waiting_visible_on_reader", lambda i: True)
+    monkeypatch.setattr(writes_mod, "_waiting_visible_on_reader", lambda i, site="hq": True)
 
-    out = writes_mod.put_in_waiting("03010575")
+    out = writes_mod.put_in_waiting("03010575", site="hq")
     assert out["iclow_id"] == 777
     assert out["qty"] == 1.0  # above L, no lot → 1
     assert conn.force_kw["qtyoh"] == 99.0
 
     # Saved on one server but invisible to the HQ reader must not say "saved".
-    monkeypatch.setattr(writes_mod, "_waiting_visible_on_reader", lambda i: False)
+    monkeypatch.setattr(writes_mod, "_waiting_visible_on_reader", lambda i, site="hq": False)
     try:
-        writes_mod.put_in_waiting("03010575")
+        writes_mod.put_in_waiting("03010575", site="hq")
         assert False, "expected ExplorerWriteError"
     except writes_mod.ExplorerWriteError as exc:
         assert exc.code == "waiting_not_visible"
@@ -1330,11 +1330,11 @@ def test_put_in_waiting_rejects_open_row(monkeypatch):
             return _cm()
 
     monkeypatch.setattr(writes_mod, "_require_stamp", lambda **kwargs: None)
-    monkeypatch.setattr(writes_mod, "_engine", lambda: _Engine())
+    monkeypatch.setattr(writes_mod, "_engine", lambda site="hq": _Engine())
     monkeypatch.setattr(writes_mod, "open_iclow_id", lambda c, b: 42)
 
     try:
-        writes_mod.put_in_waiting("03010575", qty=3)
+        writes_mod.put_in_waiting("03010575", site="hq", qty=3)
         assert False, "expected ExplorerWriteError"
     except ExplorerWriteError as exc:
         assert exc.code == "already_open"
@@ -1388,9 +1388,9 @@ def test_update_waiting_qty_only_to_order(monkeypatch):
             return _cm()
 
     monkeypatch.setattr(writes_mod, "_require_stamp", lambda **kwargs: None)
-    monkeypatch.setattr(writes_mod, "_engine", lambda: _Engine())
-    out = writes_mod.update_waiting_qty(9, 8)
-    assert out == {"iclow_id": 9, "bcode": "03010575", "qty": 8.0}
+    monkeypatch.setattr(writes_mod, "_engine", lambda site="hq": _Engine())
+    out = writes_mod.update_waiting_qty(9, 8, site="hq")
+    assert out == {"iclow_id": 9, "site": "HQ", "bcode": "03010575", "qty": 8.0}
     assert updates["qty"] == 8.0
     assert updates["amount"] == 80.0
 
@@ -1429,8 +1429,8 @@ def test_update_qtyget_sets_value(monkeypatch):
             return _cm()
 
     monkeypatch.setattr(writes_mod, "_require_stamp", lambda **kwargs: None)
-    monkeypatch.setattr(writes_mod, "_engine", lambda: _Engine())
-    out = writes_mod.update_qtyget("03010575", 12)
+    monkeypatch.setattr(writes_mod, "_engine", lambda site="hq": _Engine())
+    out = writes_mod.update_qtyget("03010575", 12, site="hq")
     assert out["bcode"] == "03010575"
     assert out["qtyget"] == 12.0
 
@@ -1683,7 +1683,7 @@ def test_update_from_explorer_validates_and_saves_extra_numbers(monkeypatch):
 
     saved: dict = {}
     monkeypatch.setattr(
-        writes, "update_product", lambda bcode, fields, actor="": saved.setdefault("fields", fields) and {"bcode": bcode}
+        writes, "update_product", lambda bcode, fields, actor="", site="hq": saved.setdefault("fields", fields) and {"bcode": bcode}
     )
     monkeypatch.setattr(
         "src.parts9_explorer.extra_numbers.replace_extra_numbers",
@@ -1691,17 +1691,17 @@ def test_update_from_explorer_validates_and_saves_extra_numbers(monkeypatch):
     )
     with pytest.raises(writes.ExplorerWriteError) as exc:
         writes.update_product_from_explorer(
-            "1501", {"pcode": "P-1", "mcode": "M-1", "extra_numbers": ["X1", "x-1"]}
+            "1501", {"pcode": "P-1", "mcode": "M-1", "extra_numbers": ["X1", "x-1"]}, site="hq"
         )
     assert exc.value.code == "duplicate_part_no"
     with pytest.raises(writes.ExplorerWriteError):
         writes.update_product_from_explorer(
-            "1501", {"pcode": "P-1", "mcode": "M-1", "extra_numbers": ["p1"]}
+            "1501", {"pcode": "P-1", "mcode": "M-1", "extra_numbers": ["p1"]}, site="hq"
         )
     assert "fields" not in saved  # nothing written when validation fails
 
     out = writes.update_product_from_explorer(
-        "1501", {"pcode": "P-1", "mcode": "M-1", "extra_numbers": ["X1", "Y2"]}
+        "1501", {"pcode": "P-1", "mcode": "M-1", "extra_numbers": ["X1", "Y2"]}, site="hq"
     )
     assert saved["fields"] == {"pcode": "P-1", "mcode": "M-1"}
     assert saved["extras"] == ("1501", ["X1", "Y2"])
@@ -1715,12 +1715,12 @@ def test_update_from_explorer_extras_only_skips_icmas(monkeypatch):
         raise AssertionError("ICMAS must not be written")
 
     monkeypatch.setattr(writes, "update_product", boom)
-    monkeypatch.setattr(writes, "_current_part_numbers", lambda code: ("", ""))
+    monkeypatch.setattr(writes, "_current_part_numbers", lambda code, site="hq": ("", ""))
     monkeypatch.setattr(
         "src.parts9_explorer.extra_numbers.replace_extra_numbers",
         lambda code, nums, actor="", client=None: nums,
     )
-    out = writes.update_product_from_explorer("1501", {"extra_numbers": ["A1"]})
+    out = writes.update_product_from_explorer("1501", {"extra_numbers": ["A1"]}, site="hq")
     assert out["extra_numbers"] == ["A1"]
 
 
@@ -1927,3 +1927,196 @@ def test_create_product_sets_kacc_jourmode_defaults(monkeypatch):
     assert captured["params"]["mcode"] == ""
     assert captured["params"]["code1"] == ""
 
+
+
+# --- จัดการสินค้า: บันทึกตามสาขาที่เลือก (HQ / SYP) -------------------------------------
+
+
+def test_update_product_writes_to_selected_site(monkeypatch):
+    from src.hq_receive import icmas_create as mod
+    from src.hq_receive.guards import HqReceiveError
+
+    engines: list[str] = []
+
+    class _Result:
+        rowcount = 1
+
+        def mappings(self):
+            return self
+
+        def first(self):
+            return {"BCODE": "03011941", "DESCR": "x"}
+
+    class _Conn:
+        def execute(self, sql, params=None):
+            return _Result()
+
+    class _Engine:
+        def begin(self):
+            from contextlib import contextmanager
+
+            @contextmanager
+            def _cm():
+                yield _Conn()
+
+            return _cm()
+
+    monkeypatch.setattr(mod, "_require_write", lambda **kw: None)
+    monkeypatch.setattr(
+        mod, "writer_engine_for_branch", lambda branch: engines.append(branch) or _Engine()
+    )
+    out = mod.update_product("03011941", {"descr": "x"}, site="syp")
+    assert engines == ["syp"] and out["site"] == "SYP"
+    mod.update_product("03011941", {"descr": "x"})  # hq-receive keeps its HQ default
+    assert engines == ["syp", "hq"]
+    with pytest.raises(HqReceiveError) as exc:
+        mod.update_product("03011941", {"descr": "x"}, site="")
+    assert exc.value.code == "bad_site"
+    assert engines == ["syp", "hq"]  # nothing opened for a bad site
+
+
+def test_explorer_writes_refuse_missing_or_unknown_site(monkeypatch):
+    from src.parts9_explorer import writes
+
+    monkeypatch.setattr(writes, "_require_stamp", lambda **kw: None)
+    monkeypatch.setattr(
+        writes, "update_product", lambda *a, **k: (_ for _ in ()).throw(AssertionError("written"))
+    )
+    calls = [
+        lambda s: writes.update_product_from_explorer("1", {"descr": "x"}, site=s),
+        lambda s: writes.update_qtymin_from_explorer("1", 3, site=s),
+        lambda s: writes.update_qtyget("1", 3, site=s),
+        lambda s: writes.put_in_waiting("1", site=s),
+        lambda s: writes.update_waiting_qty(1, 3, site=s),
+    ]
+    for call in calls:
+        for bad in ("", None, "branch9"):
+            with pytest.raises(writes.ExplorerWriteError) as exc:
+                call(bad)
+            assert exc.value.code == "bad_site"
+
+
+def test_explorer_writes_pass_site_through(monkeypatch):
+    from src.parts9_explorer import writes
+
+    seen: dict = {}
+    monkeypatch.setattr(
+        writes,
+        "update_product",
+        lambda bcode, fields, actor="", site="hq": seen.setdefault("update", site) and {"bcode": bcode},
+    )
+    monkeypatch.setattr(
+        writes,
+        "update_product_qtymin",
+        lambda bcode, qtymin, site="hq": seen.setdefault("qtymin", site) and {"bcode": bcode},
+    )
+    out = writes.update_product_from_explorer("03011941", {"descr": "x"}, site="SYP")
+    assert seen["update"] == "syp" and out["site"] == "SYP"
+    out = writes.update_qtymin_from_explorer("03011941", 4, site="syp")
+    assert seen["qtymin"] == "syp" and out["site"] == "SYP"
+
+    engines: list[str] = []
+
+    class _Result:
+        rowcount = 1
+
+        def mappings(self):
+            return self
+
+        def first(self):
+            return {"QTYGET": 1, "QTYMIN": 2, "QTYOH2": 3}
+
+    class _Conn:
+        def execute(self, sql, params=None):
+            return _Result()
+
+    class _Engine:
+        def begin(self):
+            from contextlib import contextmanager
+
+            @contextmanager
+            def _cm():
+                yield _Conn()
+
+            return _cm()
+
+    monkeypatch.setattr(writes, "_require_stamp", lambda **kw: None)
+    monkeypatch.setattr(
+        writes, "writer_engine_for_branch", lambda branch: engines.append(branch) or _Engine()
+    )
+    assert writes.update_qtyget("03011941", 5, site="syp")["site"] == "SYP"
+    assert engines == ["syp"]
+
+
+def test_update_qtymin_targets_site_engine(monkeypatch):
+    from src.hq_po import stamp
+
+    engines: list[str] = []
+
+    class _Result:
+        rowcount = 1
+
+        def mappings(self):
+            return self
+
+        def first(self):
+            return {"QTYGET": 0, "QTYMIN": 4, "QTYOH2": 1}
+
+    class _Conn:
+        def execute(self, sql, params=None):
+            return _Result()
+
+    class _Engine:
+        def begin(self):
+            from contextlib import contextmanager
+
+            @contextmanager
+            def _cm():
+                yield _Conn()
+
+            return _cm()
+
+    monkeypatch.setattr(
+        "src.transfer.writers._engine.writer_engine_for_branch",
+        lambda branch: engines.append(branch) or _Engine(),
+    )
+    stamp.update_qtymin("03011941", 4, site="syp")
+    stamp.update_qtymin("03011941", 4)
+    assert engines == ["syp", "hq"]
+
+
+def test_api_write_routes_require_site(monkeypatch):
+    from app.routers import parts9_explorer as router
+
+    seen: dict = {}
+    monkeypatch.setattr(
+        router,
+        "update_product_from_explorer",
+        lambda bcode, fields, site="", actor="": seen.update(fields=fields, site=site) or {"ok": 1},
+    )
+    monkeypatch.setattr(
+        router,
+        "_require",
+        lambda request: (type("I", (), {"display_name": "t", "line_user_id": "u"})(), None),
+    )
+    body = router.ProductUpdateBody(site="syp", descr="x")
+    assert router.api_update_product(object(), "03011941", body) == {"ok": 1}
+    assert seen == {"fields": {"descr": "x"}, "site": "syp"}
+    # No site in the body → forwarded empty so the writer refuses it.
+    router.api_update_product(object(), "03011941", router.ProductUpdateBody(descr="x"))
+    assert seen["site"] == ""
+
+
+def test_manage_dialog_shows_and_sends_selected_site():
+    html = page(user_name="t", site="syp", probes={}, can_see_cost=True)
+    assert "function rowSite" in html
+    assert "จัดการสินค้า · \"+esc(site.toUpperCase())" in html
+    # Every write the manage dialog / order panel makes carries the branch.
+    for needle in (
+        "body: JSON.stringify({site: site, qtymin: Number(L)})",
+        "body: JSON.stringify({site: site, qtyget: Number(G)})",
+        "const body = {site: site};",
+        "body: JSON.stringify({site: site, qty: Number(($(\"waitQty\")||{}).value)})",
+        "const body = {\n      site: site,\n      descr:",
+    ):
+        assert needle in html, needle

@@ -696,7 +696,7 @@ def get_product(bcode: str, *, site: str):
     try:
         from src.parts9_explorer.writes import lookup_open_waiting
 
-        product["waiting"] = lookup_open_waiting(code)
+        product["waiting"] = lookup_open_waiting(code, site_key)
     except Exception:
         product["waiting"] = None
     return product, None

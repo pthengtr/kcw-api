@@ -202,8 +202,10 @@ def create_product(
     }
 
 
-def update_product(bcode: str, payload: dict[str, Any], *, actor: str = "") -> dict[str, Any]:
-    """Update identity fields on an existing HQ ICMAS row."""
+def update_product(
+    bcode: str, payload: dict[str, Any], *, actor: str = "", site: str = "hq"
+) -> dict[str, Any]:
+    """Update identity fields on an existing ICMAS row of ``site`` (``hq`` default, or ``syp``)."""
     _require_write(action="แก้รหัสสินค้า")
 
     code = str(bcode or payload.get("bcode") or "").strip().upper()
@@ -276,7 +278,11 @@ def update_product(bcode: str, payload: dict[str, Any], *, actor: str = "") -> d
     if not sets:
         raise HqReceiveError("nothing_to_update", "ไม่มีฟิลด์ที่ต้องการแก้")
 
-    engine = writer_engine_for_branch("hq")
+    # Never fall back to HQ for an unknown site: that is how SYP edits landed on HQ.
+    site_key = str(site or "").strip().lower()
+    if site_key not in ("hq", "syp"):
+        raise HqReceiveError("bad_site", "สาขาไม่ถูกต้อง (ต้องเป็น HQ หรือ SYP)")
+    engine = writer_engine_for_branch(site_key)
     try:
         with engine.begin() as conn:
             result = conn.execute(
@@ -290,7 +296,7 @@ def update_product(bcode: str, payload: dict[str, Any], *, actor: str = "") -> d
                 params,
             )
             if result.rowcount < 1:
-                raise HqReceiveError("missing_icmas", f"ไม่พบรหัส {code} ใน ICMAS")
+                raise HqReceiveError("missing_icmas", f"ไม่พบรหัส {code} ใน ICMAS ({site_key.upper()})")
             row = conn.execute(
                 text(
                     """
@@ -315,7 +321,7 @@ def update_product(bcode: str, payload: dict[str, Any], *, actor: str = "") -> d
     except HqReceiveError:
         raise
     except (ProgrammingError, DBAPIError) as exc:
-        hint = transfer_write_permission_hint(exc, branch="hq", tables="ICMAS")
+        hint = transfer_write_permission_hint(exc, branch=site_key, tables="ICMAS")
         if hint:
             raise HqReceiveError(
                 "permission_denied",
@@ -345,4 +351,5 @@ def update_product(bcode: str, payload: dict[str, Any], *, actor: str = "") -> d
         "costlast": costlast if costlast > 0 else None,
         "ui": str(product.get("UI1") or "").strip(),
         "updated_by": (actor or "")[:80],
+        "site": site_key.upper(),
     }

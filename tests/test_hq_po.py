@@ -1864,7 +1864,7 @@ def test_update_qtymin_writes_positive_low_stock(monkeypatch):
     from src.hq_po import stamp
 
     conn = _QtyminConn(after={"QTYGET": 0, "QTYMIN": 8, "QTYOH2": 2})
-    monkeypatch.setattr(stamp, "_engine", lambda: _DismissEngine(conn))
+    monkeypatch.setattr(stamp, "_engine", lambda site="hq": _DismissEngine(conn))
     result = stamp.update_qtymin("A1", 8)
     assert result == {"bcode": "A1", "qtymin": 8.0, "parts9_qty": 6.0}
     updates = [query for query, params in conn.sql if "UPDATE" in query]
