@@ -404,7 +404,7 @@ def test_sticker_pending_lists_waiting_print_receipts_only():
 
 def test_sticker_pending_and_jobs_expose_vendor_billno_for_display():
     hist = [{"receipt_id": "r1", "status": "confirmed", "pimas_billno": "7KC001", "short_id": "s1",
-             "vendor_billno": " INV-9 "}]
+             "vendor_billno": " INV-9 ", "vendor_acctno": "AC01"}]
     receipt = {"receipt_id": "r1", "status": "confirmed",
                "lines": [{"line_no": 1, "bcode": "A", "received_qty": 1, "status": "ok"}]}
     with patch.object(putaway.db, "list_history", return_value=hist), \
@@ -421,6 +421,7 @@ def test_sticker_pending_and_jobs_expose_vendor_billno_for_display():
          patch.object(service.db, "list_history", return_value=hist):
         res = service.sticker_jobs()
     assert res["jobs"][0]["vendor_billno"] == "INV-9"
+    assert res["jobs"][0]["vendor_acctno"] == "AC01"
     assert res["jobs"][0]["pimas_billno"] == "7KC001"
 
 

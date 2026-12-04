@@ -1673,7 +1673,7 @@ function renderStickerPending(){
   }
   const tbl = document.createElement('table');
   tbl.className = 'sticker-tbl';
-  tbl.innerHTML = '<thead><tr><th style="width:2rem"><input type="checkbox" id="pendingSelAll" title="เลือกทั้งหมด"/></th><th>เลขที่บิลเจ้าหนี้</th><th>รหัสบริษัท</th><th class="num">รายการ</th><th></th></tr></thead><tbody></tbody>';
+  tbl.innerHTML = '<thead><tr><th style="width:2rem"><input type="checkbox" id="pendingSelAll" title="เลือกทั้งหมด"/></th><th>รหัสบริษัท</th><th>เลขที่บิลเจ้าหนี้</th><th class="num">รายการ</th><th></th></tr></thead><tbody></tbody>';
   const tb = tbl.querySelector('tbody');
   const selAll = tbl.querySelector('#pendingSelAll');
   const visible = state.stickerPending.filter(stickerMatches);
@@ -1701,8 +1701,8 @@ function renderStickerPending(){
     const checked = state.stickerPendingSel.includes(r.receipt_id);
     row.className = checked || r.receipt_id === state.stickerReceiptId ? 'on' : '';
     row.innerHTML = `<td><input type="checkbox" class="bill-sel" ${checked?'checked':''}/></td>
-      <td class="nowrap"><strong>${esc(stickerBillLabel(r))}</strong></td>
       <td class="nowrap">${esc(r.vendor_acctno||'')}</td>
+      <td class="nowrap"><strong>${esc(stickerBillLabel(r))}</strong></td>
       <td class="num">${r.lines.length}</td>
       <td><div class="acts"><button type="button" class="ghost mini-btn">เลือกบิลนี้</button></div></td>`;
     row.querySelector('.bill-sel').onchange = (e)=>{
@@ -1799,13 +1799,14 @@ function renderStickerJobs(){
   box.insertAdjacentHTML('beforeend', '<div class="meta" style="margin-bottom:6px">กด "พิมพ์ซ้ำ" เพื่อเลือกรายการเดิมกลับมา (ไม่กระทบสต็อก)</div>');
   const tbl = document.createElement('table');
   tbl.className = 'sticker-tbl';
-  tbl.innerHTML = '<thead><tr><th>เลขที่บิลเจ้าหนี้</th><th>วันที่</th><th>การพิมพ์</th><th class="num">แผ่น</th><th class="num">รายการ</th><th>เครื่องพิมพ์</th><th></th></tr></thead><tbody></tbody>';
+  tbl.innerHTML = '<thead><tr><th>รหัสบริษัท</th><th>เลขที่บิลเจ้าหนี้</th><th>วันที่</th><th>การพิมพ์</th><th class="num">แผ่น</th><th class="num">รายการ</th><th>เครื่องพิมพ์</th><th></th></tr></thead><tbody></tbody>';
   const tb = tbl.querySelector('tbody');
   jobs.forEach(j=>{
     const row = document.createElement('tr');
     const nLines = (j.lines||[]).length;
     const jid = String(j.job_id||'');
-    row.innerHTML = `<td class="nowrap"><strong>${esc(stickerBillLabel(j) || '-')}</strong></td>
+    row.innerHTML = `<td class="nowrap">${esc(j.vendor_acctno||'')}</td>
+      <td class="nowrap"><strong>${esc(stickerBillLabel(j) || '-')}</strong></td>
       <td class="nowrap">${esc(isoToDmy(String(j.created_at||'').slice(0,10)) || String(j.created_at||'').slice(0,10))}</td>
       <td><span class="chip" title="${esc(jid)}">${esc(j.action)}</span></td>
       <td class="num">${j.copies||0}</td>
