@@ -259,3 +259,44 @@ def test_credit_note_does_not_double_deduct_line_discount():
     cn = credit_note_lines(saved)
     assert len(cn) == 1 and cn[0]["qty"] == 1
     assert cn[0]["amount"] == 90.0
+
+
+def test_multi_step_line_discount_is_cascading_not_summed():
+    # 2,000 less 1+0.50% -> 1,980.00 -> 1,970.10 (not 1.5% = 1,970.00)
+    out = calc_payload({
+        "vat_mode": "exclusive",
+        "lines": [_line(bill_price=2000, line_discount_type="pct", line_discount_value="1+0.50")],
+    })
+    assert out["lines"][0]["line_total"] == 1970.1
+    assert out["lines"][0]["line_discount_amount"] == 29.9
+    # same result when keyed by the printed line total
+    out = calc_payload({
+        "vat_mode": "exclusive",
+        "lines": [_line(entry_mode="total", line_total=1970.10,
+                        line_discount_type="pct", line_discount_value="1+0.50")],
+    })
+    assert out["lines"][0]["line_discount_amount"] == 29.9
+    assert out["lines"][0]["bill_price"] == pytest.approx(2000.0, abs=0.01)
+    three = calc_payload({
+        "vat_mode": "exclusive",
+        "lines": [_line(bill_price=1000, line_discount_type="pct", line_discount_value="10+5+2")],
+    })
+    assert three["lines"][0]["line_total"] == 837.9  # 900 -> 855 -> 837.90
+
+
+def test_multi_step_line_discount_is_saved_as_keyed():
+    saved = _draft({
+        "vat_mode": "exclusive",
+        "lines": [_line(bill_price=2000, line_discount_type="pct", line_discount_value="1+0.50")],
+    })
+    ln = saved["lines"][0]
+    assert ln["line_discount_text"] == "1+0.50"
+    assert ln["line_discount_value"] == pytest.approx(1.495)
+    assert ln["entry_total_ex_vat"] == 1970.1
+    # plain single discounts stay as before (no text column needed)
+    plain = _draft({
+        "vat_mode": "exclusive",
+        "lines": [_line(bill_price=100, line_discount_type="pct", line_discount_value=10)],
+    })
+    assert "line_discount_text" not in plain["lines"][0]
+    assert plain["lines"][0]["line_discount_value"] == 10

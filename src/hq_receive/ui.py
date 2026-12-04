@@ -1162,7 +1162,7 @@ function renderDraft(){
       <td class="num"><input data-k="received_qty" data-i="${idx}" type="text" inputmode="decimal" value="${ln.received_qty}"/></td>
       <td>${esc(ln.ui||'')}</td>
       <td class="num"><input data-k="bill_price" data-i="${idx}" type="text" inputmode="decimal" placeholder="${esc(ph)}" value="${priceVal}"/></td>
-      <td class="num"><input data-k="disc_value" data-i="${idx}" type="text" inputmode="decimal" style="width:4rem" value="${ln.disc_value||0}"/>
+      <td class="num"><input data-k="disc_value" data-i="${idx}" type="text" inputmode="decimal" style="width:5rem" title="ส่วนลดหลายขั้น เช่น 1+0.50 หรือ 10+5+2 (เลือก %)" value="${esc(String(ln.disc_value||0))}"/>
         <select data-k="disc_type" data-i="${idx}" style="padding:6px 4px;border-radius:8px"><option value="baht" ${ln.disc_type==='baht'?'selected':''}>฿</option><option value="pct" ${ln.disc_type==='pct'?'selected':''}>%</option></select></td>
       <td class="num"><input data-k="line_total" data-i="${idx}" type="text" inputmode="decimal" value="${totalVal}"/></td>
       <td class="num" data-ucost="${idx}">—</td>
@@ -1181,7 +1181,7 @@ function renderDraft(){
     if(k === 'bill_price'){ ln.bill_price = rawNum(inp.value); ln.drv = 'price'; }
     else if(k === 'line_total'){ ln.line_total = rawNum(inp.value); ln.drv = 'total'; }
     else if(k === 'disc_type'){ ln.disc_type = inp.value; }
-    else if(k === 'disc_value'){ ln.disc_value = Math.max(0, numVal(inp.value)); }
+    else if(k === 'disc_value'){ const t = String(inp.value||'').trim(); ln.disc_value = t.includes('+') ? t : Math.max(0, numVal(t)); }  /* "1+0.50" = หลายขั้น เก็บตามที่กรอก */
     else{
       ln[k] = numVal(inp.value);
       ln.qty = Number(ln.bill_qty||0);
@@ -1247,7 +1247,7 @@ function apiLine(ln){
     bill_price: byTotal ? null : Number(ln.bill_price || 0),
     line_total: byTotal ? Number(ln.line_total || 0) : null,
     line_discount_type: ln.disc_type || 'baht',
-    line_discount_value: Number(ln.disc_value || 0),
+    line_discount_value: typeof ln.disc_value === 'string' ? ln.disc_value : Number(ln.disc_value || 0),
   };
 }
 /* ส่วนลดท้ายบิลหลายขั้น: ช่องแรก (billDiscount) + แถวที่เพิ่มด้วยปุ่ม; แต่ละขั้นคิดจากยอดหลังหักขั้นก่อน */
@@ -1536,6 +1536,7 @@ function syncAmendMode(){
 function lineFromReceipt(r, ln){
   const hasInc = ln.entry_total_inc_vat != null, hasEx = ln.entry_total_ex_vat != null;
   const total = hasInc ? ln.entry_total_inc_vat : (hasEx ? ln.entry_total_ex_vat : null);
+  const discText = ln.line_discount_text ? String(ln.line_discount_text) : '';
   const discValue = ln.line_discount_value != null ? ln.line_discount_value : (ln.discount || 0);
   const billQty = ln.bill_qty != null ? Number(ln.bill_qty) : Number(ln.qty||0);
   return {
@@ -1552,7 +1553,7 @@ function lineFromReceipt(r, ln){
     line_total: total != null ? Number(total) : null,
     bill_price: total != null ? null : Number(ln.cost||0),
     disc_type: String(ln.line_discount_type||'').toLowerCase().startsWith('p') ? 'pct' : 'baht',
-    disc_value: Number(discValue||0),
+    disc_value: discText || Number(discValue||0),
   };
 }
 async function startAmend(receiptId){
@@ -2097,6 +2098,7 @@ async function loadHistory(){
 }
 function histQty(n){ return Number(n||0).toLocaleString('th-TH',{maximumFractionDigits:4}); }
 function histLineDiscount(ln){
+  if(ln.line_discount_text) return String(ln.line_discount_text) + (String(ln.line_discount_type||'').toLowerCase().startsWith('p') ? '%' : '');
   const v = Number(ln.line_discount_value != null && ln.line_discount_value !== '' ? ln.line_discount_value : ln.discount || 0);
   if(!v) return '-';
   return String(ln.line_discount_type||'').toLowerCase().startsWith('p') ? histQty(v) + '%' : money(v);

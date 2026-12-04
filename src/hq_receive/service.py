@@ -10,6 +10,8 @@ from src.hq_receive.calc import MAX_NET_ADJUST, VAT_RATE
 
 logger = logging.getLogger(__name__)
 _MARK_CONFIRMED_RETRY_DELAYS = (0.3, 0.8)
+from src.hq_receive.calc import line_discount_effective as calc_line_discount_effective
+from src.hq_receive.calc import line_discount_text as calc_line_discount_text
 from src.hq_receive.calc import line_entry as calc_line_entry
 from src.hq_receive import invoice_ai
 from src.hq_receive import stickers as sticker_svc
@@ -83,7 +85,8 @@ def _normalize_line(
         "cost": float(raw.get("cost") or 0),
         "discount": float(raw.get("discount") or 0),
         "line_discount_type": str(raw.get("line_discount_type") or ""),
-        "line_discount_value": raw.get("line_discount_value", raw.get("discount", 0)),
+        # numeric column = effective value; multi-step text ("1+0.50") kept as keyed
+        "line_discount_value": calc_line_discount_effective(raw),
         "amount": 0.0,
         "entry_total_inc_vat": raw.get("entry_total_inc_vat"),
         "entry_total_ex_vat": raw.get("entry_total_ex_vat"),
@@ -100,13 +103,16 @@ def _normalize_line(
     # Bill-style entry (price/unit or line total, after line discount) is
     # resolved by the calc engine and stored as the bill-basis line total so
     # re-running the calc at confirm time reproduces the same money.
+    disc_text = calc_line_discount_text(raw)
+    if disc_text:
+        # only set for multi-step discounts so plain bills never need the column
+        row["line_discount_text"] = disc_text
     entry = calc_line_entry(raw)
     if entry is not None:
         inclusive = vat_mode == "inclusive"
         row["entry_total_inc_vat"] = entry["total"] if inclusive else None
         row["entry_total_ex_vat"] = None if inclusive else entry["total"]
         row["discount"] = entry["discount"]
-        row["line_discount_value"] = raw.get("line_discount_value", raw.get("discount", 0))
     else:
         row["amount"] = _line_amount(row)
     if not row["bcode"] and status != "hold":
@@ -596,7 +602,7 @@ def _line_snapshot(ln: dict[str, Any]) -> dict[str, Any]:
         total = ln.get("entry_total_ex_vat")
     if total is None:
         total = ln.get("amount")
-    disc = ln.get("line_discount_value", ln.get("discount"))
+    disc = ln.get("line_discount_text") or ln.get("line_discount_value", ln.get("discount"))
     disc = 0 if disc in (None, "") else disc
     return {
         "line_no": ln.get("line_no"),
@@ -607,7 +613,7 @@ def _line_snapshot(ln: dict[str, Any]) -> dict[str, Any]:
         "free_qty": ln.get("free_qty") or 0,
         "ui": ln.get("ui") or "",
         "line_total": total,
-        "line_discount_type": (ln.get("line_discount_type") or "") if float(disc or 0) else "",
+        "line_discount_type": (ln.get("line_discount_type") or "") if (isinstance(disc, str) and disc) or (not isinstance(disc, str) and float(disc or 0)) else "",
         "line_discount_value": disc,
         "unit_cost_4dp": ln.get("unit_cost_4dp", ln.get("cost")),
         "status": ln.get("status") or "ok",

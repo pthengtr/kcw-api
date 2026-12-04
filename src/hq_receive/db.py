@@ -150,7 +150,7 @@ def _line_row(receipt_id: str, line_no: int, line: dict[str, Any]) -> dict[str, 
     bill_qty = line.get("bill_qty")
     received_qty = line.get("received_qty")
     qty = float(line.get("qty") or 0)
-    return {
+    row = {
         "receipt_id": receipt_id,
         "line_no": line_no,
         "iclow_id": line.get("iclow_id"),
@@ -179,6 +179,11 @@ def _line_row(receipt_id: str, line_no: int, line: dict[str, Any]) -> dict[str, 
         "status": line.get("status") or "ok",
         "hold_reason": line.get("hold_reason"),
     }
+    # Multi-step line discount as keyed ("1+0.50"); only sent when used so
+    # bills without it keep working before the column exists.
+    if line.get("line_discount_text"):
+        row["line_discount_text"] = str(line["line_discount_text"])
+    return row
 
 
 def _not_draft(status: str) -> HqReceiveError:

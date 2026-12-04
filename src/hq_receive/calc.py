@@ -56,11 +56,64 @@ def _is_pct(kind: Any) -> bool:
     return str(kind or "").lower() in {"pct", "percent", "%"}
 
 
-def _line_disc_value(line: dict[str, Any]) -> float:
+def parse_discount_steps(raw: Any) -> list[float]:
+    """Split a typed discount like "1+0.50" / "10+5+2%" into numeric steps.
+
+    Blank or unparsable parts count as 0; negatives are clamped to 0.
+    """
+    if raw is None or isinstance(raw, bool):
+        return []
+    if isinstance(raw, (int, float)):
+        return [max(0.0, float(raw))]
+    text = str(raw).replace("%", "").replace(",", "").replace("＋", "+")
+    steps: list[float] = []
+    for part in text.split("+"):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            steps.append(max(0.0, float(part)))
+        except ValueError:
+            steps.append(0.0)
+    return steps
+
+
+def line_discount_steps(line: dict[str, Any]) -> list[float]:
+    """Typed line discount steps (`line_discount_text` wins over the numeric value)."""
+    text = line.get("line_discount_text")
+    if text is not None and str(text).strip() != "":
+        return parse_discount_steps(text)
     raw = line.get("line_discount_value")
     if raw is None or raw == "":
         raw = line.get("discount", 0)
-    return _f(raw)
+    return parse_discount_steps(raw)
+
+
+def line_discount_text(line: dict[str, Any]) -> str:
+    """Discount exactly as keyed when it has more than one step (else "")."""
+    text = line.get("line_discount_text")
+    if text is None or str(text).strip() == "":
+        raw = line.get("line_discount_value")
+        text = raw if isinstance(raw, str) else ""
+    text = str(text).replace("%", "").replace(" ", "").strip()
+    return text if len(parse_discount_steps(text)) > 1 else ""
+
+
+def _pct_factor(steps: list[float]) -> float:
+    """Remaining fraction after successive percentage discounts (1+0.5 -> 0.99*0.995)."""
+    factor = 1.0
+    for s in steps:
+        factor *= 1.0 - min(s, 100.0) / 100.0
+    return factor
+
+
+def line_discount_effective(line: dict[str, Any]) -> float:
+    """Single number for the numeric DB column: combined % (pct) or summed baht."""
+    steps = line_discount_steps(line)
+    kind = line.get("line_discount_type") or line.get("discount_type")
+    if _is_pct(kind):
+        return round((1.0 - _pct_factor(steps)) * 100.0, 6)
+    return sum(steps)
 
 
 def header_discount(
@@ -131,10 +184,18 @@ def header_discount_steps(
 
 def line_discount_amount(line: dict[str, Any], line_gross: float) -> float:
     kind = line.get("line_discount_type") or line.get("discount_type")
-    value = _line_disc_value(line)
+    steps = line_discount_steps(line)
     if _is_pct(kind):
-        return r2(max(0.0, line_gross) * value / 100.0)
-    return r2(value)
+        # Cascading: each step comes off the balance left by the previous one,
+        # rounded to 2dp like the printed bill (2,000 less 1+0.50% = 1,970.10).
+        remaining = max(0.0, line_gross)
+        total = 0.0
+        for s in steps:
+            amount = min(r2(remaining * min(s, 100.0) / 100.0), remaining)
+            remaining = r2(remaining - amount)
+            total += amount
+        return r2(total)
+    return r2(sum(steps))
 
 
 def is_inclusive_vat(vat_mode: str | None, has_vat: bool) -> bool:
@@ -168,14 +229,14 @@ def line_entry(line: dict[str, Any]) -> dict[str, float] | None:
             return None
     qty = max(0.0, _f(line.get("bill_qty", line.get("qty"))))
     kind = line.get("line_discount_type") or line.get("discount_type")
-    value = max(0.0, _line_disc_value(line))
+    steps = line_discount_steps(line)
     if mode == "total":
         total = r2(max(0.0, _f(line.get("line_total"))))
         if _is_pct(kind):
-            pct = min(value, 99.99)
-            disc = r2(total * pct / (100.0 - pct))
+            factor = max(_pct_factor(steps), 0.0001)
+            disc = r2(total / factor - total)
         else:
-            disc = r2(value)
+            disc = r2(sum(steps))
         price = (total + disc) / qty if qty > 0 else 0.0
     else:
         price = max(0.0, _f(line.get("bill_price")))
