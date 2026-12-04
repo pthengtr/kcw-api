@@ -47,7 +47,7 @@ label{display:block;font-size:13px;color:#475467;margin:8px 0 4px}
 <label>ผู้ส่งสินค้า</label>
 <input id="note" list="senders" autocomplete="off" placeholder="ชื่อขนส่ง หรือบริษัทที่มาส่งเอง"/>
 <datalist id="senders"></datalist>
-<label>2. ถ่ายรูป / เลือกรูป (อย่างน้อย 1 รูป)</label>
+<label>2. ถ่ายรูป / เลือกรูป (อย่างน้อย 1 รูป · สูงสุด __MAX__ รูปต่อรอบ)</label>
 <div class="row">
 <button id="btnCam" class="sec" type="button">📷 ถ่ายรูป</button>
 <button id="btnPick" class="sec" type="button">🖼️ เลือกรูป</button>
@@ -56,6 +56,7 @@ label{display:block;font-size:13px;color:#475467;margin:8px 0 4px}
 <input id="pick" type="file" accept="image/*" multiple style="display:none"/>
 <div id="previews" class="grid"></div>
 <div id="count" class="muted" style="margin-top:6px"></div>
+<div id="prog" style="display:none;margin-top:6px"><div style="background:#e5e7eb;border-radius:6px;height:10px;overflow:hidden"><div id="progBar" style="background:#8B632F;height:10px;width:0"></div></div><div id="progTxt" class="muted"></div></div>
 <button id="save" type="button" style="margin-top:10px;width:100%">3. บันทึกรับของ</button>
 <div id="msg" style="margin-top:8px"></div>
 </div>
@@ -75,47 +76,83 @@ function msg(t,ok){const m=$('msg');m.textContent=t||'';m.style.color=ok===false
 function newToken(){return (window.crypto&&crypto.randomUUID)?crypto.randomUUID():('t'+Date.now()+Math.random().toString(16).slice(2));}
 
 /* ---------- new receive draft (kept in memory until saved) ---------- */
-let draft={token:newToken(),items:[]},saving=false,seq=0;
+const MAX_PHOTOS=__MAX__,BATCH=8;
+let draft={token:newToken(),items:[],roundId:null},saving=false,seq=0,busy=false;
+function progress(done,total,label){const p=$('prog');if(total<=0){p.style.display='none';return;}
+  p.style.display='block';$('progBar').style.width=Math.round(done*100/total)+'%';$('progTxt').textContent=label+' '+done+'/'+total+' รูป';}
 async function shrink(file){
   try{
     if(!/^image\/(jpeg|png|webp)$/.test(file.type))return file;
     const bmp=await createImageBitmap(file);
     const s=Math.min(1,1920/Math.max(bmp.width,bmp.height));
-    if(s===1&&file.size<1500000)return file;
+    if(s===1&&file.size<1500000){if(bmp.close)bmp.close();return file;}
     const c=document.createElement('canvas');c.width=Math.round(bmp.width*s);c.height=Math.round(bmp.height*s);
     c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+    if(bmp.close)bmp.close();
     const b=await new Promise(r=>c.toBlob(r,'image/jpeg',0.85));
+    c.width=c.height=0;
     return(b&&b.size<file.size)?b:file;
   }catch(e){return file;}
 }
 function renderDraft(){
-  $('previews').innerHTML=draft.items.map(it=>`<div class="th"><img src="${it.url}" alt=""/><b data-id="${it.id}">×</b></div>`).join('');
-  $('count').textContent=draft.items.length?('รูปที่เลือก '+draft.items.length+' รูป'):'ยังไม่มีรูป';
+  $('previews').innerHTML=draft.items.map(it=>`<div class="th"><img src="${it.url}" alt="" ${it.sent?'style="opacity:.55"':''}/>${it.sent?'<b style="background:#166534;cursor:default">✓</b>':`<b data-id="${it.id}">×</b>`}</div>`).join('');
+  const sent=draft.items.filter(x=>x.sent).length;
+  $('count').textContent=draft.items.length?('รูปที่เลือก '+draft.items.length+'/'+MAX_PHOTOS+' รูป'+(sent?(' · อัปโหลดแล้ว '+sent):'')):'ยังไม่มีรูป (สูงสุด '+MAX_PHOTOS+' รูป)';
 }
 async function addFiles(files){
-  for(const f of files){const b=await shrink(f);
-    draft.items.push({id:++seq,blob:b,name:(f.name||'photo.jpg'),url:URL.createObjectURL(b)});}
-  renderDraft();
+  if(busy||saving)return;
+  const room=MAX_PHOTOS-draft.items.length;
+  if(files.length>room){msg('แนบรูปได้ไม่เกิน '+MAX_PHOTOS+' รูปต่อรอบ — เพิ่มได้อีก '+Math.max(room,0)+' รูป',false);files=files.slice(0,Math.max(room,0));}
+  if(!files.length)return;
+  busy=true;$('save').disabled=true;
+  try{let n=0;
+    for(const f of files){progress(n,files.length,'กำลังบีบอัดรูป');const b=await shrink(f);
+      draft.items.push({id:++seq,blob:b,name:(f.name||'photo.jpg'),url:URL.createObjectURL(b),sent:false});n++;}
+  }finally{busy=false;$('save').disabled=false;progress(0,0);renderDraft();}
 }
 $('btnCam').onclick=()=>$('cam').click();$('btnPick').onclick=()=>$('pick').click();
 for(const id of ['cam','pick'])$(id).onchange=async e=>{const fs=[...e.target.files];e.target.value='';await addFiles(fs);};
 $('previews').onclick=e=>{const id=e.target.dataset&&e.target.dataset.id;if(!id)return;
-  const i=draft.items.findIndex(x=>String(x.id)===id);if(i>=0){URL.revokeObjectURL(draft.items[i].url);draft.items.splice(i,1);renderDraft();}};
-function resetDraft(){draft.items.forEach(x=>URL.revokeObjectURL(x.url));draft={token:newToken(),items:[]};
-  $('boxes').value='';$('note').value='';renderDraft();}
+  const i=draft.items.findIndex(x=>String(x.id)===id);if(i>=0&&!draft.items[i].sent&&!saving){URL.revokeObjectURL(draft.items[i].url);draft.items.splice(i,1);renderDraft();}};
+function lockInputs(on){$('boxes').disabled=on;$('note').disabled=on;}
+function resetDraft(){draft.items.forEach(x=>URL.revokeObjectURL(x.url));draft={token:newToken(),items:[],roundId:null};
+  $('boxes').value='';$('note').value='';lockInputs(false);renderDraft();}
+async function sendBatch(path,batch,extra){
+  for(let attempt=0;;attempt++){
+    try{const fd=new FormData();for(const k in extra)fd.append(k,extra[k]);
+      batch.forEach((it,i)=>fd.append('files',it.blob,it.name||('photo'+i+'.jpg')));
+      return await api(path,{method:'POST',body:fd});
+    }catch(e){if(attempt>=1)throw e;await new Promise(r=>setTimeout(r,1500));}
+  }
+}
 $('save').onclick=async()=>{
   if(saving)return;
   const boxes=$('boxes').value.trim();
   if(boxes===''||Number(boxes)<1){msg('กรุณากรอกจำนวนกล่อง',false);return;}
   if(!draft.items.length){msg('ต้องมีรูปอย่างน้อย 1 รูป',false);return;}
-  saving=true;$('save').disabled=true;msg('กำลังบันทึก... อย่าปิดหน้านี้');
+  if(busy)return;
+  saving=true;$('save').disabled=true;
+  const total=draft.items.length;let last=null;
   try{
-    const fd=new FormData();fd.append('client_token',draft.token);fd.append('box_count',boxes);fd.append('note',$('note').value);
-    draft.items.forEach((it,i)=>fd.append('files',it.blob,it.name||('photo'+i+'.jpg')));
-    const d=await api('/rounds',{method:'POST',body:fd});
-    resetDraft();msg('บันทึกรับของเรียบร้อย (รอบ '+d.round_id.slice(0,8)+' · '+d.photo_count+' รูป) พร้อมรับของรอบถัดไป');
+    /* Photos go up in small batches: the first batch creates the round (idempotent per token),
+       the rest are appended to it. A failed batch can be retried without re-sending finished ones. */
+    while(true){
+      const pending=draft.items.filter(x=>!x.sent);
+      if(!pending.length){if(!last)last=await api('/rounds/'+draft.roundId);break;}
+      const batch=pending.slice(0,BATCH);
+      progress(total-pending.length,total,'กำลังอัปโหลด');msg('กำลังอัปโหลด '+(total-pending.length)+'/'+total+' รูป... อย่าปิดหน้านี้');
+      if(!draft.roundId){
+        last=await sendBatch('/rounds',batch,{client_token:draft.token,box_count:boxes,note:$('note').value});
+        draft.roundId=last.round_id;lockInputs(true);
+      }else{last=await sendBatch('/rounds/'+draft.roundId+'/photos',batch,{});}
+      batch.forEach(x=>{x.sent=true;});renderDraft();
+    }
+    progress(total,total,'อัปโหลดแล้ว');
+    resetDraft();msg('บันทึกรับของเรียบร้อย (รอบ '+last.round_id.slice(0,8)+' · '+last.photo_count+' รูป) พร้อมรับของรอบถัดไป');
+    setTimeout(()=>progress(0,0),1500);
     await list();loadSenders();
-  }catch(e){msg('บันทึกไม่สำเร็จ: '+(e.message||e)+' — ข้อมูลและรูปยังอยู่ กดบันทึกใหม่ได้เลย',false);}
+  }catch(e){const sent=draft.items.filter(x=>x.sent).length;
+    msg('อัปโหลดไม่สำเร็จ ('+sent+'/'+total+' รูปส่งแล้ว): '+(e.message||e)+' — กดบันทึกอีกครั้งเพื่อส่งรูปที่เหลือต่อ',false);}
   finally{saving=false;$('save').disabled=false;}
 };
 
@@ -166,9 +203,14 @@ async function saveEdit(){try{
   renderDetail();dmsg('บันทึกการแก้ไขแล้ว');await list();}catch(e){dmsg(e.message||String(e),false);}}
 async function addMore(){try{
   const fs=[...$('eFiles').files];if(!fs.length){dmsg('เลือกรูปก่อน',false);return;}
-  const fd=new FormData();for(const f of fs)fd.append('files',await shrink(f),f.name||'photo.jpg');
-  cur=await api('/rounds/'+cur.round_id+'/photos',{method:'POST',body:fd});
-  renderDetail();dmsg('เพิ่มรูปแล้ว');await list();}catch(e){dmsg(e.message||String(e),false);}}
+  const room=MAX_PHOTOS-(cur.photos||[]).length;
+  if(fs.length>room){dmsg('รอบนี้แนบรูปได้ไม่เกิน '+MAX_PHOTOS+' รูป — เพิ่มได้อีก '+Math.max(room,0)+' รูป',false);return;}
+  const id=cur.round_id;let n=0;
+  for(let i=0;i<fs.length;i+=BATCH){
+    dmsg('กำลังอัปโหลด '+n+'/'+fs.length+' รูป... อย่าปิดหน้านี้');
+    const items=[];for(const f of fs.slice(i,i+BATCH))items.push({blob:await shrink(f),name:f.name||'photo.jpg'});
+    cur=await sendBatch('/rounds/'+id+'/photos',items,{});n+=items.length;}
+  renderDetail();dmsg('เพิ่มรูปแล้ว '+n+' รูป');await list();}catch(e){dmsg(e.message||String(e),false);}}
 async function cancelRound(){
   const reason=prompt('เหตุผลที่ยกเลิกรอบนี้ (ไม่บังคับ)');if(reason===null)return;
   try{cur=await api('/rounds/'+cur.round_id+'/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({reason})});
@@ -188,7 +230,7 @@ def ui_home(request: Request):
     actor = _hr._actor(ident)
     resp = HTMLResponse(
         shell_page(
-            _PAGE_HTML.replace("__USER__", html_lib.escape(actor)),
+            _PAGE_HTML.replace("__USER__", html_lib.escape(actor)).replace("__MAX__", str(transport.MAX_PHOTOS)),
             service_id="hq-transport",
             api_base="/hq-transport/_shell",
             user_name=actor,

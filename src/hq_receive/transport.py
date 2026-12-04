@@ -19,7 +19,7 @@ from src.hq_receive import storage
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.guards import HqReceiveError
 
-MAX_PHOTOS = 20
+MAX_PHOTOS = 100
 MAX_PHOTO_BYTES = 15 * 1024 * 1024
 _ID_NS = uuid.UUID("6f1c2d5e-4a3b-4c7d-9e8f-0a1b2c3d4e5f")
 _EXT = {"image/jpeg": ".jpg", "image/jpg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/heic": ".heic"}
@@ -198,7 +198,9 @@ def add_photos(round_id: str, *, photos: list[PhotoInput], actor: str = "", acto
     if not files:
         raise HqReceiveError("photo_required", "ไม่มีรูปที่จะเพิ่ม")
     have = {p.get("sha256") for p in rnd.get("photos") or []}
-    if len(rnd.get("photos") or []) + len(files) > MAX_PHOTOS:
+    # Retried batches re-send photos that are already attached; only count the new ones.
+    fresh = {storage.sha256_hex(raw) for raw, _ctype in files} - have
+    if len(rnd.get("photos") or []) + len(fresh) > MAX_PHOTOS:
         raise HqReceiveError("too_many_photos", f"แนบรูปได้ไม่เกิน {MAX_PHOTOS} รูป")
     uploaded: list[dict[str, Any]] = []
     try:
