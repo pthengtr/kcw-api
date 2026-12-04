@@ -91,11 +91,11 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 ### `/hq-transport` (Service 1)
 
 - `GET /` UI (mobile)
-- Flow: กรอกจำนวนกล่อง → ถ่ายรูป/เลือกรูป (หลายรูป, ลบก่อนบันทึกได้) → บันทึกรับของ. The round is created **only** when the save succeeds with >= 1 photo.
-- `POST /api/rounds` (multipart: `client_token`, `box_count` >= 1, `note`, `files[]`) — uploads photos, then creates the round (`status=received`, receiver/branch/time from auth). `client_token` makes retries idempotent (same token → same `round_id`, no duplicate); on failure nothing is left behind and the client retries with the same photos. `round_id` is kept for future Service 2 linkage.
-- `GET /api/rounds?search=` — history (time, boxes, receiver, note, `photo_count`)
+- Flow: กรอกจำนวนที่รับ + เลือกหน่วย (default กล่อง; เพิ่มได้หลายหน่วยต่อรอบ: กล่อง ลัง ถัง ลูก ชิ้น ม้วน แพ็ค) → ถ่ายรูป/เลือกรูป (หลายรูป, ลบก่อนบันทึกได้) → บันทึกรับของ. The round is created **only** when the save succeeds with >= 1 photo.
+- `POST /api/rounds` (multipart: `client_token`, `quantities` JSON `[{"unit":"ถัง","qty":100}]` (legacy `box_count` still accepted = กล่อง), `note`, `files[]`) — uploads photos, then creates the round (`status=received`, receiver/branch/time from auth). `client_token` makes retries idempotent (same token → same `round_id`, no duplicate); on failure nothing is left behind and the client retries with the same photos. `round_id` is kept for future Service 2 linkage.
+- `GET /api/rounds?search=` — history (time, `quantities` per unit, receiver, note, `photo_count`) + `totals` per unit (cancelled rounds excluded)
 - `GET /api/rounds/{id}` — round detail + signed photo URLs + `events` (edit history)
-- `PATCH /api/rounds/{id} {box_count?, note?}` — edit; change recorded in `transport_round_events`
+- `PATCH /api/rounds/{id} {quantities?, note?}` (legacy `box_count` edits only the กล่อง entry) — edit; change recorded in `transport_round_events`
 - `POST /api/rounds/{id}/photos` (multipart `files[]`) — add photos to a saved round
 - `POST /api/rounds/{id}/cancel {reason?}` — cancel (status `cancelled`, kept in history; no further edits)
 - Photos live in private bucket `hq-receive-proofs` as AP evidence
@@ -120,7 +120,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 - `tax_invoice_docs` / `tax_invoice_allocations` — DO → Tax Invoice (N:1, 1:N), variance → รอจัดการ, never double stock/AP
 - `follow_ups` — unified รอจัดการ queue
 - `putaway_logs` — partial/batch storing audit (never writes KSS)
-- `transport_rounds` / `transport_round_photos` / `transport_round_events` — Service 1 standalone rounds, photo metadata (blob in `hq-receive-proofs`) and edit/cancel history (migration `20261207100000_hq_transport_receive_flow.sql`)
+- `transport_rounds` / `transport_round_photos` / `transport_round_events` — Service 1 standalone rounds, photo metadata (blob in `hq-receive-proofs`) and edit/cancel history (migrations `20261207100000_hq_transport_receive_flow.sql`, `20261210090000_hq_transport_multi_unit.sql` — `quantities` jsonb; legacy `box_count` rows read as กล่อง, `box_count` mirrors the กล่อง quantity)
 
 Migrations:
 
