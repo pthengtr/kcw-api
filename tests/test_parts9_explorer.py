@@ -1252,11 +1252,46 @@ def test_put_in_waiting_force_insert_above_l(monkeypatch):
         lambda c, **kw: (setattr(conn, "force_kw", kw) or 777),
     )
     monkeypatch.setattr(writes_mod, "open_iclow_id", lambda c, b: None)
+    monkeypatch.setattr(writes_mod, "_waiting_visible_on_reader", lambda i: True)
 
     out = writes_mod.put_in_waiting("03010575")
     assert out["iclow_id"] == 777
     assert out["qty"] == 1.0  # above L, no lot → 1
     assert conn.force_kw["qtyoh"] == 99.0
+
+    # Saved on one server but invisible to the HQ reader must not say "saved".
+    monkeypatch.setattr(writes_mod, "_waiting_visible_on_reader", lambda i: False)
+    try:
+        writes_mod.put_in_waiting("03010575")
+        assert False, "expected ExplorerWriteError"
+    except writes_mod.ExplorerWriteError as exc:
+        assert exc.code == "waiting_not_visible"
+        assert exc.extra["iclow_id"] == 777
+
+
+def test_hq_writer_url_uses_parts9_hq_server(monkeypatch):
+    from types import SimpleNamespace
+
+    from src.transfer.writers import _engine as eng
+
+    settings = SimpleNamespace(
+        pos_mssql_writer_username="w",
+        pos_mssql_writer_password="p",
+        pos_mssql_server="kss-pc",
+        pos_mssql_database="OTHER",
+        parts9_hq_server="KSS,1433",
+        parts9_hq_database="PARTS9",
+        parts9_syp_server="kss-pc",
+        parts9_syp_database="PARTS9",
+        pos_mssql_driver="drv",
+    )
+    seen = {}
+    monkeypatch.setattr(eng, "get_transfer_settings", lambda: settings)
+    monkeypatch.setattr(eng, "pick_mssql_server", lambda s: seen.setdefault("server", s))
+    monkeypatch.setattr(eng, "tcp_open", lambda s: True)
+    url = eng._writer_odbc_url(site="hq")
+    assert seen["server"] == "KSS"
+    assert "DATABASE%3DPARTS9" in url
 
 
 def test_put_in_waiting_rejects_open_row(monkeypatch):

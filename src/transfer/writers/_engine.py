@@ -179,8 +179,18 @@ def _writer_odbc_url(*, site: str) -> str:
         server = (settings.parts9_syp_server or "kss-pc").split(",")[0].strip() or "kss-pc"
         database = settings.parts9_syp_database or "PARTS9"
     else:
-        server = (settings.pos_mssql_server or "KSS").split(",")[0].strip() or "KSS"
-        database = settings.pos_mssql_database or "PARTS9"
+        # Same HQ host/database the readers use (PARTS9_HQ_* wins over POS_MSSQL_*),
+        # so a write can never land on a different server than the one that reads it.
+        server = (
+            (settings.parts9_hq_server or settings.pos_mssql_server or "KSS")
+            .split(",")[0]
+            .strip()
+            or "KSS"
+        )
+        database = (
+            (settings.parts9_hq_database or settings.pos_mssql_database or "PARTS9").strip()
+            or "PARTS9"
+        )
     picked = pick_mssql_server(server)
     if not tcp_open(picked):
         raise ConnectionError("SQL Server port 1433 not reachable on %s" % picked)

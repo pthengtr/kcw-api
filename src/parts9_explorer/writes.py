@@ -6,6 +6,7 @@ hq-po QTYMIN, transfer ICLOW insert, and LINE image storage helpers.
 
 from __future__ import annotations
 
+import threading
 from datetime import date
 from typing import Any
 
@@ -55,6 +56,9 @@ def _num(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+_put_waiting_lock = threading.Lock()
 
 
 def _engine():
@@ -294,12 +298,52 @@ def lookup_open_waiting(bcode: str) -> dict[str, Any] | None:
     return {"iclow_id": int(row["ID"]), "qty": _num(row.get("QTY")) or 0.0}
 
 
+def _waiting_visible_on_reader(iclow_id: int) -> bool | None:
+    """True when the HQ reader (the one hq-po uses) sees the new รอสั่ง row.
+
+    None when the reader cannot be checked; the write is then left as is.
+    """
+    try:
+        from src.parts9_explorer.db import get_site_engine
+
+        with get_site_engine("hq").connect() as conn:
+            row = conn.execute(
+                text(
+                    f"""
+                    SELECT TOP 1 1 AS X
+                    FROM dbo.ICLOW
+                    WHERE ID = :id
+                      AND {_NOT_CANCELED}
+                      AND {_ORDERED_N}
+                    """
+                ),
+                {"id": int(iclow_id)},
+            ).first()
+    except Exception:
+        return None
+    return row is not None
+
+
 def put_in_waiting(bcode: str, *, qty: Any = None) -> dict[str, Any]:
     """Force-insert an HQ ICLOW รอสั่ง row (ORDERED='N')."""
     _require_stamp(action="ใส่รอสั่งซื้อ")
     code = str(bcode or "").strip()
     if not code:
         raise ExplorerWriteError("missing_bcode", "ไม่มีรหัสสินค้า")
+    # One insert at a time per process: a double click must not add a second row.
+    with _put_waiting_lock:
+        result = _put_in_waiting_locked(code, qty)
+    if _waiting_visible_on_reader(result["iclow_id"]) is False:
+        raise ExplorerWriteError(
+            "waiting_not_visible",
+            f"บันทึก {code} แล้ว (#{result['iclow_id']}) แต่อ่านกลับจากฐาน HQ ไม่พบ "
+            "— ตรวจ PARTS9_HQ_SERVER / POS_MSSQL_SERVER ให้ชี้เครื่อง HQ เดียวกัน",
+            extra={"iclow_id": result["iclow_id"]},
+        )
+    return result
+
+
+def _put_in_waiting_locked(code: str, qty: Any) -> dict[str, Any]:
     try:
         with _engine().begin() as conn:
             existing = open_iclow_id(conn, code)
