@@ -1224,3 +1224,97 @@ def test_sort_bills_for_display_oldest_first_then_billno():
         {"BILLNO": "IV2", "BILLDATE": "2026-03-01"},
     ]
     assert [b["BILLNO"] for b in sort_bills_for_display(bills)] == ["IV99", "IV9", "IV10", "IV2"]
+
+
+def test_list_vouchered_notes_uses_brdet_chkdate_as_received_at(monkeypatch):
+    """Received date comes from BRDET.CHKDATE; VOUCDATE stays the issue date."""
+    from datetime import date
+
+    from src.receive_notes import parts9 as rn_parts9
+
+    class _Result:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def mappings(self):
+            return self
+
+        def all(self):
+            return self._rows
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, sql, params=None):
+            text_sql = str(sql)
+            if "FROM dbo.RVMAS" in text_sql:
+                return _Result(
+                    [
+                        {
+                            "acctno": "7LAZ1",
+                            "acctname": "Lazada",
+                            "noteno": "BN6911-002",
+                            "voucno": "RVI6911-032",
+                            "VOUCDATE": date(2026, 12, 4),
+                            "BILLAMT": 50.0,
+                            "NETAMT": 50.0,
+                            "PAYAMT": 50.0,
+                            "CHKAMT": 50.0,
+                            "DISCOUNT": 0.0,
+                            "JOURMODE": "1",
+                        },
+                        {
+                            "acctno": "C001",
+                            "acctname": "ลูกค้า",
+                            "noteno": "BNN6911-001",
+                            "voucno": "RCN6911-001",
+                            "VOUCDATE": date(2026, 12, 4),
+                            "BILLAMT": 10.0,
+                            "NETAMT": 10.0,
+                            "PAYAMT": 10.0,
+                            "CHKAMT": 10.0,
+                            "DISCOUNT": 0.0,
+                            "JOURMODE": "2",
+                        },
+                    ]
+                )
+            if "FROM dbo.BRDET" in text_sql:
+                return _Result(
+                    [
+                        {"voucno": "RVI6911-032", "chkno": "PA2601", "bankname": "",
+                         "acctno": "", "chkdate": date(2026, 11, 25)},
+                    ]
+                )
+            raise AssertionError(f"unexpected sql: {text_sql}")
+
+    class _Eng:
+        def connect(self):
+            return _Conn()
+
+    monkeypatch.setattr(rn_parts9, "get_site_engine", lambda *_a, **_k: _Eng())
+    rows = rn_parts9.list_vouchered_notes(
+        "HQ",
+        [
+            {"acctno": "7LAZ1", "noteno": "BN6911-002", "status": "received"},
+            {"acctno": "C001", "noteno": "BNN6911-001", "status": "received"},
+        ],
+    )
+    by_vo = {r["voucno"]: r for r in rows}
+    assert by_vo["RVI6911-032"]["received_at"] == "2026-11-25"
+    assert by_vo["RVI6911-032"]["issue_date"] == "2026-12-04"
+    assert by_vo["RVI6911-032"]["VOUCDATE"] == "2026-12-04"
+    # No BRDET date -> fall back to issue date
+    assert by_vo["RCN6911-001"]["received_at"] == "2026-12-04"
+
+
+def test_ui_voucher_table_has_received_and_issue_date_columns():
+    from src.receive_notes import ui as rn_ui
+
+    html = rn_ui.page(user_name="Test", site="HQ", write_enabled=True)
+    assert 'data-vsort="date"' in html and "วันที่รับชำระ" in html
+    assert 'data-vsort="issue"' in html and "วันที่ออกใบเสร็จ" in html
+    assert "r.received_at || r.VOUCDATE" in html

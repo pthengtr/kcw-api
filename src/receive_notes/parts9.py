@@ -554,9 +554,21 @@ def _brdet_settle_map(eng: Engine, voucnums: list[str]) -> dict[str, str] | None
     Returns ``multi`` when a voucher has more than one distinct channel.
     Returns None when the BRDET query itself fails (caller may fall back to overlay).
     """
+    info = _brdet_voucher_info(eng, voucnums)
+    return None if info is None else info[0]
+
+
+def _brdet_voucher_info(
+    eng: Engine, voucnums: list[str]
+) -> tuple[dict[str, str], dict[str, str]] | None:
+    """(settle_method map, actual received date map) from active BRDET lines.
+
+    Received date = earliest BRDET.CHKDATE per voucher (the real payment date;
+    RVMAS.VOUCDATE is the receipt issue date). None when the query fails.
+    """
     nums = sorted({(v or "").strip() for v in voucnums if (v or "").strip()})
     if not nums:
-        return {}
+        return {}, {}
     placeholders = ", ".join(f":v{i}" for i in range(len(nums)))
     params = {f"v{i}": n for i, n in enumerate(nums)}
     sql = text(
@@ -564,7 +576,8 @@ def _brdet_settle_map(eng: Engine, voucnums: list[str]) -> dict[str, str] | None
         SELECT LTRIM(RTRIM(VOUCNO)) AS voucno,
                LTRIM(RTRIM(COALESCE(CHKNO, ''))) AS chkno,
                LTRIM(RTRIM(COALESCE(BANKNAME, ''))) AS bankname,
-               LTRIM(RTRIM(COALESCE(ACCTNO, ''))) AS acctno
+               LTRIM(RTRIM(COALESCE(ACCTNO, ''))) AS acctno,
+               CHKDATE AS chkdate
         FROM dbo.BRDET
         WHERE LTRIM(RTRIM(VOUCNO)) IN ({placeholders})
           AND ISNULL(CANCELED, 'N') <> 'Y'
@@ -577,10 +590,14 @@ def _brdet_settle_map(eng: Engine, voucnums: list[str]) -> dict[str, str] | None
     except Exception:
         return None
     methods_by_vo: dict[str, list[str]] = {}
+    received: dict[str, str] = {}
     for row in rows:
         vo = str(row.get("voucno") or "").strip()
         if not vo:
             continue
+        day = str(_iso_date(row.get("chkdate")) or "").strip()[:10]
+        if day and (vo not in received or day < received[vo]):
+            received[vo] = day
         method = infer_settle_method(
             row.get("chkno"),
             bankname=row.get("bankname"),
@@ -594,7 +611,7 @@ def _brdet_settle_map(eng: Engine, voucnums: list[str]) -> dict[str, str] | None
             out[vo] = "multi"
         elif uniq:
             out[vo] = uniq[0]
-    return out
+    return out, received
 
 
 def list_vouchered_notes(site: str, overlays: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -651,13 +668,16 @@ def list_vouchered_notes(site: str, overlays: list[dict[str, Any]]) -> list[dict
         if overlay_method:
             item["settle_method"] = overlay_method
         out.append(item)
-    settle_map = _brdet_settle_map(eng, [str(r.get("voucno") or "") for r in out])
-    if settle_map is not None:
-        for row in out:
-            vo = str(row.get("voucno") or "").strip()
-            method = settle_map.get(vo)
-            if method:
-                row["settle_method"] = method
+    info = _brdet_voucher_info(eng, [str(r.get("voucno") or "") for r in out])
+    settle_map, received_map = info if info is not None else (None, {})
+    for row in out:
+        vo = str(row.get("voucno") or "").strip()
+        # VOUCDATE stays the receipt issue date; received_at is the real payment date.
+        row["issue_date"] = row.get("VOUCDATE")
+        row["received_at"] = received_map.get(vo) or row.get("VOUCDATE")
+        method = (settle_map or {}).get(vo)
+        if method:
+            row["settle_method"] = method
     return out
 
 
