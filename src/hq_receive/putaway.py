@@ -94,6 +94,27 @@ def _stored_for_receipt(receipt_id: str) -> dict[Any, float]:
     return totals
 
 
+def _ts(value: Any) -> Any:
+    from datetime import datetime, timezone
+
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _has_current_print_job(receipt_id: str, increases: dict[str, str]) -> bool:
+    """A print job counts unless a later bill edit raised the printable qty (reprint needed)."""
+    jobs = db.list_print_jobs(receipt_id=receipt_id, limit=50)
+    if not jobs:
+        return False
+    since = _ts(increases.get(receipt_id))
+    if since is None:
+        return True
+    return any((_ts(j.get("created_at")) or since) > since for j in jobs)
+
+
 def _received_date(row: dict[str, Any]) -> str:
     """ISO date (YYYY-MM-DD) the goods were received; same fallback as the receive history tab."""
     return str(row.get("receive_date") or row.get("confirmed_at") or row.get("updated_at") or "")[:10]
@@ -114,6 +135,7 @@ def queue_payload() -> dict[str, Any]:
     """
     history = db.list_history(limit=100)
     closures = db_v2.list_putaway_closures()
+    increases = db_v2.sticker_increase_map()
     out = []
     for r in history:
         if str(r.get("status") or "") != "confirmed":
@@ -147,7 +169,7 @@ def queue_payload() -> dict[str, Any]:
             storable += _storable_for_line(ln)
             stored += stored_map.get((str(r.get("receipt_id")), int(ln.get("line_no") or 0)), 0.0)
         # Printable proxy: any storable qty without a print job => waiting_print.
-        has_print_job = bool(db.list_print_jobs(receipt_id=str(r.get("receipt_id")), limit=1))
+        has_print_job = _has_current_print_job(str(r.get("receipt_id")), increases)
         if stored + 1e-9 >= storable and storable > 0:
             stage = "done"
         elif stored > 0:

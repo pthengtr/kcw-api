@@ -105,6 +105,8 @@ def create_receipt(payload: dict[str, Any]) -> dict[str, Any]:
     if payload.get("header_discounts"):
         row["header_discounts"] = payload["header_discounts"]
     if _use_memory():
+        # Same numbering Supabase gives (line_no = position × 10).
+        row["lines"] = [{**ln, "line_no": i * 10} for i, ln in enumerate(row["lines"], start=1)]
         _MEMORY[receipt_id] = row
         row = dict(row)
         row["_storage"] = "memory"
@@ -227,6 +229,10 @@ def update_receipt(receipt_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         ):
             if key in payload:
                 row[key] = payload[key]
+        if "lines" in payload:
+            row["lines"] = [
+                {**ln, "line_no": i * 10} for i, ln in enumerate(payload.get("lines") or [], start=1)
+            ]
         row["updated_at"] = _now()
         _MEMORY[rid] = row
         out = dict(row)

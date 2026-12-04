@@ -31,6 +31,11 @@ class HqReceiveSettings(BaseSettings):
     hq_receive_total_tolerance: float = Field(
         default=1.0, validation_alias="HQ_RECEIVE_TOTAL_TOLERANCE"
     )
+    # Bills dated on/before this day (YYYY-MM-DD) belong to a closed accounting
+    # period: confirmed receipts can no longer be amended (blank = no manual lock).
+    hq_receive_period_lock_through: str = Field(
+        default="", validation_alias="HQ_RECEIVE_PERIOD_LOCK_THROUGH"
+    )
     hq_receive_ai_model: str = Field(
         default="", validation_alias="HQ_RECEIVE_AI_MODEL"
     )

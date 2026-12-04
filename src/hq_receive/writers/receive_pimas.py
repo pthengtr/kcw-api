@@ -46,21 +46,24 @@ BOOKNO_CASH = "2"
 BILLTYPE = "1"  # purchase invoice style used by live BN bills
 
 
-def friendly_sql_error(exc: BaseException) -> str:
-    """Staff-readable message for a failed PARTS9 write (no raw SQL text)."""
+def sql_error_reason(exc: BaseException) -> str:
+    """Staff-readable cause of a failed PARTS9 write (no raw SQL text)."""
     raw = str(exc)
     if "8152" in raw or "truncated" in raw.lower():
-        why = (
+        return (
             "ข้อมูลบางช่อง (ชื่อผู้ใช้ ชื่อเจ้าหนี้ หรือเลขที่บิล) ยาวเกินหรือมีอักขระพิเศษที่ระบบเก่าไม่รองรับ"
         )
-    elif "2627" in raw or "2601" in raw or "duplicate key" in raw.lower():
-        why = "เลขที่เอกสารซ้ำกับที่มีอยู่แล้วในระบบเก่า"
-    elif "1205" in raw or "deadlock" in raw.lower() or "timeout" in raw.lower():
-        why = "ระบบเก่าไม่ว่างชั่วคราว"
-    else:
-        why = "ระบบเก่าไม่ยอมรับข้อมูล"
+    if "2627" in raw or "2601" in raw or "duplicate key" in raw.lower():
+        return "เลขที่เอกสารซ้ำกับที่มีอยู่แล้วในระบบเก่า"
+    if "1205" in raw or "deadlock" in raw.lower() or "timeout" in raw.lower():
+        return "ระบบเก่าไม่ว่างชั่วคราว"
+    return "ระบบเก่าไม่ยอมรับข้อมูล"
+
+
+def friendly_sql_error(exc: BaseException) -> str:
+    """Staff-readable message for a failed PARTS9 write (no raw SQL text)."""
     return (
-        f"บันทึกรับสินค้าเข้าระบบเก่าไม่สำเร็จ: {why}. "
+        f"บันทึกรับสินค้าเข้าระบบเก่าไม่สำเร็จ: {sql_error_reason(exc)}. "
         "ยังไม่มีการบันทึกใดๆ (ไม่เกิดบิล ไม่ตัดยอด PO ไม่เพิ่มสต็อก) "
         "สามารถกดยืนยันใหม่ได้ หากยังไม่ได้ให้แจ้งทีมไอที"
     )

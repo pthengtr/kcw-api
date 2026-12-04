@@ -223,6 +223,12 @@ dialog h3{margin:0 0 10px;font-size:16px}
         <span id="topNet" style="font-size:20px;font-weight:700">0.00</span>
         <span id="topNetChip" class="chip hold">รอกรอกยอดตามบิล</span>
       </div>
+      <div class="note" id="amendBar" hidden style="margin-bottom:10px">
+        <strong>แก้ไขบิลที่ยืนยันแล้ว <span id="amendBill"></span></strong>
+        <div class="meta" style="margin-top:4px">แก้ได้: หัวบิล · รายการ · จำนวน · ราคา · ส่วนลด · VAT — ระบบแก้บิลเดิมในระบบเก่า (เลขที่เดิม) ปรับสต็อก/ยอดเจ้าหนี้เฉพาะส่วนต่าง ไม่เพิ่มซ้ำ ·
+          เปลี่ยนเจ้าหนี้ไม่ได้ · รายการที่ตัดยอดค้างรับ PO แล้วแก้จำนวนรับไม่ได้ · บิลที่ชำระเจ้าหนี้แล้ว / ผูกใบวางบิล / ปิดงวด / มีใบลดหนี้ แก้ไม่ได้</div>
+        <label class="field" style="margin-top:8px"><span>เหตุผลการแก้ไข *</span><input id="amendReason" maxlength="200" placeholder="เช่น คีย์ราคาผิด / ส่วนลดไม่ครบ"/></label>
+      </div>
       <div class="grid">
         <label class="field"><span>ประเภทเอกสาร</span>
           <select id="docType">
@@ -295,6 +301,8 @@ dialog h3{margin:0 0 10px;font-size:16px}
         <button type="button" class="danger" id="btnCancelBill" style="margin-right:auto">ยกเลิกบิล</button>
         <button type="button" class="ghost" id="btnSaveDraft">บันทึกร่าง</button>
         <button type="button" id="btnConfirm">ยืนยันรับเข้า</button>
+        <button type="button" class="ghost" id="btnCancelAmend" hidden>ยกเลิกการแก้ไข</button>
+        <button type="button" id="btnAmend" hidden>บันทึกการแก้ไขบิล</button>
         <button type="button" class="ghost" id="btnAcceptRounding" hidden>ปรับเศษสตางค์ตามบิล</button>
         <button type="button" id="btnToStickers" hidden>ไปพิมพ์บาร์โค้ด</button>
       </div>
@@ -393,7 +401,11 @@ dialog h3{margin:0 0 10px;font-size:16px}
       <tbody id="hdLines"></tbody>
     </table></div>
     <div id="hdTotals" class="totals"></div>
-    <div class="bar" style="margin-top:12px;justify-content:flex-end"><button type="button" class="ghost" id="hdClose">ปิด</button></div>
+    <div id="hdAmendLog" style="margin-top:12px;font-size:13px"></div>
+    <div class="bar" style="margin-top:12px;justify-content:flex-end">
+      <button type="button" id="hdAmend" hidden>แก้ไขบิล</button>
+      <button type="button" class="ghost" id="hdClose">ปิด</button>
+    </div>
   </dialog>
 </main>
 <script>
@@ -406,6 +418,7 @@ const state = {
   selectedPos: new Set(),
   draftLines: [],
   receiptId: null,
+  amendId: null,
   extractionId: null,
   pimasBillno: null,
   stickerSource: [],
@@ -866,6 +879,7 @@ function addDirect(p){
   return 'เพิ่ม ' + p.bcode + ' เข้าบิลแล้ว (ไม่ผูก PO)';
 }
 function addWithPo(p, openRow){
+  if(state.amendId) return 'แก้ไขบิลที่ยืนยันแล้วเพิ่มรายการที่ผูก PO ไม่ได้ (จะตัดยอดค้างรับ PO ซ้ำ) — เพิ่มเป็นรายการนอก PO แทน';
   const id = Number(openRow.iclow_id);
   if(state.draftLines.some(l => Number(l.iclow_id) === id)) return 'รายการ PO นี้อยู่ในบิลแล้ว';
   const ln = lineFromOpen(openRow);
@@ -1132,7 +1146,7 @@ function renderDraft(){
     const priceVal = ln.drv === 'price' ? fmtPrice(ln.bill_price) : (ln.line_total == null ? '' : fmtPrice(c.bill_price));
     const totalVal = ln.drv === 'total' ? fmtMoneyIn(ln.line_total) : (ln.bill_price == null ? '' : fmtMoneyIn(c.line_total));
     const ph = ln.po_cost ? ((ln.po_docno ? 'PO ' : 'ทุนล่าสุด ') + fmtPrice(ln.po_cost)) : '';
-    tr.innerHTML = `<td><input type="checkbox" data-sel="${idx}" ${isSelected(ln)?'checked':''} title="ติ๊กออก = ไม่มีในบิลนี้ (ยังค้างรับใน PO)" aria-label="เลือกรับ ${esc(ln.bcode||'')}"/></td>
+    tr.innerHTML = `<td><input type="checkbox" data-sel="${idx}" ${isSelected(ln)?'checked':''} ${state.amendId && ln.iclow_id ? 'disabled' : ''} title="ติ๊กออก = ไม่มีในบิลนี้ (ยังค้างรับใน PO)" aria-label="เลือกรับ ${esc(ln.bcode||'')}"/></td>
       <td>
         <div style="display:flex;gap:8px;align-items:flex-start">
           ${thumbHtml(ln)}
@@ -1156,7 +1170,7 @@ function renderDraft(){
       <td><span class="chip ${st}">${esc(STATUS_LABEL[st]||st)}</span></td>
       <td>
         <button type="button" class="ghost" data-hold="${idx}">${st==='hold'?'ปลดพัก':'พัก'}</button>
-        <button type="button" class="ghost" data-skip="${idx}" title="ไม่รับรอบนี้ คงค้างรับ">ไม่รับ</button>
+        <button type="button" class="ghost" data-skip="${idx}" ${state.amendId && ln.iclow_id ? 'disabled' : ''} title="ไม่รับรอบนี้ คงค้างรับ">ไม่รับ</button>
       </td>`;
     body.appendChild(tr);
     refreshVarianceCell(idx);
@@ -1435,30 +1449,37 @@ function draftError(msg){
   el('draftErr').textContent = msg;
 }
 
-async function confirmDraft(){
-  el('draftErr').hidden = true;
-  if(!selectedLines().length){ draftError('ยังไม่ได้เลือกรายการสินค้าที่รับเข้า — ติ๊กเลือกอย่างน้อย 1 รายการ'); return; }
+/* ตรวจก่อนยืนยัน/บันทึกการแก้ไข: รายการ ส่วนต่างจำนวน ราคา และยอดตรงบิลบริษัท — คืนค่า calc หรือ null */
+async function validateBillForPost(){
+  if(!selectedLines().length){ draftError('ยังไม่ได้เลือกรายการสินค้าที่รับเข้า — ติ๊กเลือกอย่างน้อย 1 รายการ'); return null; }
   const unresolved = selectedLines().filter(ln =>
     ln.status !== 'hold' && hasVariance(ln) && !ln.variance_action
   );
   if(unresolved.length){
     draftError('มีรายการที่จำนวนบิล≠รับจริง — เลือกทำใบลดหนี้ / รอของตามมา / เปลี่ยนสินค้าก่อนยืนยัน');
-    return;
+    return null;
   }
   const unpriced = unpricedLines();
   if(unpriced.length){
     draftError('ยังไม่ได้ใส่ราคา: ' + unpriced.map(ln => ln.bcode).join(', ') + ' — คีย์ราคา/หน่วยหรือยอดรวม (ใส่ 0 ถ้าไม่มีราคา) หรือพักรายการ');
-    return;
+    return null;
   }
   /* ยอดต้องตรงบิลบริษัทก่อนยืนยัน — คำนวณใหม่จาก server ทุกครั้ง */
   let calc;
-  try{ calc = await runCalc(); }catch(e){ draftError('คำนวณยอดไม่สำเร็จ: ' + (e.message||e)); return; }
+  try{ calc = await runCalc(); }catch(e){ draftError('คำนวณยอดไม่สำเร็จ: ' + (e.message||e)); return null; }
   const ns = netState(calc);
-  if(ns.kind === 'empty'){ draftError('กรอกยอดสุทธิตามบิลบริษัทก่อนยืนยันรับเข้า'); return; }
+  if(ns.kind === 'empty'){ draftError('กรอกยอดสุทธิตามบิลบริษัทก่อนยืนยันรับเข้า'); return null; }
   if(ns.kind !== 'ok'){
     draftError(`ยอดไม่ตรงกับบิลบริษัท (ระบบ ${money(calc.net)} · บิล ${money(calc.bill_net)}) — แก้ไขหรือปรับเศษสตางค์ก่อนยืนยัน`);
-    return;
+    return null;
   }
+  return calc;
+}
+
+async function confirmDraft(){
+  el('draftErr').hidden = true;
+  const calc = await validateBillForPost();
+  if(!calc) return;
   try{
     const saved = await saveDraft();
     if(!saved) return;
@@ -1503,6 +1524,148 @@ async function confirmDraft(){
   }catch(e){ draftError(e.message||String(e)); }
 }
 
+/* ---- แก้ไขบิลที่ยืนยันแล้ว: โหลดบิลเดิมกลับมาที่หน้าคีย์สินค้า แล้ว POST /receipts/{id}/amend ---- */
+function syncAmendMode(){
+  const on = !!state.amendId;
+  el('amendBar').hidden = !on;
+  ['btnConfirm','btnSaveDraft','btnCancelBill'].forEach(id=> el(id).hidden = on);
+  el('btnAmend').hidden = !on;
+  el('btnCancelAmend').hidden = !on;
+  if(on){ el('openPanel').hidden = true; el('btnToStickers').hidden = true; }
+}
+function lineFromReceipt(r, ln){
+  const hasInc = ln.entry_total_inc_vat != null, hasEx = ln.entry_total_ex_vat != null;
+  const total = hasInc ? ln.entry_total_inc_vat : (hasEx ? ln.entry_total_ex_vat : null);
+  const discValue = ln.line_discount_value != null ? ln.line_discount_value : (ln.discount || 0);
+  const billQty = ln.bill_qty != null ? Number(ln.bill_qty) : Number(ln.qty||0);
+  return {
+    line_no: ln.line_no, iclow_id: ln.iclow_id || null, bcode: ln.bcode, descr: ln.descr || '',
+    ui: ln.ui || '', qty: billQty, bill_qty: billQty,
+    received_qty: ln.received_qty != null ? Number(ln.received_qty) : billQty,
+    free_qty: Number(ln.free_qty||0), quarantine_qty: Number(ln.quarantine_qty||0),
+    po_close_remaining: !!ln.po_close_remaining, is_free_separate: !!ln.is_free_separate,
+    variance_action: ln.variance_action || null,
+    status: ln.status || 'ok', hold_reason: ln.hold_reason || null,
+    po_docno: ln.po_docno || '', open_qty: null, po_cost: null, flags: [],
+    cost: Number(ln.cost||0),
+    drv: total != null ? 'total' : 'price',
+    line_total: total != null ? Number(total) : null,
+    bill_price: total != null ? null : Number(ln.cost||0),
+    disc_type: String(ln.line_discount_type||'').toLowerCase().startsWith('p') ? 'pct' : 'baht',
+    disc_value: Number(discValue||0),
+  };
+}
+async function startAmend(receiptId){
+  if(state.amendId || (state.draftLines.length && !state.confirmed)){
+    if(!window.confirm('มีบิลที่กำลังคีย์อยู่ — การแก้ไขบิลจะล้างข้อมูลที่คีย์ไว้ ต้องการดำเนินการต่อหรือไม่?')) return;
+  }
+  const r = await api('/receipts/' + encodeURIComponent(receiptId));
+  if(r.status !== 'confirmed') throw new Error('แก้ไขได้เฉพาะบิลที่ยืนยันรับเข้าแล้ว');
+  resetToVendorSelect();
+  state.vendor = {acctno: r.vendor_acctno, name: r.vendor_name || r.vendor_acctno};
+  state.amendId = r.receipt_id;
+  state.pimasBillno = r.pimas_billno || null;
+  state.extractionId = r.extraction_id || null;
+  el('vendorTitle').textContent = (state.vendor.name||'') + ' (' + state.vendor.acctno + ')';
+  el('amendBill').textContent = histBillNo(r) || r.short_id || '';
+  el('amendReason').value = '';
+  el('docType').value = (r.doc_type === 'non_vat' || r.vat_mode === 'non_vat') ? 'non_vat' : (r.doc_type === 'delivery_note' ? 'delivery_note' : 'tax_invoice');
+  el('priceBasis').value = r.vat_mode === 'exclusive' ? 'exclusive' : 'inclusive';
+  el('vendorBillno').value = r.vendor_billno || '';
+  el('vendorBillDate').value = isoToDmy(r.vendor_bill_date);
+  el('receiveDate').value = isoToDmy(r.receive_date) || todayDmy();
+  el('payMethod').value = r.pay_method === 'cash' ? 'cash' : 'credit';
+  el('extraDiscounts').innerHTML = '';
+  const chain = Array.isArray(r.header_discounts) && r.header_discounts.length > 1 ? r.header_discounts : null;
+  if(chain){
+    el('billDiscType').value = chain[0].type === 'pct' ? 'pct' : 'baht';
+    el('billDiscount').value = chain[0].value || 0;
+    chain.slice(1).forEach(c => addDiscountRow(c.type, c.value));
+  }else{
+    el('billDiscType').value = String(r.header_discount_type||'').toLowerCase().startsWith('p') ? 'pct' : 'baht';
+    el('billDiscount').value = r.header_discount_value || 0;
+  }
+  el('billNet').value = r.bill_net != null ? fmtMoneyIn(r.bill_net) : '';
+  state.acceptRounding = Number(r.net_adjust||0) !== 0;
+  state.draftLines = (r.lines||[]).map(ln => lineFromReceipt(r, ln));
+  state.receiptId = null;
+  state.confirmed = false;
+  el('btnConfirm').disabled = false; el('btnSaveDraft').disabled = false; el('btnCancelBill').disabled = false;
+  el('draftErr').hidden = true;
+  syncAmendMode();
+  el('historyDlg').close();
+  setTab('receive');
+  openDraft();
+  syncAmendMode();
+  showBanner('แก้ไขบิล ' + (histBillNo(r) || '') + ' — แก้แล้วกด "บันทึกการแก้ไขบิล" (ระบบปรับสต็อก/ยอดเจ้าหนี้เฉพาะส่วนต่าง)');
+}
+async function submitAmend(){
+  el('draftErr').hidden = true;
+  if(!state.amendId) return;
+  const reason = el('amendReason').value.trim();
+  if(!reason){ draftError('ระบุเหตุผลการแก้ไขบิล'); el('amendReason').focus(); return; }
+  const calc = await validateBillForPost();
+  if(!calc) return;
+  if(!window.confirm('ยืนยันบันทึกการแก้ไขบิล ' + (state.pimasBillno || '') + '?\nระบบจะแก้บิลเดิมในระบบเก่า (เลขที่เดิม) ปรับสต็อก/ยอดเจ้าหนี้เฉพาะส่วนต่าง และบันทึกประวัติผู้แก้ไข')) return;
+  try{
+    const body = {...draftPayload(), reason};
+    const data = await api('/receipts/' + encodeURIComponent(state.amendId) + '/amend', {method:'POST', body: JSON.stringify(body)});
+    const w = data.write || {};
+    let msg = data.dry_run
+      ? 'Dry-run ผ่าน (ยังไม่เขียน PARTS9 และยังไม่บันทึกการแก้ไข) — เปิด HQ_RECEIVE_PIMAS_WRITE_ENABLED เมื่อพร้อม'
+      : ('แก้ไขบิลแล้ว · ' + (w.pimas_billno || state.pimasBillno || '') + ' · ' + (data.changes||[]).length + ' การเปลี่ยนแปลง');
+    msg += ' · ยอดสุทธิ ' + money(calc.net);
+    if((data.warnings||[]).length) msg += ' · ' + data.warnings.join(' · ');
+    el('draftResult').textContent = msg;
+    showBanner(msg, !!data.dry_run);
+    if(data.dry_run) return;
+    state.stickerSource = (data.sticker_lines||[]).filter(ln => Number(ln.qty)>0)
+      .map(ln => ({...ln, selected: true, qty: Math.max(0, Math.round(Number(ln.qty)||0))}));
+    state.stickerReceiptId = state.amendId;
+    state.stickerBillno = state.pimasBillno;
+    state.receiptId = state.amendId;
+    state.amendId = null;
+    state.confirmed = true;
+    el('btnConfirm').disabled = true; el('btnSaveDraft').disabled = true; el('btnCancelBill').disabled = true;
+    syncAmendMode();
+    el('btnToStickers').hidden = state.stickerSource.length === 0;
+    loadStatusBar();
+  }catch(e){ draftError(e.message||String(e)); }
+}
+function cancelAmend(){
+  if(!window.confirm('ยกเลิกการแก้ไขบิล? ข้อมูลที่แก้ไว้จะไม่ถูกบันทึก')) return;
+  resetToVendorSelect();
+  setTab('history');
+}
+function fmtDt(iso){
+  const d = new Date(iso);
+  return isNaN(d) ? String(iso||'') : d.toLocaleString('th-TH');
+}
+function amendVal(field, v){
+  if(v == null || v === '') return '-';
+  if(/date$/.test(field)) return isoToDmy(v) || String(v);
+  if(typeof v === 'number') return Number(v).toLocaleString('th-TH',{maximumFractionDigits:4});
+  return String(v);
+}
+function amendChangeText(c){
+  if(c.scope === 'header') return `${c.label}: ${amendVal(c.field, c.old)} → ${amendVal(c.field, c.new)}`;
+  if(c.action === 'added') return `เพิ่มรายการ ${c.bcode}`;
+  if(c.action === 'removed') return `ลบรายการ ${c.bcode}`;
+  return `${c.bcode} ${c.label}: ${amendVal(c.field, c.old)} → ${amendVal(c.field, c.new)}`;
+}
+function renderAmendLog(list){
+  const box = el('hdAmendLog');
+  if(!list || !list.length){ box.innerHTML = ''; return; }
+  box.innerHTML = '<strong>ประวัติการแก้ไข</strong>' + list.map(a => {
+    const ch = (a.changes||[]).map(c => `<li>${esc(amendChangeText(c))}</li>`).join('');
+    const stock = ((a.parts9||{}).stock_changes||[]).map(s => `${esc(s.bcode)} ${Number(s.delta)>0?'+':''}${histQty(s.delta)}`).join(', ');
+    return `<div style="margin-top:8px;padding:8px;border:1px solid var(--line,#ddd);border-radius:8px">
+      <div class="meta">${esc(fmtDt(a.amended_at))} · ผู้แก้ไข ${esc(a.amended_by||'-')}${a.reason ? ' · เหตุผล: ' + esc(a.reason) : ''}</div>
+      <ul style="margin:4px 0 0 18px;padding:0">${ch}</ul>
+      ${stock ? `<div class="meta">ปรับสต็อก: ${stock}</div>` : ''}</div>`;
+  }).join('');
+}
+
 /* back to the vendor picker with an empty bill (nothing is written to PARTS9) */
 function resetToVendorSelect(){
   state.vendor = null;
@@ -1511,12 +1674,14 @@ function resetToVendorSelect(){
   state.openLines = [];
   state.draftLines = [];
   state.receiptId = null;
+  state.amendId = null;
   state.extractionId = null;
   state.pimasBillno = null;
   state.acceptRounding = false;
   lastCalc = null;
   resetConfirmedState();
   resetBillFields();
+  syncAmendMode();
   el('draftErr').hidden = true;
   el('draftPanel').hidden = true;
   el('openPanel').hidden = true;
@@ -1937,14 +2102,17 @@ function histLineDiscount(ln){
   return String(ln.line_discount_type||'').toLowerCase().startsWith('p') ? histQty(v) + '%' : money(v);
 }
 async function openHistoryDetail(r){
-  /* read-only: GET only; never touches stock / PO / cost / AP */
+  /* viewing is read-only: GET only; never touches stock / PO / cost / AP (editing goes through startAmend) */
   const data = await api('/receipts/' + encodeURIComponent(r.receipt_id) + '/detail');
   const h = data.receipt || {};
   const confirmed = h.status === 'confirmed';
   el('hdTitle').textContent = 'รายละเอียดบิลรับสินค้า ' + (histBillNo(h) || histBillNo(r) || h.short_id || '');
   el('hdNote').textContent = confirmed
-    ? 'บิลที่ยืนยันรับเข้าแล้ว — ดูอย่างเดียว ไม่เปลี่ยนแปลงสต็อก PO ทุน หรือเจ้าหนี้'
+    ? 'บิลที่ยืนยันรับเข้าแล้ว — การดูไม่เปลี่ยนแปลงสต็อก PO ทุน หรือเจ้าหนี้ · กด "แก้ไขบิล" เพื่อแก้ไข (ปรับเฉพาะส่วนต่าง ไม่ตัดซ้ำ)'
     : 'ดูอย่างเดียว — ไม่เปลี่ยนแปลงสต็อก PO ทุน หรือเจ้าหนี้';
+  el('hdAmend').hidden = !data.can_amend;
+  el('hdAmend').onclick = ()=> startAmend(h.receipt_id || r.receipt_id).catch(err=> showBanner(err.message||String(err), true));
+  renderAmendLog(data.amendments);
   const vatMode = {inclusive:'รวม VAT', exclusive:'แยก VAT', non_vat:'ไม่มี VAT'}[h.vat_mode] || (h.vat_mode || '-');
   const fields = [
     ['เลขที่บิล', histBillNo(h) || '-'],
@@ -2009,6 +2177,8 @@ el('photoOverlay').onclick = ()=> closePhoto();
 el('btnExtract').onclick = ()=> runExtract();
 el('btnSaveDraft').onclick = ()=> saveDraft();
 el('btnConfirm').onclick = ()=> confirmDraft();
+el('btnAmend').onclick = ()=> submitAmend();
+el('btnCancelAmend').onclick = ()=> cancelAmend();
 el('selAll').onchange = ()=>{
   const on = el('selAll').checked;
   state.draftLines.forEach(ln => { ln.selected = on; });
