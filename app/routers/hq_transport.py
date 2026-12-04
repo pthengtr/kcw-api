@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html as html_lib
+import json
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -30,8 +31,9 @@ body{margin:0;font-family:system-ui,sans-serif;background:#F6F2EB}header{backgro
 .panel{background:#FFFFFF;border:1px solid #dbe3ef;border-radius:12px;padding:12px;margin-bottom:12px}
 button{border:0;border-radius:10px;padding:10px 14px;background:#8B632F;color:#FFFFFF;font-weight:600;cursor:pointer}
 button.sec{background:#e5e7eb;color:#111}button.danger{background:#b91c1c}button:disabled{opacity:.5;cursor:default}
-input{border:1px solid #d0d5dd;border-radius:10px;padding:10px;box-sizing:border-box;width:100%}
+select,input{border:1px solid #d0d5dd;border-radius:10px;padding:10px;box-sizing:border-box;width:100%}
 label{display:block;font-size:13px;color:#475467;margin:8px 0 4px}
+.qrow{display:flex;gap:8px;align-items:center;margin:6px 0}.qrow input{flex:1;min-width:0}.qrow select{width:96px;padding:10px 6px;background:#fff}.qrow button{padding:10px 12px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;margin-top:8px}
 .th{position:relative}.th img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;border:1px solid #d0d5dd;display:block}
 .th b{position:absolute;top:2px;right:2px;background:#b91c1c;color:#fff;border-radius:50%;width:24px;height:24px;line-height:24px;text-align:center;cursor:pointer}
@@ -42,8 +44,9 @@ label{display:block;font-size:13px;color:#475467;margin:8px 0 4px}
 <header><h1>รับของจากขนส่ง HQ</h1><p id="who" style="opacity:.9">ผู้ใช้: __USER__</p></header>
 <main style="padding:12px;max-width:720px;margin:auto">
 <div class="panel"><h3>รับของใหม่</h3>
-<label>1. จำนวนกล่อง</label>
-<input id="boxes" type="number" inputmode="numeric" min="1" placeholder="จำนวนกล่อง"/>
+<label>1. จำนวนที่รับ (เลือกหน่วย เพิ่มได้หลายหน่วย)</label>
+<div id="qtys"></div>
+<button id="addQty" class="sec" type="button" style="margin-top:4px">+ เพิ่มหน่วย</button>
 <label>ผู้ส่งสินค้า</label>
 <input id="note" list="senders" autocomplete="off" placeholder="ชื่อขนส่ง หรือบริษัทที่มาส่งเอง"/>
 <datalist id="senders"></datalist>
@@ -74,6 +77,18 @@ function fmtDT(v){if(!v)return '-';const d=new Date(v);if(isNaN(d))return v;
   return d.toLocaleString('th-TH',{timeZone:'Asia/Bangkok',day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'})+' น.';}
 function msg(t,ok){const m=$('msg');m.textContent=t||'';m.style.color=ok===false?'#b91c1c':'#166534';}
 function newToken(){return (window.crypto&&crypto.randomUUID)?crypto.randomUUID():('t'+Date.now()+Math.random().toString(16).slice(2));}
+
+/* ---------- quantities (qty + unit rows) ---------- */
+const UNITS=__UNITS__;
+function qRow(u,q){return `<div class="qrow"><input class="qq" type="number" inputmode="numeric" min="1" placeholder="จำนวน" value="${esc(q)}"/><select class="qu">${UNITS.map(x=>`<option${x===u?' selected':''}>${x}</option>`).join('')}</select><button class="sec qx" type="button">×</button></div>`;}
+function setQty(box,list){box.innerHTML=(list&&list.length?list:[{unit:UNITS[0],qty:''}]).map(i=>qRow(i.unit,i.qty)).join('');}
+function addQtyRow(box){box.insertAdjacentHTML('beforeend',qRow(UNITS[0],''));}
+function readQty(box){return [...box.querySelectorAll('.qrow')].map(r=>({unit:r.querySelector('.qu').value,qty:r.querySelector('.qq').value.trim()})).filter(x=>x.qty!=='');}
+function qtyBad(list){return !list.length||list.some(x=>!(Number(x.qty)>=1));}
+function fmtQty(list){return (list||[]).map(i=>esc(i.qty)+' '+esc(i.unit)).join(' · ')||'?';}
+function qtyClick(box){box.onclick=e=>{if(!e.target.classList.contains('qx'))return;const rs=box.querySelectorAll('.qrow');
+  if(rs.length>1)e.target.closest('.qrow').remove();else setQty(box,[]);};}
+setQty($('qtys'),[]);qtyClick($('qtys'));$('addQty').onclick=()=>addQtyRow($('qtys'));
 
 /* ---------- new receive draft (kept in memory until saved) ---------- */
 const MAX_PHOTOS=__MAX__,BATCH=8;
@@ -114,9 +129,9 @@ $('btnCam').onclick=()=>$('cam').click();$('btnPick').onclick=()=>$('pick').clic
 for(const id of ['cam','pick'])$(id).onchange=async e=>{const fs=[...e.target.files];e.target.value='';await addFiles(fs);};
 $('previews').onclick=e=>{const id=e.target.dataset&&e.target.dataset.id;if(!id)return;
   const i=draft.items.findIndex(x=>String(x.id)===id);if(i>=0&&!draft.items[i].sent&&!saving){URL.revokeObjectURL(draft.items[i].url);draft.items.splice(i,1);renderDraft();}};
-function lockInputs(on){$('boxes').disabled=on;$('note').disabled=on;}
+function lockInputs(on){$('qtys').querySelectorAll('input,select,button').forEach(x=>{x.disabled=on;});$('addQty').disabled=on;$('note').disabled=on;}
 function resetDraft(){draft.items.forEach(x=>URL.revokeObjectURL(x.url));draft={token:newToken(),items:[],roundId:null};
-  $('boxes').value='';$('note').value='';lockInputs(false);renderDraft();}
+  setQty($('qtys'),[]);$('note').value='';lockInputs(false);renderDraft();}
 async function sendBatch(path,batch,extra){
   for(let attempt=0;;attempt++){
     try{const fd=new FormData();for(const k in extra)fd.append(k,extra[k]);
@@ -127,8 +142,8 @@ async function sendBatch(path,batch,extra){
 }
 $('save').onclick=async()=>{
   if(saving)return;
-  const boxes=$('boxes').value.trim();
-  if(boxes===''||Number(boxes)<1){msg('กรุณากรอกจำนวนกล่อง',false);return;}
+  const qty=readQty($('qtys'));
+  if(qtyBad(qty)){msg('กรุณากรอกจำนวนที่รับ (ตั้งแต่ 1 ขึ้นไป)',false);return;}
   if(!draft.items.length){msg('ต้องมีรูปอย่างน้อย 1 รูป',false);return;}
   if(busy)return;
   saving=true;$('save').disabled=true;
@@ -142,7 +157,7 @@ $('save').onclick=async()=>{
       const batch=pending.slice(0,BATCH);
       progress(total-pending.length,total,'กำลังอัปโหลด');msg('กำลังอัปโหลด '+(total-pending.length)+'/'+total+' รูป... อย่าปิดหน้านี้');
       if(!draft.roundId){
-        last=await sendBatch('/rounds',batch,{client_token:draft.token,box_count:boxes,note:$('note').value});
+        last=await sendBatch('/rounds',batch,{client_token:draft.token,quantities:JSON.stringify(qty),note:$('note').value});
         draft.roundId=last.round_id;lockInputs(true);
       }else{last=await sendBatch('/rounds/'+draft.roundId+'/photos',batch,{});}
       batch.forEach(x=>{x.sent=true;});renderDraft();
@@ -162,20 +177,22 @@ async function list(){
   const q=$('q').value;
   const d=await api('/rounds?limit=50'+(q?('&search='+encodeURIComponent(q)):''));
   rows=d.rounds||[];
-  $('hist').innerHTML=rows.length?rows.map(r=>`<div class="item"><b>${fmtDT(r.received_at)}</b> ${r.status==='cancelled'?'<span class="badge">ยกเลิก</span>':''}<br/>
-    ${r.box_count==null?'?':esc(r.box_count)} กล่อง · ผู้รับ ${esc(r.received_by||'-')} · ${esc(r.photo_count||0)} รูป<br/>
+  const tot=(d.totals||[]).length?`<div class="item" style="background:#F6F2EB"><b>สรุปยอดรับ</b> (จากรายการที่แสดง · ไม่รวมรอบที่ยกเลิก)<br/>${fmtQty(d.totals)}</div>`:'';
+  $('hist').innerHTML=tot+(rows.length?rows.map(r=>`<div class="item"><b>${fmtDT(r.received_at)}</b> ${r.status==='cancelled'?'<span class="badge">ยกเลิก</span>':''}<br/>
+    ${fmtQty(r.quantities)} · ผู้รับ ${esc(r.received_by||'-')} · ${esc(r.photo_count||0)} รูป<br/>
     ${r.note?`ผู้ส่งสินค้า ${esc(r.note)}<br/>`:''}<div class="muted">รอบ ${esc(String(r.round_id).slice(0,8))}</div>
-    <button class="sec" type="button" style="margin-top:6px" onclick="openRound('${esc(r.round_id)}')">ดูรูป / แก้ไข</button></div>`).join(''):'<div class="muted">ไม่พบรายการ</div>';
+    <button class="sec" type="button" style="margin-top:6px" onclick="openRound('${esc(r.round_id)}')">ดูรูป / แก้ไข</button></div>`).join(''):'<div class="muted">ไม่พบรายการ</div>');
 }
 const ACT={create:'บันทึกรับของ',edit:'แก้ไขข้อมูล',add_photos:'เพิ่มรูป',cancel:'ยกเลิกรอบ'};
-const FLD={box_count:'จำนวนกล่อง',note:'ผู้ส่งสินค้า'};
+const FLD={quantities:'จำนวนที่รับ',box_count:'จำนวนกล่อง',note:'ผู้ส่งสินค้า'};
+function evVal(k,v){return v==null?'-':(k==='quantities'?fmtQty(v):esc(v));}
 async function loadSenders(){try{const d=await api('/senders');
   $('senders').innerHTML=(d.senders||[]).map(s=>`<option value="${esc(s)}"></option>`).join('');}catch(e){}}
 function evText(e){const c=e.changes||{};
-  if(e.action==='edit')return Object.keys(c).map(k=>(FLD[k]||k)+': '+esc(c[k].from==null?'-':c[k].from)+' → '+esc(c[k].to==null?'-':c[k].to)).join(', ');
+  if(e.action==='edit')return Object.keys(c).map(k=>(FLD[k]||k)+': '+evVal(k,c[k].from)+' → '+evVal(k,c[k].to)).join(', ');
   if(e.action==='add_photos')return 'เพิ่ม '+esc(c.photos_added)+' รูป';
   if(e.action==='cancel')return c.reason?('เหตุผล: '+esc(c.reason)):'';
-  if(e.action==='create')return esc(c.box_count)+' กล่อง · '+esc(c.photos)+' รูป';return '';}
+  if(e.action==='create')return (c.quantities?fmtQty(c.quantities):esc(c.box_count)+' กล่อง')+' · '+esc(c.photos)+' รูป';return '';}
 let cur=null;
 function renderDetail(){
   const r=cur;if(!r){$('detail').innerHTML='';return;}
@@ -183,8 +200,9 @@ function renderDetail(){
   $('detail').innerHTML=`<div class="panel"><h3>รอบ ${esc(r.round_id.slice(0,8))} ${dead?'<span class="badge">ยกเลิกแล้ว</span>':''}</h3>
   <div class="muted">${fmtDT(r.received_at)} · ผู้รับ ${esc(r.received_by||'-')}</div>
   <div class="grid">${(r.photos||[]).map(p=>p.url?`<a href="${esc(p.url)}" target="_blank" rel="noopener"><div class="th"><img src="${esc(p.url)}" alt=""/></div></a>`:'<div class="muted">โหลดรูปไม่ได้</div>').join('')}</div>
-  ${dead?`<p>จำนวนกล่อง ${esc(r.box_count)} · ผู้ส่งสินค้า ${esc(r.note||'-')}<br/><span class="muted">เหตุผลยกเลิก: ${esc(r.cancel_reason||'-')}</span></p>`:`
-  <label>จำนวนกล่อง</label><input id="eBoxes" type="number" min="1" value="${esc(r.box_count==null?'':r.box_count)}"/>
+  ${dead?`<p>จำนวนที่รับ ${fmtQty(r.quantities)} · ผู้ส่งสินค้า ${esc(r.note||'-')}<br/><span class="muted">เหตุผลยกเลิก: ${esc(r.cancel_reason||'-')}</span></p>`:`
+  <label>จำนวนที่รับ</label><div id="eQtys"></div>
+  <button id="eAddQty" class="sec" type="button" style="margin-top:4px" onclick="addQtyRow($('eQtys'))">+ เพิ่มหน่วย</button>
   <label>ผู้ส่งสินค้า</label><input id="eNote" list="senders" autocomplete="off" placeholder="ชื่อขนส่ง หรือบริษัทที่มาส่งเอง" value="${esc(r.note||'')}"/>
   <div class="row"><button type="button" onclick="saveEdit()">บันทึกการแก้ไข</button></div>
   <label>เพิ่มรูป</label><input id="eFiles" type="file" accept="image/*" multiple/>
@@ -193,13 +211,15 @@ function renderDetail(){
   <div id="dmsg" style="margin-top:8px"></div>
   <h4>ประวัติการแก้ไข</h4>${(r.events||[]).map(e=>`<div class="muted">${fmtDT(e.created_at)} · ${esc(e.actor||'-')} · ${esc(ACT[e.action]||e.action)} ${evText(e)}</div>`).join('')||'<div class="muted">-</div>'}
   <div class="row"><button class="sec" type="button" onclick="cur=null;renderDetail()">ปิด</button></div></div>`;
+  if($('eQtys')){setQty($('eQtys'),r.quantities);qtyClick($('eQtys'));}
   $('detail').scrollIntoView({behavior:'smooth'});
 }
 function dmsg(t,ok){const m=$('dmsg');if(m){m.textContent=t;m.style.color=ok===false?'#b91c1c':'#166534';}}
 async function openRound(id){try{cur=await api('/rounds/'+id);renderDetail();}catch(e){msg(e.message||String(e),false);}}
 async function saveEdit(){try{
+  const qty=readQty($('eQtys'));if(qtyBad(qty)){dmsg('กรุณากรอกจำนวนที่รับ (ตั้งแต่ 1 ขึ้นไป)',false);return;}
   cur=await api('/rounds/'+cur.round_id,{method:'PATCH',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({box_count:$('eBoxes').value,note:$('eNote').value})});
+    body:JSON.stringify({quantities:qty,note:$('eNote').value})});
   renderDetail();dmsg('บันทึกการแก้ไขแล้ว');await list();}catch(e){dmsg(e.message||String(e),false);}}
 async function addMore(){try{
   const fs=[...$('eFiles').files];if(!fs.length){dmsg('เลือกรูปก่อน',false);return;}
@@ -230,7 +250,7 @@ def ui_home(request: Request):
     actor = _hr._actor(ident)
     resp = HTMLResponse(
         shell_page(
-            _PAGE_HTML.replace("__USER__", html_lib.escape(actor)).replace("__MAX__", str(transport.MAX_PHOTOS)),
+            _PAGE_HTML.replace("__USER__", html_lib.escape(actor)).replace("__MAX__", str(transport.MAX_PHOTOS)).replace("__UNITS__", json.dumps(list(transport.UNITS), ensure_ascii=False)),
             service_id="hq-transport",
             api_base="/hq-transport/_shell",
             user_name=actor,
@@ -263,17 +283,18 @@ async def api_receive_round(
     request: Request,
     client_token: str = Form(""),
     box_count: str = Form(""),
+    quantities: str = Form(""),
     note: str = Form(""),
     files: list[UploadFile] = File(default=[]),
 ):
-    """Save a receive: box count + >=1 photo → creates the round (idempotent per client_token)."""
+    """Save a receive: quantities (``[{unit, qty}]`` JSON; legacy ``box_count`` = boxes) + >=1 photo → creates the round (idempotent per client_token)."""
     ident, err = _hr._require_api(request)
     if err is not None:
         return err
     try:
         return transport.receive_round(
             actor=_hr._actor(ident), actor_id=ident.line_user_id,
-            client_token=client_token, box_count=box_count, note=note,
+            client_token=client_token, box_count=box_count, quantities=quantities, note=note,
             photos=await _read_files(files),
         )
     except Exception as exc:
@@ -319,7 +340,7 @@ def api_update_round(request: Request, round_id: str, body: dict):
     if err is not None:
         return err
     try:
-        changes = {k: body[k] for k in ("box_count", "note") if k in body}
+        changes = {k: body[k] for k in ("quantities", "box_count", "note") if k in body}
         return transport.update_round(round_id, actor=_hr._actor(ident), actor_id=ident.line_user_id, changes=changes)
     except Exception as exc:
         return _err(exc)

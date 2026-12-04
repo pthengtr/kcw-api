@@ -11,6 +11,7 @@ idempotent: retrying the same draft never creates a second round.
 """
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any
 
@@ -32,14 +33,87 @@ def _branch() -> str:
     return str(getattr(get_hq_receive_settings(), "hq_receive_branch", "HQ") or "HQ")
 
 
-def _parse_boxes(value: Any) -> int:
+DEFAULT_UNIT = "กล่อง"
+UNITS = ("กล่อง", "ลัง", "ถัง", "ลูก", "ชิ้น", "ม้วน", "แพ็ค")
+
+
+def _parse_qty(value: Any) -> int:
     try:
         n = int(str(value).strip())
     except (TypeError, ValueError):
-        raise HqReceiveError("invalid_box_count", "กรุณากรอกจำนวนกล่อง") from None
-    if n < 1 or n > 9999:
-        raise HqReceiveError("invalid_box_count", "จำนวนกล่องต้องเป็นตัวเลขตั้งแต่ 1 ขึ้นไป")
+        raise HqReceiveError("invalid_quantity", "กรุณากรอกจำนวนที่รับ") from None
+    if n < 1 or n > 99999:
+        raise HqReceiveError("invalid_quantity", "จำนวนที่รับต้องเป็นตัวเลขตั้งแต่ 1 ขึ้นไป")
     return n
+
+
+def parse_quantities(value: Any) -> list[dict[str, Any]]:
+    """Validate ``[{unit, qty}, ...]`` (list or JSON text); same unit is summed, order kept."""
+    if isinstance(value, (str, bytes)):
+        text = value.decode() if isinstance(value, bytes) else value
+        try:
+            value = json.loads(text) if text.strip() else []
+        except ValueError:
+            raise HqReceiveError("invalid_quantity", "รูปแบบจำนวนที่รับไม่ถูกต้อง") from None
+    if not isinstance(value, list):
+        value = []
+    merged: dict[str, int] = {}
+    for item in value:
+        if not isinstance(item, dict):
+            raise HqReceiveError("invalid_quantity", "รูปแบบจำนวนที่รับไม่ถูกต้อง")
+        unit = str(item.get("unit") or DEFAULT_UNIT).strip()
+        if unit not in UNITS:
+            raise HqReceiveError("invalid_unit", f"หน่วยไม่ถูกต้อง: {unit}")
+        merged[unit] = merged.get(unit, 0) + _parse_qty(item.get("qty"))
+    if not merged:
+        raise HqReceiveError("invalid_quantity", "กรุณากรอกจำนวนที่รับ")
+    if any(n > 99999 for n in merged.values()):
+        raise HqReceiveError("invalid_quantity", "จำนวนที่รับมากเกินไป")
+    return [{"unit": u, "qty": n} for u, n in merged.items()]
+
+
+def quantities_of(rnd: dict[str, Any]) -> list[dict[str, Any]]:
+    """Quantities of a stored round; legacy rows (only ``box_count``) read as boxes."""
+    q = rnd.get("quantities")
+    if isinstance(q, str):
+        try:
+            q = json.loads(q)
+        except ValueError:
+            q = None
+    if isinstance(q, list) and q:
+        return [{"unit": str(i.get("unit") or DEFAULT_UNIT), "qty": i.get("qty")} for i in q if isinstance(i, dict)]
+    if rnd.get("box_count") is not None:
+        return [{"unit": DEFAULT_UNIT, "qty": rnd.get("box_count")}]
+    return []
+
+
+def _box_total(quantities: list[dict[str, Any]]) -> int | None:
+    """Legacy ``box_count`` mirror: the กล่อง quantity (None when no boxes were received)."""
+    for i in quantities:
+        if i["unit"] == DEFAULT_UNIT:
+            return int(i["qty"])
+    return None
+
+
+def totals_by_unit(rounds: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Sum quantities per unit over non-cancelled rounds (standard unit order)."""
+    sums: dict[str, int] = {}
+    for r in rounds:
+        if r.get("status") == "cancelled":
+            continue
+        for i in quantities_of(r):
+            try:
+                sums[i["unit"]] = sums.get(i["unit"], 0) + int(i["qty"])
+            except (TypeError, ValueError):
+                continue
+    order = {u: n for n, u in enumerate(UNITS)}
+    return [{"unit": u, "qty": n} for u, n in sorted(sums.items(), key=lambda kv: order.get(kv[0], 99))]
+
+
+def _quantities_input(box_count: Any, quantities: Any) -> list[dict[str, Any]]:
+    if quantities is not None and quantities != "":
+        return parse_quantities(quantities)
+    return parse_quantities([{"unit": DEFAULT_UNIT, "qty": box_count}])
 
 
 def round_id_for_token(client_token: str) -> str:
@@ -83,14 +157,15 @@ def _with_urls(rnd: dict[str, Any]) -> dict[str, Any]:
         if sp:
             ph["url"] = storage.signed_url(sp)
     rnd["photo_count"] = len(rnd.get("photos") or [])
+    rnd["quantities"] = quantities_of(rnd)
     return rnd
 
 
-def receive_round(*, actor: str, actor_id: str = "", client_token: str, box_count: Any, note: str = "",
-                  photos: list[PhotoInput]) -> dict[str, Any]:
+def receive_round(*, actor: str, actor_id: str = "", client_token: str, box_count: Any = None, quantities: Any = None,
+                  note: str = "", photos: list[PhotoInput]) -> dict[str, Any]:
     """Create a round together with its photos. Idempotent per ``client_token``."""
     round_id = round_id_for_token(client_token)
-    boxes = _parse_boxes(box_count)
+    qtys = _quantities_input(box_count, quantities)
     files = _clean_photos(photos)
     if not files:
         raise HqReceiveError("photo_required", "ต้องมีรูปอย่างน้อย 1 รูปจึงจะบันทึกรับของได้")
@@ -114,7 +189,8 @@ def receive_round(*, actor: str, actor_id: str = "", client_token: str, box_coun
                 db_v2.insert_transport_round_strict({
                     "round_id": round_id,
                     "branch": _branch(),
-                    "box_count": boxes,
+                    "box_count": _box_total(qtys),
+                    "quantities": qtys,
                     "note": (note or "").strip() or None,
                     "received_by": (actor or "").strip()[:80],
                     "received_by_id": (actor_id or "").strip()[:80],
@@ -132,7 +208,7 @@ def receive_round(*, actor: str, actor_id: str = "", client_token: str, box_coun
         db_v2.insert_transport_photos_strict(uploaded)
         db_v2.add_transport_event_strict(
             round_id, action="create", actor=actor, actor_id=actor_id,
-            changes={"box_count": boxes, "note": (note or "").strip() or None, "photos": len(uploaded)},
+            changes={"quantities": qtys, "note": (note or "").strip() or None, "photos": len(uploaded)},
         )
     except Exception:
         if created_here:
@@ -154,19 +230,30 @@ def _editable(round_id: str) -> dict[str, Any]:
 
 
 def update_round(round_id: str, *, actor: str, actor_id: str = "", changes: dict[str, Any]) -> dict[str, Any]:
-    """Edit box_count / note. Only keys present in ``changes`` are touched; history is recorded."""
+    """Edit quantities (or legacy box_count) / note. Only keys present in ``changes`` are touched; history is recorded."""
     rnd = _editable(round_id)
     new: dict[str, Any] = {}
-    if "box_count" in changes:
-        new["box_count"] = _parse_boxes(changes.get("box_count"))
+    if "quantities" in changes:
+        new["quantities"] = parse_quantities(changes.get("quantities"))
+    elif "box_count" in changes:
+        # Legacy clients: replace only the กล่อง entry, keep other units.
+        others = [i for i in quantities_of(rnd) if i["unit"] != DEFAULT_UNIT]
+        new["quantities"] = parse_quantities([{"unit": DEFAULT_UNIT, "qty": changes.get("box_count")}] + others)
+    if "quantities" in new:
+        new["box_count"] = _box_total(new["quantities"])
     if "note" in changes:
         new["note"] = str(changes.get("note") or "").strip() or None
-    diff = {k: {"from": rnd.get(k), "to": v} for k, v in new.items() if rnd.get(k) != v}
+    old = {**rnd, "quantities": quantities_of(rnd)}
+    # History shows quantities / note; box_count is only the legacy mirror of the กล่อง quantity.
+    diff = {k: {"from": old.get(k), "to": v} for k, v in new.items() if k != "box_count" and old.get(k) != v}
     if not diff:
         return _with_urls(rnd)
     ev = db_v2.add_transport_event_strict(round_id, action="edit", actor=actor, actor_id=actor_id, changes=diff)
     try:
-        db_v2.update_transport_round_strict(round_id, {k: v for k, v in new.items() if k in diff})
+        values = {k: v for k, v in new.items() if k in diff}
+        if "quantities" in diff:
+            values["box_count"] = new["box_count"]
+        db_v2.update_transport_round_strict(round_id, values)
     except Exception:
         db_v2.delete_transport_event(str(ev.get("event_id") or ""))
         raise
@@ -226,7 +313,9 @@ def add_photo(round_id: str, *, image_bytes: bytes, content_type: str = "image/j
 
 def list_rounds(*, search: str = "", limit: int = 50) -> dict[str, Any]:
     rounds = db_v2.list_transport_rounds(search=search, limit=limit)
-    return {"rounds": rounds, "count": len(rounds)}
+    for r in rounds:
+        r["quantities"] = quantities_of(r)
+    return {"rounds": rounds, "count": len(rounds), "totals": totals_by_unit(rounds)}
 
 
 def recent_senders(*, limit: int = 50) -> dict[str, Any]:

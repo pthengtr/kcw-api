@@ -42,7 +42,7 @@ def test_receive_requires_photo_and_boxes():
     assert e.value.code == "photo_required"
     with pytest.raises(HqReceiveError) as e:
         _receive(box_count="")
-    assert e.value.code == "invalid_box_count"
+    assert e.value.code == "invalid_quantity"
     assert db_v2.list_transport_rounds() == []  # nothing created on failure
 
 
@@ -157,3 +157,35 @@ def test_hundred_photos_per_round_in_batches():
     assert e.value.code == "too_many_photos"
     with pytest.raises(HqReceiveError):
         _receive(token="tok-too-many", photos=[_photo(b"x%03d" % i) for i in range(101)])
+
+
+def test_multi_unit_receive_edit_and_totals():
+    qty = [{"unit": "ถัง", "qty": 100}, {"unit": "กล่อง", "qty": "2"}, {"unit": "ถัง", "qty": 5}]
+    r = _receive(box_count=None, quantities=qty)
+    assert r["quantities"] == [{"unit": "ถัง", "qty": 105}, {"unit": "กล่อง", "qty": 2}]
+    assert r["box_count"] == 2
+    rid = r["round_id"]
+    r = transport.update_round(rid, actor="Boss", changes={"quantities": [{"unit": "ลูก", "qty": 10}]})
+    assert r["quantities"] == [{"unit": "ลูก", "qty": 10}] and r["box_count"] is None
+    ev = r["events"][-1]
+    assert ev["action"] == "edit" and ev["changes"]["quantities"]["from"][0]["unit"] == "ถัง"
+    _receive(token="tok-87654321", box_count=4)
+    dead = _receive(token="tok-cancel-01", quantities=[{"unit": "แพ็ค", "qty": 9}])
+    transport.cancel_round(dead["round_id"], actor="Boss")
+    assert transport.list_rounds()["totals"] == [{"unit": "กล่อง", "qty": 4}, {"unit": "ลูก", "qty": 10}]
+    for bad in ([{"unit": "คัน", "qty": 1}], [{"unit": "ถัง", "qty": 0}], []):
+        with pytest.raises(HqReceiveError):
+            _receive(token="tok-bad-00001", quantities=bad)
+
+
+def test_legacy_box_count_row_reads_as_boxes():
+    rid = "11111111-1111-1111-1111-111111111111"
+    db_v2.insert_transport_round_strict({"round_id": rid, "box_count": 7, "note": "old", "status": "received",
+                                         "received_at": "2026-01-01T00:00:00+00:00"})
+    r = transport.get_round(rid)
+    assert r["quantities"] == [{"unit": "กล่อง", "qty": 7}]
+    assert transport.list_rounds()["totals"] == [{"unit": "กล่อง", "qty": 7}]
+    # legacy PATCH {box_count} keeps working and keeps history
+    r = transport.update_round(rid, actor="Boss", changes={"box_count": 9})
+    assert r["box_count"] == 9 and r["quantities"] == [{"unit": "กล่อง", "qty": 9}]
+    assert r["events"][-1]["changes"]["quantities"]["from"] == [{"unit": "กล่อง", "qty": 7}]

@@ -579,6 +579,7 @@ def create_transport_round(payload: dict[str, Any]) -> dict[str, Any]:
         "round_id": rid,
         "branch": payload.get("branch") or "HQ",
         "box_count": payload.get("box_count"),
+        "quantities": payload.get("quantities"),
         "note": payload.get("note"),
         "received_by": payload.get("received_by"),
         "received_by_id": payload.get("received_by_id"),
