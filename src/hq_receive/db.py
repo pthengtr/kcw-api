@@ -97,6 +97,10 @@ def create_receipt(payload: dict[str, Any]) -> dict[str, Any]:
         "updated_at": _now(),
         "confirmed_at": None,
     }
+    # Extra column (migration 20261209100000): only sent for multi-step discounts
+    # so single-discount bills keep working before the migration is applied.
+    if payload.get("header_discounts"):
+        row["header_discounts"] = payload["header_discounts"]
     if _use_memory():
         _MEMORY[receipt_id] = row
         row = dict(row)
@@ -200,6 +204,7 @@ def update_receipt(receipt_id: str, payload: dict[str, Any]) -> dict[str, Any]:
             "calc_mode",
             "header_discount_type",
             "header_discount_value",
+            "header_discounts",
             "rounding_adj",
             "bill_net",
             "net_adjust",
@@ -249,6 +254,10 @@ def update_receipt(receipt_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         "net_adjust",
         "updated_by",
     ) if k in payload}
+    if payload.get("header_discounts") or (
+        "header_discounts" in payload and existing.get("header_discounts")
+    ):
+        patch["header_discounts"] = payload.get("header_discounts")
     patch["updated_at"] = _now()
     updated = _first(
         _table(client, "receipts").update(patch).eq("receipt_id", rid).execute()

@@ -89,6 +89,7 @@ class ReceiptBody(BaseModel):
     calc_mode: str | None = None
     header_discount_type: str | None = None
     header_discount_value: float | None = None
+    header_discounts: list[dict[str, Any]] | None = None
     bill_net: float | None = None
     accept_rounding: bool = False
 

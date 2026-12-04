@@ -161,6 +161,55 @@ def test_posting_uses_rounding_adjusted_net_and_blocks_mismatch():
     assert exc.value.code == "bill_net_mismatch"
 
 
+CASCADE = [{"type": "pct", "value": 15}, {"type": "pct", "value": 2.73}]
+
+
+def _cascade_lines():
+    return [_line(bill_qty=1, received_qty=1, bill_price=759.50)]
+
+
+def test_cascading_header_discounts_c261229659():
+    # C261229659: 759.50 less 15% then 2.73% of the remainder -> 131.55 / 627.95
+    out = calc_payload({"vat_mode": "exclusive", "header_discounts": CASCADE, "lines": _cascade_lines()})
+    assert out["subtotal_bill"] == 759.5
+    assert out["discount_steps"] == [113.93, 17.62]
+    assert out["discount_bill"] == 131.55
+    assert out["beforetax"] == 627.95
+    assert out["vat"] == 43.96
+    assert out["net"] == 671.91
+
+
+def test_cascading_discounts_inclusive_non_vat_and_mixed_types():
+    inc = calc_payload({"vat_mode": "inclusive", "header_discounts": CASCADE, "lines": _cascade_lines()})
+    assert inc["discount_bill"] == 131.55 and inc["net"] == 627.95
+    assert round(inc["beforetax"] + inc["vat"], 2) == 627.95
+    nv = calc_payload({"doc_type": "non_vat", "vat_mode": "inclusive",
+                       "header_discounts": CASCADE, "lines": _cascade_lines()})
+    assert nv["net"] == 627.95 and nv["vat"] == 0
+    mixed = calc_payload({"vat_mode": "exclusive", "lines": _cascade_lines(),
+                          "header_discounts": [{"type": "baht", "value": 59.5}, {"type": "pct", "value": 10}]})
+    assert mixed["discount_steps"] == [59.5, 70.0] and mixed["beforetax"] == 630.0
+
+
+def test_single_discount_unchanged_without_chain():
+    one = calc_payload({"vat_mode": "exclusive", "header_discount_type": "pct",
+                        "header_discount_value": 15, "lines": _cascade_lines()})
+    assert one["discount_steps"] == [113.93] and one["beforetax"] == 645.57
+
+
+def test_cascading_discounts_saved_and_posted_match_keyed():
+    payload = {"vat_mode": "inclusive", "header_discounts": CASCADE, "lines": _cascade_lines()}
+    keyed = calc_payload(payload)
+    saved = _draft({**payload, "bill_net": 627.95})
+    assert saved["header_discounts"] == CASCADE
+    assert saved["header_discount_type"] == "pct" and saved["header_discount_value"] == 15
+    assert saved["net"] == keyed["net"] == 627.95
+    plan = plan_receive(saved)
+    assert plan["aftertax"] == 627.95
+    assert round(plan["beforetax"] + plan["tax"], 2) == 627.95
+    assert plan["beforetax"] == keyed["beforetax"]
+
+
 def test_remember_vendor_vat_keeps_credit_days():
     with patch.object(db_v2, "_use_memory", return_value=True):
         db_v2.save_vendor_pref({"vendor_acctno": "V9", "default_vat_mode": "inclusive", "default_credit_days": 30})

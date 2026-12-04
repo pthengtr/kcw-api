@@ -73,17 +73,60 @@ def header_discount(
     The legacy plain `discount` key was an ex-VAT baht amount; pass
     `legacy_factor` (1.07 on inclusive bills) to lift it into bill basis.
     """
-    kind = payload.get("header_discount_type") or payload.get("discount_type")
-    raw = payload.get("header_discount_value")
-    legacy = raw is None or raw == ""
-    if legacy:
-        raw = payload.get("discount", 0)
-    value = max(0.0, _f(raw))
-    if _is_pct(kind):
-        amount = r2(max(0.0, lines_subtotal) * min(value, 100.0) / 100.0)
-    else:
-        amount = r2(value * (legacy_factor if legacy else 1.0))
-    return min(amount, r2(max(0.0, lines_subtotal)))
+    return r2(sum(header_discount_steps(lines_subtotal, payload, legacy_factor=legacy_factor)))
+
+
+def header_discount_chain(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Normalised header discount steps: `[{"type": "pct"|"baht", "value": x}]`.
+
+    `header_discounts` (list) carries cascading steps (e.g. 15% then 2.73%).
+    Without it the legacy single `header_discount_type/value` pair applies.
+    """
+    steps = payload.get("header_discounts")
+    if isinstance(steps, list) and steps:
+        out = []
+        for s in steps:
+            if not isinstance(s, dict):
+                continue
+            kind = "pct" if _is_pct(s.get("type") or s.get("discount_type")) else "baht"
+            out.append({"type": kind, "value": max(0.0, _f(s.get("value")))})
+        return out
+    return []
+
+
+def header_discount_steps(
+    lines_subtotal: float, payload: dict[str, Any], *, legacy_factor: float = 1.0
+) -> list[float]:
+    """Baht amount of each header discount step, in the bill's price basis.
+
+    Every step is taken from the balance left after the previous steps
+    (15% then 2.73% of 759.50 -> 113.93 + 17.62), each rounded to 2dp so the
+    total matches the vendor's printed discount.
+    """
+    chain = header_discount_chain(payload)
+    remaining = r2(max(0.0, lines_subtotal))
+    if not chain:
+        kind = payload.get("header_discount_type") or payload.get("discount_type")
+        raw = payload.get("header_discount_value")
+        legacy = raw is None or raw == ""
+        if legacy:
+            raw = payload.get("discount", 0)
+        chain = [{
+            "type": "pct" if _is_pct(kind) else "baht",
+            "value": max(0.0, _f(raw)),
+            "factor": legacy_factor if legacy else 1.0,
+        }]
+    amounts: list[float] = []
+    for step in chain:
+        value = step["value"]
+        if step["type"] == "pct":
+            amount = r2(remaining * min(value, 100.0) / 100.0)
+        else:
+            amount = r2(value * step.get("factor", 1.0))
+        amount = min(amount, remaining)
+        remaining = r2(remaining - amount)
+        amounts.append(amount)
+    return amounts
 
 
 def line_discount_amount(line: dict[str, Any], line_gross: float) -> float:
@@ -270,9 +313,10 @@ def compute_totals(
     ]
     pre = {i: compute_line(lines[i], vat_mode=vat_mode) for i in active_idx}
     subtotal_bill = r2(sum(p["bill_total"] for p in pre.values()))
-    discount_bill = header_discount(
+    discount_steps = header_discount_steps(
         subtotal_bill, payload, legacy_factor=divisor if inclusive else 1.0
     )
+    discount_bill = r2(sum(discount_steps))
     net_bill = r2(subtotal_bill - discount_bill)
 
     # ex-VAT figures for line cost allocation
@@ -363,6 +407,7 @@ def compute_totals(
         # bill-basis money (what the vendor printed / the desktop shows)
         "subtotal_bill": subtotal_bill,
         "discount_bill": discount_bill,
+        "discount_steps": discount_steps,
         "vat": header_vat,
         "tax": header_vat,
         "beforetax": header_base,
