@@ -26,17 +26,17 @@ _HTML = r"""<!doctype html>
 <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'"/>
 <style>
 :root{
-  /* Classic Green theme (legacy --blue* names kept to limit the diff) */
-  --header:#24563B;--blue:#34734D;--blue-deep:#24563B;--blue-soft:#DCE8DD;--blue-wash:#F1F6F1;
-  --zebra:#F3F7F3;--focus:#8DBA9C;
-  --line:#CFDCD1;--muted:#5C6E62;--text:#14231A;--bg:#EDF2ED;--card:#FFFFFF;
+  /* Classic Blue theme: primary #365D96, soft #DCE6F3, background #F1F5FA */
+  --header:#365D96;--blue:#365D96;--blue-deep:#365D96;--blue-soft:#DCE6F3;--blue-wash:#F1F5FA;
+  --zebra:#F1F5FA;--focus:#8FA9CC;
+  --line:#CCD8E8;--muted:#5B6B80;--text:#16233A;--bg:#F1F5FA;--card:#FFFFFF;
   --warn:#9a3412;--warn-bg:#fff7ed;--ok:#166534;--ok-bg:#dcfce7;--wait:#9a3412;--wait-bg:#ffedd5;
 }
 *{box-sizing:border-box}
 html,body{margin:0;min-height:100%}
 body{font-family:Prompt,"Noto Sans Thai",system-ui,sans-serif;background:var(--bg);color:var(--text);-webkit-tap-highlight-color:transparent}
 button,input{font-family:inherit;touch-action:manipulation}
-header{position:sticky;top:0;z-index:8;background:var(--header);color:#fff;padding:max(14px,env(safe-area-inset-top)) 14px 12px;box-shadow:0 1px 3px rgba(20,35,26,.25)}
+header{position:sticky;top:0;z-index:8;background:var(--header);color:#fff;padding:max(14px,env(safe-area-inset-top)) 14px 12px;box-shadow:0 1px 3px rgba(22,35,58,.25)}
 header h1{margin:0;font-size:18px;font-weight:650;letter-spacing:-.01em}
 header p{margin:2px 0 10px;font-size:13px;opacity:.9}
 .tabs{display:flex;gap:8px}
