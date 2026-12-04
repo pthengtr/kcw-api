@@ -1040,7 +1040,7 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
         <span class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2"/></svg></span>
         <input id="vfQ" placeholder="เลขใบเสร็จรับเงิน / รหัสลูกหนี้ / เลขใบวางบิล" autocomplete="off"/>
       </div>
-      <div class="field" style="min-width:12rem">
+      <div class="field" style="min-width:12rem" title="กรองตามวันที่รับชำระจริง">
         <span class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg></span>
         <input id="vfFrom" class="date-ce" type="date" lang="en" inputmode="none" aria-label="ตั้งแต่"/>
         <span>–</span>
@@ -1083,7 +1083,8 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
               <th class="sortable" data-vsort="voucno" tabindex="0" role="button" title="คลิกเพื่อเรียงลำดับ">เลขใบเสร็จรับเงิน<span class="sort-ico"></span></th>
               <th>รหัสลูกหนี้</th>
               <th>เลขใบวางบิล</th>
-              <th class="sortable" data-vsort="date" tabindex="0" role="button" title="คลิกเพื่อเรียงลำดับ">วันที่รับเงิน<span class="sort-ico"></span></th>
+              <th class="sortable" data-vsort="date" tabindex="0" role="button" title="คลิกเพื่อเรียงลำดับ">วันที่รับชำระ<span class="sort-ico"></span></th>
+              <th class="sortable" data-vsort="issue" tabindex="0" role="button" title="คลิกเพื่อเรียงลำดับ">วันที่ออกใบเสร็จ<span class="sort-ico"></span></th>
               <th>หมายเหตุ</th>
               <th class="num">ยอดรับ (บาท)</th>
               <th>วิธีรับชำระ</th>
@@ -1923,16 +1924,19 @@ $('pendingBody').addEventListener('click', (e) => {
 });
 
 async function loadVouchers() {
-  $('voucherBody').innerHTML = `<tr><td colspan="9" class="empty">กำลังโหลด…</td></tr>`;
+  $('voucherBody').innerHTML = `<tr><td colspan="10" class="empty">กำลังโหลด…</td></tr>`;
   try {
     // All successful receives (with or without proof). Cash / RVI already stage=voucher.
     voucherRows = await api('/vouchered?proof=all');
     renderVouchers();
   } catch (e) {
-    $('voucherBody').innerHTML = `<tr><td colspan="9" class="err">${esc(e.message)}</td></tr>`;
+    $('voucherBody').innerHTML = `<tr><td colspan="10" class="err">${esc(e.message)}</td></tr>`;
   }
 }
-function voucDate(r) { return String(r.VOUCDATE || '').slice(0, 10); }
+// Actual payment date (BRDET.CHKDATE / receipt.received_at); falls back to issue date.
+function voucDate(r) { return String(r.received_at || r.VOUCDATE || '').slice(0, 10); }
+// Receipt issue date (RVMAS.VOUCDATE) — when the receipt was cut, not when money was received.
+function voucIssueDate(r) { return String(r.issue_date || r.VOUCDATE || '').slice(0, 10); }
 function isAwaitProofRow(r) {
   return !!(r && r.stage === 'await_proof');
 }
@@ -1961,7 +1965,7 @@ function filteredVouchers() {
     if (method && (r.settle_method || '') !== method) return false;
     if (billMonth && remBillMonth(r) !== billMonth) return false;
     if (q) {
-      const hay = [r.acctno, r.acctname, r.noteno, r.voucno, d, remarkSearchHay(r)].map(x => String(x||'').toLowerCase()).join(' ');
+      const hay = [r.acctno, r.acctname, r.noteno, r.voucno, d, voucIssueDate(r), remarkSearchHay(r)].map(x => String(x||'').toLowerCase()).join(' ');
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1969,10 +1973,13 @@ function filteredVouchers() {
   const dirMul = voucherSort.dir === 'asc' ? 1 : -1;
   const cmpVouc = (a, b) => String(a.voucno || '').localeCompare(String(b.voucno || ''), undefined, {numeric: true});
   const cmpDate = (a, b) => String(voucDate(a)).localeCompare(String(voucDate(b)));
+  const cmpIssue = (a, b) => String(voucIssueDate(a)).localeCompare(String(voucIssueDate(b)));
+  const cmpByKey = {date: cmpDate, issue: cmpIssue, voucno: cmpVouc};
+  const cmpPrimary = cmpByKey[voucherSort.key] || cmpVouc;
   rows.sort((a, b) => {
-    const primary = voucherSort.key === 'date' ? cmpDate(a, b) : cmpVouc(a, b);
+    const primary = cmpPrimary(a, b);
     if (primary) return primary * dirMul;
-    const second = voucherSort.key === 'date' ? cmpVouc(a, b) : cmpDate(a, b);
+    const second = cmpVouc(a, b) || cmpDate(a, b);
     return second * dirMul;
   });
   return rows;
@@ -2028,7 +2035,8 @@ function renderVouchers() {
     <td data-label="เลขใบเสร็จรับเงิน"><button type="button" class="linkish" data-open="${esc(keyOf(r))}">${esc(r.voucno || '—')}</button></td>
     <td data-label="รหัสลูกหนี้">${esc(r.acctno)}</td>
     <td data-label="เลขใบวางบิล">${notenoCellHtml(r)}</td>
-    <td data-label="วันที่รับเงิน">${fmtDate(voucDate(r))}</td>
+    <td data-label="วันที่รับชำระ">${fmtDate(voucDate(r))}</td>
+    <td data-label="วันที่ออกใบเสร็จ">${fmtDate(voucIssueDate(r))}</td>
     <td data-label="หมายเหตุ">${esc(formatRemarkShort(r))}</td>
     <td class="num" data-label="ยอดรับ">${fmtMoney(r.NETAMT != null ? r.NETAMT : r.BILLAMT)}</td>
     <td data-label="วิธีรับชำระ">${esc(settleLabel(r.settle_method))}</td>
