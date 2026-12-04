@@ -334,7 +334,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
       <div id="stickerJobs" class="hist-wrap" hidden></div>
     </div>
     <div class="panel">
-      <p class="meta" style="margin:0 0 8px">พิมพ์จากรายการที่รับแล้ว / ตรวจแล้วเท่านั้น · ดาวน์โหลด TSPL .prn สำหรับ TSC TE310 / 244 Pro</p>
+      <p class="meta" style="margin:0 0 8px">พิมพ์จากรายการที่รับแล้ว / ตรวจแล้วเท่านั้น · พิมพ์ผ่านเครื่องพิมพ์ LAN ได้โดยตรง (TSC TE310 / 244 Pro) หรือดาวน์โหลด .prn เป็นทางเลือกสำรอง</p>
       <div class="bar" id="stickerSelBar" hidden>
         <label class="meta"><input type="checkbox" id="stickerSelAll"/> เลือกทั้งหมด</label>
         <span class="meta" id="stickerSelCount"></span>
@@ -344,12 +344,12 @@ dialog h3{margin:0 0 10px;font-size:16px}
     <div class="panel printer-panel">
       <div class="bar" style="margin-bottom:6px">
         <select id="printerModel"><option value="te310">TSC TE310</option><option value="ttp244pro">TSC 244 Pro</option></select>
-        <input id="printerHost" placeholder="IP เครื่องพิมพ์ (ว่าง = ดาวน์โหลด)" style="flex:1;min-width:10rem"/>
+        <input id="printerHost" placeholder="IP เครื่องพิมพ์ (ใช้ค่าเดียวกับเช็คสต็อก)" style="flex:1;min-width:10rem"/>
         <button type="button" class="ghost" id="btnPreview">พรีวิว</button>
-        <button type="button" id="btnPrintDl">ดาวน์โหลด .prn</button>
-        <button type="button" class="ghost" id="btnPrintLan">พิมพ์ LAN</button>
+        <button type="button" id="btnPrintLan">พิมพ์ LAN</button>
+        <button type="button" class="ghost" id="btnPrintDl">ดาวน์โหลด .prn (สำรอง)</button>
       </div>
-      <p class="meta" id="prnHelper" style="margin:0">ครั้งแรกบนเครื่องนี้? ติดตั้งตัวช่วย แล้วดับเบิลคลิกไฟล์ .prn <span id="prnHelperVer"></span>
+      <p class="meta" id="prnHelper" style="margin:0">ใช้ไฟล์ .prn สำรอง: ติดตั้งตัวช่วย แล้วดับเบิลคลิกไฟล์ .prn <span id="prnHelperVer"></span>
         <a id="prnHelperDownload" href="/tools/prn-printer/install.cmd">ดาวน์โหลดตัวติดตั้ง</a></p>
       <img id="stickerPreview" class="preview" hidden alt="preview"/>
     </div>
