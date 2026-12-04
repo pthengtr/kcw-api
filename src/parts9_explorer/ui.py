@@ -2029,15 +2029,22 @@ function pfValuesForEdit(p) {
   for (let n = 2; n <= 5; n++) v["price"+n] = pr["PRICE"+n];
   return v;
 }
+// Branch a product row was loaded from (HQ / SYP). Every write sends it; the server refuses
+// a write without a branch, so an SYP edit can never be saved into HQ.
+function rowSite(p) {
+  const s = String((p && p.site) || ($("site") && $("site").value) || "").toLowerCase();
+  return s === "syp" ? "syp" : "hq";
+}
 function closeManageDlg() {
   const el = $("manageProductDlg");
   if (el) el.remove();
 }
 async function openManageDlg(p, idx) {
+  const site = rowSite(p);
   // Search rows lack the full note / extra numbers — load detail first so saving can't blank them.
   if (p.remarks_text === undefined) {
     try {
-      const d = await apiJson("/parts9/api/product/"+encodeURIComponent(p.bcode)+"?site="+encodeURIComponent($("site").value));
+      const d = await apiJson("/parts9/api/product/"+encodeURIComponent(p.bcode)+"?site="+encodeURIComponent(site));
       if (d.product) {
         p = Object.assign({}, p, d.product);
         if (idx != null && ITEMS[idx]) ITEMS[idx] = Object.assign({}, ITEMS[idx], d.product);
@@ -2052,7 +2059,8 @@ async function openManageDlg(p, idx) {
   dlg.id = "manageProductDlg";
   dlg.className = "dlg-backdrop";
   dlg.innerHTML = "<div class='dlg' role='dialog' aria-label='จัดการสินค้า' style='width:min(40rem,100%)'>"
-    +"<h2>จัดการสินค้า · "+esc(p.bcode)+"</h2>"
+    +"<h2 id='manageTitle'>จัดการสินค้า · "+esc(site.toUpperCase())+"</h2>"
+    +"<div class='pf-hint' style='margin:-.2rem 0 .4rem'>รหัส "+esc(p.bcode)+" · บันทึกลงสาขา "+esc(site.toUpperCase())+" เท่านั้น</div>"
     +productFormHtml("mp", {mode: "edit", photosHtml: renderPhotoManage(p)})
     +"<div class='edit-actions'><button type='button' class='primary' id='saveEdit'>บันทึกข้อมูล</button>"
     +"<button type='button' id='cancelEdit'>ปิด</button></div>"
@@ -2066,6 +2074,7 @@ async function openManageDlg(p, idx) {
 }
 function wireOrderPanel(p, idx) {
   const bcode = p.bcode;
+  const site = rowSite(p);
   const saveLQ = $("saveLQ");
   if (saveLQ) saveLQ.onclick = async () => {
     setEditMsg("orderMsg", "กำลังบันทึก…", true);
@@ -2075,13 +2084,13 @@ function wireOrderPanel(p, idx) {
       if (L !== "" && L != null) {
         await apiJson("/parts9/api/products/"+encodeURIComponent(bcode)+"/qtymin", {
           method: "POST", headers: {"Content-Type":"application/json"},
-          body: JSON.stringify({qtymin: Number(L)})
+          body: JSON.stringify({site: site, qtymin: Number(L)})
         });
       }
       if (G !== "" && G != null) {
         await apiJson("/parts9/api/products/"+encodeURIComponent(bcode)+"/qtyget", {
           method: "POST", headers: {"Content-Type":"application/json"},
-          body: JSON.stringify({qtyget: Number(G)})
+          body: JSON.stringify({site: site, qtyget: Number(G)})
         });
       }
       setEditMsg("orderMsg", "บันทึก L / ล็อตแล้ว", true);
@@ -2096,7 +2105,7 @@ function wireOrderPanel(p, idx) {
     putWaiting.disabled = true;
     setEditMsg("orderMsg", "กำลังใส่รอสั่ง…", true);
     const raw = ($("newWaitQty")||{}).value;
-    const body = {};
+    const body = {site: site};
     if (raw !== "" && raw != null) body.qty = Number(raw);
     try {
       const d = await apiJson("/parts9/api/products/"+encodeURIComponent(bcode)+"/waiting", {
@@ -2119,7 +2128,7 @@ function wireOrderPanel(p, idx) {
     try {
       await apiJson("/parts9/api/waiting/"+encodeURIComponent(waiting.iclow_id), {
         method: "PATCH", headers: {"Content-Type":"application/json"},
-        body: JSON.stringify({qty: Number(($("waitQty")||{}).value)})
+        body: JSON.stringify({site: site, qty: Number(($("waitQty")||{}).value)})
       });
       setEditMsg("orderMsg", "บันทึกจำนวนแล้ว", true);
       refreshProductDetail(bcode, idx, {keepHist: true});
@@ -2130,6 +2139,7 @@ function wireOrderPanel(p, idx) {
 }
 function wireManageDlg(p, idx) {
   const bcode = p.bcode;
+  const site = rowSite(p);
   const cancel = $("cancelEdit");
   if (cancel) cancel.onclick = closeManageDlg;
   const copyNew = $("mpCopyToNew");
@@ -2138,6 +2148,7 @@ function wireManageDlg(p, idx) {
   if (saveEdit) saveEdit.onclick = async () => {
     setEditMsg("editMsg", "กำลังบันทึก…", true);
     const body = {
+      site: site,
       descr: pfVal("mp", "Descr"),
       pcode: pfVal("mp", "Pcode"),
       mcode: pfVal("mp", "Mcode"),

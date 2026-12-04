@@ -82,6 +82,8 @@ class ProductCreateBody(BaseModel):
 
 
 class ProductUpdateBody(BaseModel):
+    # Branch being edited (hq / syp). Required by the writer: it is never defaulted to HQ.
+    site: str | None = None
     descr: str | None = None
     brand: str | None = None
     model: str | None = None
@@ -101,18 +103,22 @@ class ProductUpdateBody(BaseModel):
 
 
 class QtyminBody(BaseModel):
+    site: str | None = None
     qtymin: float | None = None
 
 
 class QtygetBody(BaseModel):
+    site: str | None = None
     qtyget: float | None = None
 
 
 class WaitingBody(BaseModel):
+    site: str | None = None
     qty: float | None = None
 
 
 class WaitingQtyBody(BaseModel):
+    site: str | None = None
     qty: float | None = None
 
 
@@ -472,8 +478,10 @@ def api_update_product(request: Request, bcode: str, body: ProductUpdateBody):
     if err:
         return JSONResponse({"detail": "unauthorized"}, status_code=401)
     try:
+        fields = body.model_dump(exclude_unset=True)
+        fields.pop("site", None)
         return update_product_from_explorer(
-            bcode, body.model_dump(exclude_unset=True), actor=_actor(ident)
+            bcode, fields, site=body.site or "", actor=_actor(ident)
         )
     except Exception as exc:
         return _write_err(exc)
@@ -486,7 +494,7 @@ def api_update_qtymin(request: Request, bcode: str, body: QtyminBody):
         return JSONResponse({"detail": "unauthorized"}, status_code=401)
     _ = ident
     try:
-        return update_qtymin_from_explorer(bcode, body.qtymin)
+        return update_qtymin_from_explorer(bcode, body.qtymin, site=body.site or "")
     except Exception as exc:
         return _write_err(exc)
 
@@ -498,7 +506,7 @@ def api_update_qtyget(request: Request, bcode: str, body: QtygetBody):
         return JSONResponse({"detail": "unauthorized"}, status_code=401)
     _ = ident
     try:
-        return update_qtyget(bcode, body.qtyget)
+        return update_qtyget(bcode, body.qtyget, site=body.site or "")
     except Exception as exc:
         return _write_err(exc)
 
@@ -510,7 +518,7 @@ def api_put_waiting(request: Request, bcode: str, body: WaitingBody):
         return JSONResponse({"detail": "unauthorized"}, status_code=401)
     _ = ident
     try:
-        return put_in_waiting(bcode, qty=body.qty)
+        return put_in_waiting(bcode, site=body.site or "", qty=body.qty)
     except Exception as exc:
         return _write_err(exc)
 
@@ -522,7 +530,7 @@ def api_patch_waiting(request: Request, iclow_id: int, body: WaitingQtyBody):
         return JSONResponse({"detail": "unauthorized"}, status_code=401)
     _ = ident
     try:
-        return update_waiting_qty(iclow_id, body.qty)
+        return update_waiting_qty(iclow_id, body.qty, site=body.site or "")
     except Exception as exc:
         return _write_err(exc)
 

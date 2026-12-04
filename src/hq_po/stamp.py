@@ -14,10 +14,10 @@ _RECEIVED_N = "LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(RECEIVED,'')))) <> 'Y'
 _NOT_CANCELED = "LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'"
 
 
-def _engine():
+def _engine(site: str = "hq"):
     from src.transfer.writers._engine import writer_engine_for_branch
 
-    return writer_engine_for_branch("hq")
+    return writer_engine_for_branch(site)
 
 
 def _permission(exc: Exception) -> HqPoError | None:
@@ -272,7 +272,7 @@ def stamp_ordered(lines: list[dict[str, Any]], *, docno: str, on: date | None = 
         raise HqPoError("iclow_update_failed", str(exc)) from exc
 
 
-def update_qtymin(bcode: str, qtymin: Any) -> dict[str, Any]:
+def update_qtymin(bcode: str, qtymin: Any, *, site: str = "hq") -> dict[str, Any]:
     """Write a positive HQ low-stock point (PARTS9 qtylo / ICMAS.QTYMIN).
 
     Zero and negatives are refused here. Setting QTYMIN to -1 (do not restock)
@@ -294,7 +294,7 @@ def update_qtymin(bcode: str, qtymin: Any) -> dict[str, Any]:
     from src.hq_po.stock import parts9_order_qty
 
     try:
-        engine = _engine()
+        engine = _engine(site)
         with engine.begin() as conn:
             product = conn.execute(
                 text(

@@ -1,11 +1,14 @@
 """Write helpers for PARTS9 Explorer product edit / waiting / images.
 
-All ICMAS/ICLOW writes target HQ (KSS). Reuses hq-receive create/update,
-hq-po QTYMIN, transfer ICLOW insert, and LINE image storage helpers.
+ICMAS/ICLOW edits target the branch the operator picked (``site`` = HQ or SYP); there is no
+silent HQ default, so an SYP edit can never land on HQ. Creating a product is HQ only. Extra
+numbers and photos are shared by BCODE (Supabase), not per branch. Reuses hq-receive
+create/update, hq-po QTYMIN, transfer ICLOW insert, and LINE image storage helpers.
 """
 
 from __future__ import annotations
 
+import logging
 import threading
 from datetime import date
 from typing import Any
@@ -25,6 +28,9 @@ from src.transfer.writers.iclow_low import (
     force_insert_waiting_iclow,
     open_iclow_id,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class ExplorerWriteError(Exception):
@@ -61,8 +67,16 @@ def _num(value: Any) -> float | None:
 _put_waiting_lock = threading.Lock()
 
 
-def _engine():
-    return writer_engine_for_branch("hq")
+def normalize_site(site: Any) -> str:
+    """``hq`` / ``syp``; anything else (including missing) is refused, never defaulted to HQ."""
+    key = str(site or "").strip().lower()
+    if key not in ("hq", "syp"):
+        raise ExplorerWriteError("bad_site", "ไม่ได้ระบุสาขา (HQ / SYP) — ไม่บันทึกเพื่อป้องกันผิดสาขา")
+    return key
+
+
+def _engine(site: str = "hq"):
+    return writer_engine_for_branch(normalize_site(site))
 
 
 def bcode_exists(bcode: str) -> bool:
@@ -128,12 +142,12 @@ def create_product_from_explorer(payload: dict[str, Any], *, actor: str = "") ->
     return result
 
 
-def _current_part_numbers(bcode: str) -> tuple[str, str]:
-    """HQ PCODE / MCODE for duplicate checks when the payload omits them."""
+def _current_part_numbers(bcode: str, site: str = "hq") -> tuple[str, str]:
+    """PCODE / MCODE of ``site`` for duplicate checks when the payload omits them."""
     from src.parts9_explorer.db import get_site_engine
 
     try:
-        with get_site_engine("hq").connect() as conn:
+        with get_site_engine(site).connect() as conn:
             row = conn.execute(
                 text(
                     """
@@ -154,18 +168,20 @@ def _current_part_numbers(bcode: str) -> tuple[str, str]:
 
 
 def update_product_from_explorer(
-    bcode: str, payload: dict[str, Any], *, actor: str = ""
+    bcode: str, payload: dict[str, Any], *, site: str, actor: str = ""
 ) -> dict[str, Any]:
     from src.parts9_explorer import extra_numbers as extras
 
+    site_key = normalize_site(site)
     fields = dict(payload)
+    fields.pop("site", None)
     raw_extras = fields.pop("extra_numbers", None)
     numbers: list[str] | None = None
     if raw_extras is not None:
         pcode = fields.get("pcode")
         mcode = fields.get("mcode")
         if pcode is None or mcode is None:
-            cur_p, cur_m = _current_part_numbers((bcode or "").strip().upper())
+            cur_p, cur_m = _current_part_numbers((bcode or "").strip().upper(), site_key)
             pcode = cur_p if pcode is None else pcode
             mcode = cur_m if mcode is None else mcode
         try:
@@ -176,9 +192,13 @@ def update_product_from_explorer(
     result: dict[str, Any] = {}
     if fields or numbers is None:
         try:
-            result = update_product(bcode, fields, actor=actor)
+            result = update_product(bcode, fields, actor=actor, site=site_key)
         except HqReceiveError as exc:
             raise ExplorerWriteError(exc.code, str(exc)) from exc
+        logger.info(
+            "parts9 explorer update site=%s bcode=%s actor=%s fields=%s",
+            site_key.upper(), (bcode or "").strip().upper(), actor, sorted(fields),
+        )
     if numbers is not None:
         code = str(result.get("bcode") or bcode or "").strip().upper()
         try:
@@ -189,18 +209,22 @@ def update_product_from_explorer(
                 ("บันทึกข้อมูลสินค้าแล้ว แต่" if result else "")
                 + f"บันทึกเบอร์เพิ่มเติมไม่สำเร็จ: {exc}",
             ) from exc
+    result["site"] = site_key.upper()
     return result
 
 
-def update_qtymin_from_explorer(bcode: str, qtymin: Any) -> dict[str, Any]:
+def update_qtymin_from_explorer(bcode: str, qtymin: Any, *, site: str) -> dict[str, Any]:
+    site_key = normalize_site(site)
     try:
-        return update_product_qtymin(bcode, qtymin)
+        out = update_product_qtymin(bcode, qtymin, site=site_key)
     except HqPoError as exc:
         raise ExplorerWriteError(exc.code, str(exc)) from exc
+    return {**out, "site": site_key.upper()}
 
 
-def update_qtyget(bcode: str, qtyget: Any) -> dict[str, Any]:
-    """Set HQ ICMAS.QTYGET (standard order lot). Zero clears the lot."""
+def update_qtyget(bcode: str, qtyget: Any, *, site: str) -> dict[str, Any]:
+    """Set ICMAS.QTYGET (standard order lot) on ``site``. Zero clears the lot."""
+    site_key = normalize_site(site)
     _require_stamp(action="แก้ล็อตสั่งซื้อ")
     code = str(bcode or "").strip()
     if not code:
@@ -211,7 +235,7 @@ def update_qtyget(bcode: str, qtyget: Any) -> dict[str, Any]:
     if value < 0:
         raise ExplorerWriteError("bad_qtyget", "ล็อตสั่งซื้อต้องไม่ติดลบ")
     try:
-        with _engine().begin() as conn:
+        with _engine(site_key).begin() as conn:
             result = conn.execute(
                 text(
                     """
@@ -223,7 +247,7 @@ def update_qtyget(bcode: str, qtyget: Any) -> dict[str, Any]:
                 {"bcode": code, "qtyget": value},
             )
             if result.rowcount < 1:
-                raise ExplorerWriteError("missing", f"ไม่พบ {code} ใน ICMAS")
+                raise ExplorerWriteError("missing", f"ไม่พบ {code} ใน ICMAS ({site_key.upper()})")
             row = conn.execute(
                 text(
                     """
@@ -237,12 +261,13 @@ def update_qtyget(bcode: str, qtyget: Any) -> dict[str, Any]:
     except ExplorerWriteError:
         raise
     except Exception as exc:
-        hint = transfer_write_permission_hint(exc, branch="hq", tables="ICMAS")
+        hint = transfer_write_permission_hint(exc, branch=site_key, tables="ICMAS")
         if hint:
             raise ExplorerWriteError("permission_denied", hint) from exc
         raise ExplorerWriteError("icmas_update_failed", str(exc)) from exc
     return {
         "bcode": code,
+        "site": site_key.upper(),
         "qtyget": value,
         "qtymin": _num(row.get("QTYMIN")) if row else None,
         "qtyoh2": _num(row.get("QTYOH2")) if row else None,
@@ -262,17 +287,18 @@ def _default_waiting_qty(*, qtyget: Any, qtymin: Any, qtyoh: Any) -> float:
     return 1.0
 
 
-def lookup_open_waiting(bcode: str) -> dict[str, Any] | None:
-    """Open รอสั่ง row only (ORDERED ≠ Y). ค้างรับ is ignored for edit UI."""
+def lookup_open_waiting(bcode: str, site: str = "hq") -> dict[str, Any] | None:
+    """Open รอสั่ง row of ``site`` only (ORDERED ≠ Y). ค้างรับ is ignored for edit UI."""
     code = str(bcode or "").strip()
     if not code:
         return None
+    site_key = normalize_site(site)
     try:
-        engine = _engine()
+        engine = _engine(site_key)
     except Exception:
         from src.parts9_explorer.db import get_site_engine
 
-        engine = get_site_engine("hq")
+        engine = get_site_engine(site_key)
     try:
         with engine.connect() as conn:
             row = conn.execute(
@@ -298,15 +324,15 @@ def lookup_open_waiting(bcode: str) -> dict[str, Any] | None:
     return {"iclow_id": int(row["ID"]), "qty": _num(row.get("QTY")) or 0.0}
 
 
-def _waiting_visible_on_reader(iclow_id: int) -> bool | None:
-    """True when the HQ reader (the one hq-po uses) sees the new รอสั่ง row.
+def _waiting_visible_on_reader(iclow_id: int, site: str = "hq") -> bool | None:
+    """True when the ``site`` reader (for HQ: the one hq-po uses) sees the new รอสั่ง row.
 
     None when the reader cannot be checked; the write is then left as is.
     """
     try:
         from src.parts9_explorer.db import get_site_engine
 
-        with get_site_engine("hq").connect() as conn:
+        with get_site_engine(site).connect() as conn:
             row = conn.execute(
                 text(
                     f"""
@@ -324,28 +350,29 @@ def _waiting_visible_on_reader(iclow_id: int) -> bool | None:
     return row is not None
 
 
-def put_in_waiting(bcode: str, *, qty: Any = None) -> dict[str, Any]:
-    """Force-insert an HQ ICLOW รอสั่ง row (ORDERED='N')."""
+def put_in_waiting(bcode: str, *, site: str, qty: Any = None) -> dict[str, Any]:
+    """Force-insert an ICLOW รอสั่ง row (ORDERED='N') on ``site``."""
+    site_key = normalize_site(site)
     _require_stamp(action="ใส่รอสั่งซื้อ")
     code = str(bcode or "").strip()
     if not code:
         raise ExplorerWriteError("missing_bcode", "ไม่มีรหัสสินค้า")
     # One insert at a time per process: a double click must not add a second row.
     with _put_waiting_lock:
-        result = _put_in_waiting_locked(code, qty)
-    if _waiting_visible_on_reader(result["iclow_id"]) is False:
+        result = _put_in_waiting_locked(code, qty, site_key)
+    if _waiting_visible_on_reader(result["iclow_id"], site_key) is False:
         raise ExplorerWriteError(
             "waiting_not_visible",
-            f"บันทึก {code} แล้ว (#{result['iclow_id']}) แต่อ่านกลับจากฐาน HQ ไม่พบ "
-            "— ตรวจ PARTS9_HQ_SERVER / POS_MSSQL_SERVER ให้ชี้เครื่อง HQ เดียวกัน",
+            f"บันทึก {code} แล้ว (#{result['iclow_id']}) แต่อ่านกลับจากฐาน {site_key.upper()} ไม่พบ "
+            "— ตรวจ PARTS9_HQ_SERVER / PARTS9_SYP_SERVER / POS_MSSQL_SERVER ให้ชี้เครื่องเดียวกับที่อ่าน",
             extra={"iclow_id": result["iclow_id"]},
         )
     return result
 
 
-def _put_in_waiting_locked(code: str, qty: Any) -> dict[str, Any]:
+def _put_in_waiting_locked(code: str, qty: Any, site_key: str) -> dict[str, Any]:
     try:
-        with _engine().begin() as conn:
+        with _engine(site_key).begin() as conn:
             existing = open_iclow_id(conn, code)
             if existing is not None:
                 waiting = None
@@ -383,7 +410,7 @@ def _put_in_waiting_locked(code: str, qty: Any) -> dict[str, Any]:
                 {"bcode": code},
             ).mappings().first()
             if not product:
-                raise ExplorerWriteError("missing", f"ไม่พบ {code} ใน ICMAS")
+                raise ExplorerWriteError("missing", f"ไม่พบ {code} ใน ICMAS ({site_key.upper()})")
             asked = _num(qty)
             if asked is not None and asked > 0:
                 order_qty = asked
@@ -404,15 +431,16 @@ def _put_in_waiting_locked(code: str, qty: Any) -> dict[str, Any]:
     except ExplorerWriteError:
         raise
     except Exception as exc:
-        hint = transfer_write_permission_hint(exc, branch="hq", tables="ICLOW")
+        hint = transfer_write_permission_hint(exc, branch=site_key, tables="ICLOW")
         if hint:
             raise ExplorerWriteError("permission_denied", hint) from exc
         raise ExplorerWriteError("iclow_insert_failed", str(exc)) from exc
-    return {"bcode": code, "iclow_id": iclow_id, "qty": order_qty}
+    return {"bcode": code, "site": site_key.upper(), "iclow_id": iclow_id, "qty": order_qty}
 
 
-def update_waiting_qty(iclow_id: int, qty: Any) -> dict[str, Any]:
-    """Update QTY on a รอสั่ง ICLOW row only."""
+def update_waiting_qty(iclow_id: int, qty: Any, *, site: str) -> dict[str, Any]:
+    """Update QTY on a รอสั่ง ICLOW row of ``site`` only (ICLOW ids differ per branch DB)."""
+    site_key = normalize_site(site)
     _require_stamp(action="แก้จำนวนรอสั่ง")
     try:
         row_id = int(iclow_id)
@@ -422,7 +450,7 @@ def update_waiting_qty(iclow_id: int, qty: Any) -> dict[str, Any]:
     if value is None or value != value or value <= 0:
         raise ExplorerWriteError("bad_qty", "จำนวนสั่งต้องมากกว่า 0")
     try:
-        with _engine().begin() as conn:
+        with _engine(site_key).begin() as conn:
             row = conn.execute(
                 text(
                     f"""
@@ -440,7 +468,7 @@ def update_waiting_qty(iclow_id: int, qty: Any) -> dict[str, Any]:
                 {"id": row_id},
             ).mappings().first()
             if not row:
-                raise ExplorerWriteError("missing", f"ไม่พบ ICLOW {row_id}")
+                raise ExplorerWriteError("missing", f"ไม่พบ ICLOW {row_id} ({site_key.upper()})")
             if str(row.get("CANCELED") or "").strip().upper() == "Y":
                 raise ExplorerWriteError("canceled", "แถวนี้ถูกยกเลิกแล้ว")
             if str(row.get("RECEIVED") or "").strip().upper() == "Y":
@@ -467,12 +495,13 @@ def update_waiting_qty(iclow_id: int, qty: Any) -> dict[str, Any]:
     except ExplorerWriteError:
         raise
     except Exception as exc:
-        hint = transfer_write_permission_hint(exc, branch="hq", tables="ICLOW")
+        hint = transfer_write_permission_hint(exc, branch=site_key, tables="ICLOW")
         if hint:
             raise ExplorerWriteError("permission_denied", hint) from exc
         raise ExplorerWriteError("iclow_update_failed", str(exc)) from exc
     return {
         "iclow_id": row_id,
+        "site": site_key.upper(),
         "bcode": str(row.get("BCODE") or "").strip(),
         "qty": value,
     }
