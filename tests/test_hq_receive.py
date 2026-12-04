@@ -546,3 +546,94 @@ def test_ui_has_cancel_bill_button():
     html = page(user_name="x", write_enabled=False)
     assert 'id="btnCancelBill"' in html
     assert "/cancel" in html
+
+
+def test_create_receipt_does_not_silently_fallback_to_memory_on_supabase_error(monkeypatch):
+    from src.hq_receive import db
+
+    db._MEMORY.clear()
+    monkeypatch.setattr(db, "_use_memory", lambda: False)
+    fake_client = MagicMock()
+    fake_client.schema.return_value.from_.return_value.insert.return_value.execute.side_effect = (
+        RuntimeError("PGRST204: Could not find the 'bill_net' column")
+    )
+    monkeypatch.setattr(db, "get_hq_receive_supabase_client", lambda: fake_client)
+    with pytest.raises(HqReceiveError) as exc:
+        db.create_receipt({"vendor_acctno": "7HHT", "lines": [{"bcode": "03052646", "qty": 2}]})
+    assert exc.value.code == "supabase_write_failed"
+    assert db._MEMORY == {}
+
+
+def test_confirm_refuses_memory_receipt_when_live_write_enabled(memory_receipts, monkeypatch):
+    from src.hq_receive import db_v2, service
+    from types import SimpleNamespace
+
+    db = memory_receipts
+    rid = _draft(db)["receipt_id"]
+    live_settings = SimpleNamespace(write_enabled=True, hq_receive_require_supabase=False)
+    monkeypatch.setattr(db_v2, "get_hq_receive_settings", lambda: live_settings)
+    monkeypatch.setattr(db_v2, "_use_memory", lambda: False)
+    posted = []
+    monkeypatch.setattr(service, "post_vendor_receive", lambda *a, **kw: posted.append(1))
+    with pytest.raises(HqReceiveError) as exc:
+        service.confirm_receipt(rid, actor="tester")
+    assert exc.value.code == "supabase_required"
+    assert posted == []
+
+
+def test_confirm_retries_mark_confirmed_and_guards_if_supabase_still_fails(monkeypatch):
+    from src.hq_receive import db_v2, service
+    from types import SimpleNamespace
+
+    receipt = {
+        "receipt_id": "r-sync",
+        "status": "draft",
+        "vendor_acctno": "7HHT",
+        "vendor_billno": "C261229659",
+        "net": 627.95,
+        "lines": [{"bcode": "03052646", "qty": 2, "status": "ok"}],
+    }
+    monkeypatch.setattr(service, "_MARK_CONFIRMED_RETRY_DELAYS", (0, 0))
+    monkeypatch.setattr(service.db, "get_receipt", lambda rid: dict(receipt))
+    monkeypatch.setattr(db_v2, "find_duplicate_vendor_bill", lambda a, b: None)
+    monkeypatch.setattr(db_v2, "claim_confirm", lambda rid, actor="": {**receipt, "status": "confirming"})
+    released = []
+    monkeypatch.setattr(db_v2, "release_claim", lambda rid, actor="": released.append(rid))
+    monkeypatch.setattr(
+        service,
+        "post_vendor_receive",
+        lambda r, operator="": {
+            "dry_run": False,
+            "kcw_billno": "BN691200217",
+            "pimas_billno": "BN691200217",
+        },
+    )
+    monkeypatch.setattr(service, "get_hq_receive_settings", lambda: SimpleNamespace(write_enabled=True))
+    monkeypatch.setattr(service, "_remember_vendor_vat", lambda *a, **kw: None)
+
+    # Case 1: transient failure on attempt 1, succeeds on attempt 2.
+    attempts = []
+
+    def flaky_mark(rid, **kw):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise RuntimeError("transient network error")
+        return {**receipt, "status": "confirmed", "pimas_billno": kw["pimas_billno"]}
+
+    monkeypatch.setattr(service.db, "mark_confirmed", flaky_mark)
+    out = service.confirm_receipt("r-sync", actor="tester")
+    assert len(attempts) == 2
+    assert out["receipt"]["pimas_billno"] == "BN691200217"
+
+    # Case 2: persistent failure after PARTS9 already committed -> clear error, claim NOT released.
+    monkeypatch.setattr(
+        service.db,
+        "mark_confirmed",
+        MagicMock(side_effect=RuntimeError("supabase down")),
+    )
+    with pytest.raises(HqReceiveError) as exc:
+        service.confirm_receipt("r-sync", actor="tester")
+    assert exc.value.code == "post_saved_supabase_failed"
+    assert "BN691200217" in exc.value.message
+    assert "ห้าม" in exc.value.message
+    assert released == []

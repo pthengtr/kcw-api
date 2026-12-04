@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import logging
+import time
 from datetime import date
 from typing import Any
 
 from src.hq_receive import db
 from src.hq_receive.calc import MAX_NET_ADJUST, VAT_RATE
+
+logger = logging.getLogger(__name__)
+_MARK_CONFIRMED_RETRY_DELAYS = (0.3, 0.8)
 from src.hq_receive.calc import line_entry as calc_line_entry
 from src.hq_receive import invoice_ai
 from src.hq_receive import stickers as sticker_svc
@@ -439,14 +444,10 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
 
     claimed = False
     try:
-        # Atomic claim (draft → confirming) — fails fast on concurrent confirm.
-        try:
-            receipt = db_v2.claim_confirm(receipt_id, actor=actor)
-            claimed = True
-        except HqReceiveError as exc:
-            if exc.code in {"already_confirmed"}:
-                raise
-            receipt = db.get_receipt(receipt_id)
+        # Atomic claim (draft → confirming) — fails fast on concurrent confirm
+        # or when Supabase persistence is unavailable for a live PARTS9 write.
+        receipt = db_v2.claim_confirm(receipt_id, actor=actor)
+        claimed = True
         result = post_vendor_receive(receipt, operator=actor)
     except Exception:
         if claimed:
@@ -504,12 +505,13 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
             + (" (รอเอกสาร VAT)" if cn_meta.get("is_vat") else "")
         )
 
-    saved = db.mark_confirmed(
+    saved = _mark_confirmed_with_retry(
         receipt_id,
         kcw_billno=str(kcw_billno),
         pimas_billno=str(pimas_billno),
         actor=actor,
         dry_run=dry_run,
+        receipt=receipt,
     )
     if not dry_run:
         _remember_vendor_vat(receipt, actor=actor)
@@ -530,6 +532,54 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
         "write_enabled": get_hq_receive_settings().write_enabled,
         "warnings": warnings,
     }
+
+
+def _mark_confirmed_with_retry(
+    receipt_id: str,
+    *,
+    kcw_billno: str,
+    pimas_billno: str,
+    actor: str,
+    dry_run: bool,
+    receipt: dict[str, Any],
+) -> dict[str, Any]:
+    """Persist confirmed state in Supabase after PARTS9 write (with retry).
+
+    If PARTS9 already committed (`not dry_run`) and Supabase still fails after
+    retries, keep the receipt in `confirming` (never release claim) and surface
+    a clear error naming `pimas_billno` so the operator does not double-post.
+    """
+    delays = () if dry_run else _MARK_CONFIRMED_RETRY_DELAYS
+    last_exc: Exception | None = None
+    for attempt in range(len(delays) + 1):
+        try:
+            return db.mark_confirmed(
+                receipt_id,
+                kcw_billno=kcw_billno,
+                pimas_billno=pimas_billno,
+                actor=actor,
+                dry_run=dry_run,
+            )
+        except Exception as exc:
+            last_exc = exc
+            if attempt < len(delays):
+                time.sleep(delays[attempt])
+    if dry_run and last_exc is not None:
+        raise last_exc
+    logger.critical(
+        "PARTS9 posted %s (vendor=%s vendor_bill=%s net=%s) but Supabase mark_confirmed failed for receipt %s",
+        pimas_billno,
+        receipt.get("vendor_acctno"),
+        receipt.get("vendor_billno"),
+        receipt.get("net"),
+        receipt_id,
+        exc_info=last_exc,
+    )
+    raise HqReceiveError(
+        "post_saved_supabase_failed",
+        f"บันทึกรับสินค้าเข้าระบบเก่าสำเร็จแล้ว (เลขที่ {pimas_billno}) "
+        "แต่บันทึกสถานะลงระบบใหม่ไม่สำเร็จ — ห้ามกดยืนยันหรือรับเข้าซ้ำ กรุณาแจ้งทีมไอทีเพื่อซิงค์ประวัติบิล",
+    ) from last_exc
 
 
 def _remember_vendor_vat(receipt: dict[str, Any], *, actor: str) -> None:

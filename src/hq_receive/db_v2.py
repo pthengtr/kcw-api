@@ -21,13 +21,20 @@ from src.hq_receive.db import (
 from src.hq_receive.guards import HqReceiveError
 
 
-def _require_supabase_active() -> bool:
+def _require_supabase_active(*, receipt_id: str | None = None) -> bool:
     settings = get_hq_receive_settings()
-    if getattr(settings, "hq_receive_require_supabase", False):
+    if getattr(settings, "hq_receive_require_supabase", False) or getattr(
+        settings, "write_enabled", False
+    ):
         if _use_memory():
             raise HqReceiveError(
                 "supabase_required",
                 "Supabase ไม่พร้อมใช้งาน — ยกเลิกการยืนยันเพื่อกันข้อมูลหาย",
+            )
+        if receipt_id and receipt_id in _MEMORY:
+            raise HqReceiveError(
+                "supabase_required",
+                "บิลนี้ยังไม่ได้บันทึกลงฐานข้อมูลใหม่ (Supabase) — ยกเลิกการยืนยันเพื่อกันประวัติหาย",
             )
         return True
     return False
@@ -36,18 +43,18 @@ def _require_supabase_active() -> bool:
 def claim_confirm(receipt_id: str, *, actor: str, token: str | None = None) -> dict[str, Any]:
     """Atomically claim a draft for confirmation. Raises already_confirmed if taken.
 
-    Production: UPDATE ... WHERE status='draft' (optimistic lock).
-    Memory: in-process dict guarded by status check (best-effort).
+    Production: UPDATE ... WHERE status IN ('draft','dry_run') (optimistic lock).
+    Memory: in-process dict guarded by status check (best-effort, dry-run/tests only).
     """
-    _require_supabase_active()
     rid = str(receipt_id or "").strip()
+    _require_supabase_active(receipt_id=rid)
     if rid in _MEMORY or _use_memory():
         row = _MEMORY.get(rid)
         if not row:
             raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
         if row.get("status") == "canceled":
             raise HqReceiveError("already_canceled", "บิลนี้ถูกยกเลิกแล้ว ยืนยันรับเข้าไม่ได้")
-        if row.get("status") != "draft":
+        if row.get("status") not in {"draft", "dry_run"}:
             raise HqReceiveError("already_confirmed", "ใบรับนี้ยืนยันแล้วหรือกำลังยืนยัน")
         row["status"] = "confirming"
         row["updated_by"] = actor
@@ -60,7 +67,7 @@ def claim_confirm(receipt_id: str, *, actor: str, token: str | None = None) -> d
         _table(client, "receipts")
         .update({"status": "confirming", "updated_by": actor, "updated_at": _now()})
         .eq("receipt_id", rid)
-        .eq("status", "draft")
+        .in_("status", ["draft", "dry_run"])
         .execute()
     )
     if not updated:
