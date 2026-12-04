@@ -276,10 +276,12 @@ dialog h3{margin:0 0 10px;font-size:16px}
           <span style="display:flex;gap:6px;align-items:center">
             <input id="billDiscount" type="text" inputmode="decimal" value="0" style="width:6.5rem;text-align:right"/>
             <select id="billDiscType"><option value="baht">บาท</option><option value="pct">%</option></select>
+            <button type="button" id="btnAddDisc" class="ghost" style="padding:4px 8px" title="ส่วนลดต่อเนื่อง คิดจากยอดหลังหักส่วนลดก่อนหน้า">+ เพิ่มส่วนลด</button>
           </span>
         </div>
+        <div id="extraDiscounts" style="display:flex;flex-direction:column;gap:6px;align-items:flex-end"></div>
         <div><span>ยอดสินค้า</span><span id="sumSub">0.00</span></div>
-        <div><span>ส่วนลด</span><span id="sumDisc">0.00</span></div>
+        <div><span id="discLabel">ส่วนลด</span><span id="sumDisc">0.00</span></div>
         <div><span>มูลค่าก่อน VAT</span><span id="sumBase">0.00</span></div>
         <div><span id="vatLabel">ภาษีมูลค่าเพิ่ม 7%</span><span id="sumVat">0.00</span></div>
         <div id="adjRow" hidden><span>เศษสตางค์ (ปรับตามบิล)</span><span id="sumAdj">0.00</span></div>
@@ -667,6 +669,7 @@ function resetBillFields(){
   ['vendorBillno','vendorBillDate','billNet'].forEach(id=> el(id).value = '');
   el('billDiscount').value = '0';
   el('billDiscType').value = 'baht';
+  el('extraDiscounts').innerHTML = '';
   el('docType').value = 'tax_invoice';
   el('priceBasis').value = 'inclusive';
   state.acceptRounding = false;
@@ -1229,6 +1232,29 @@ function apiLine(ln){
     line_discount_value: Number(ln.disc_value || 0),
   };
 }
+/* ส่วนลดท้ายบิลหลายขั้น: ช่องแรก (billDiscount) + แถวที่เพิ่มด้วยปุ่ม; แต่ละขั้นคิดจากยอดหลังหักขั้นก่อน */
+function discountChain(){
+  const first = {type: el('billDiscType').value, value: Math.max(0, numVal(el('billDiscount').value))};
+  const rows = [...document.querySelectorAll('#extraDiscounts .xdisc')].map(r => ({
+    type: r.querySelector('select').value,
+    value: Math.max(0, numVal(r.querySelector('input').value)),
+  }));
+  return rows.length ? [first, ...rows] : [];
+}
+function addDiscountRow(type, value){
+  const row = document.createElement('div');
+  row.className = 'xdisc';
+  row.style.cssText = 'display:flex;gap:6px;align-items:center';
+  row.innerHTML = `<input type="text" inputmode="decimal" value="${value||0}" style="width:6.5rem;text-align:right"/>
+    <select><option value="baht">บาท</option><option value="pct">%</option></select>
+    <button type="button" class="ghost" style="padding:4px 8px" title="ลบส่วนลดขั้นนี้">✕</button>`;
+  row.querySelector('select').value = type === 'pct' ? 'pct' : 'baht';
+  row.querySelector('input').addEventListener('input', userChanged);
+  row.querySelector('select').addEventListener('change', userChanged);
+  row.querySelector('button').onclick = ()=>{ row.remove(); userChanged(); };
+  el('extraDiscounts').appendChild(row);
+  return row;
+}
 function headerBody(){
   const billNet = rawNum(el('billNet').value);
   return {
@@ -1236,6 +1262,7 @@ function headerBody(){
     vat_mode: vatModeValue(),
     header_discount_type: el('billDiscType').value,
     header_discount_value: Math.max(0, numVal(el('billDiscount').value)),
+    header_discounts: discountChain(),
     bill_net: billNet,
     accept_rounding: !!state.acceptRounding,
   };
@@ -1318,6 +1345,9 @@ function applyCalc(res){
   const nonVat = res.vat_mode === 'non_vat' || el('docType').value === 'non_vat';
   el('sumSub').textContent = money(res.subtotal_bill);
   el('sumDisc').textContent = money(res.discount_bill);
+  const steps = res.discount_steps || [];
+  el('discLabel').textContent = steps.length > 1
+    ? 'ส่วนลดรวม (' + steps.map(x => money(x)).join(' + ') + ')' : 'ส่วนลด';
   el('sumBase').textContent = money(res.beforetax);
   el('sumVat').textContent = nonVat ? '—' : money(res.vat);
   el('sumNet').textContent = money(res.net);
@@ -1974,6 +2004,7 @@ el('btnPrintDl').onclick = ()=> printStickers('download').catch(e=> showBanner(e
 el('btnPrintLan').onclick = ()=> printStickers('print').catch(e=> showBanner(e.message, true));
 el('billDiscount').addEventListener('input', userChanged);
 el('billDiscType').addEventListener('change', userChanged);
+el('btnAddDisc').onclick = ()=>{ addDiscountRow('pct', 0).querySelector('input').focus(); userChanged(); };
 el('billNet').addEventListener('input', userChanged);
 el('docType').addEventListener('change', ()=>{ syncDocType(); userChanged(); });
 el('priceBasis').addEventListener('change', ()=>{ syncDocType(); userChanged(); });

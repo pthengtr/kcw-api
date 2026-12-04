@@ -230,6 +230,7 @@ def calc_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "doc_type": _resolve_doc_type(payload),
         "subtotal_bill": float(calc.get("subtotal_bill") or 0),
         "discount_bill": float(calc.get("discount_bill") or 0),
+        "discount_steps": calc.get("discount_steps") or [],
         "beforetax": float(calc.get("beforetax") or 0),
         "vat": float(calc.get("vat") or 0),
         "net": net,
@@ -287,7 +288,16 @@ def _header_body(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
         # Legacy `discount` was an ex-VAT baht amount; the draft stores the
         # header discount in the bill's own basis.
         hdr_value = round(float(payload.get("discount") or 0) * (1.0 + VAT_RATE if vat_mode == "inclusive" else 1.0), 2)
+    # Cascading header discounts: header_discount_type/value mirror step 1
+    # (legacy readers); `header_discounts` keeps the full chain only when >1.
+    from src.hq_receive.calc import header_discount_chain
+
+    chain = header_discount_chain(payload)
+    hdr_type = payload.get("header_discount_type") or "baht"
+    if chain:
+        hdr_type, hdr_value = chain[0]["type"], chain[0]["value"]
     return {
+        "header_discounts": chain if len(chain) > 1 else None,
         "vendor_acctno": str(payload.get("vendor_acctno") or "").strip(),
         "vendor_name": payload.get("vendor_name"),
         "vendor_billno": str(payload.get("vendor_billno") or "").strip(),
@@ -301,7 +311,7 @@ def _header_body(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
         "doc_date": payload.get("doc_date") or payload.get("vendor_bill_date") or None,
         "vat_mode": vat_mode,
         "calc_mode": payload.get("calc_mode") or "reverse",
-        "header_discount_type": payload.get("header_discount_type") or "baht",
+        "header_discount_type": hdr_type,
         "header_discount_value": float(hdr_value or 0),
         "bill_net": _opt_float(payload.get("bill_net")),
         "notes": payload.get("notes"),
