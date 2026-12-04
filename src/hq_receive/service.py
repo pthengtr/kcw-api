@@ -672,7 +672,24 @@ def sticker_print(body: dict[str, Any], *, actor: str) -> dict[str, Any]:
 
 
 def sticker_jobs(*, receipt_id: str | None = None, limit: int = 40) -> dict[str, Any]:
-    return {"jobs": sticker_svc.list_jobs(receipt_id=receipt_id, limit=limit)}
+    jobs = sticker_svc.list_jobs(receipt_id=receipt_id, limit=limit)
+    # Display/search only: attach the vendor (เจ้าหนี้) bill number; receipt_id/pimas_billno stay as-is.
+    vendor_by_rid: dict[str, str] = {}
+    try:
+        for h in db.list_history(limit=1000):
+            vendor_by_rid[str(h.get("receipt_id"))] = str(h.get("vendor_billno") or "").strip()
+    except Exception:
+        pass
+    out: list[dict[str, Any]] = []
+    for j in jobs:
+        rid = str(j.get("receipt_id") or "")
+        if rid and rid not in vendor_by_rid:
+            try:
+                vendor_by_rid[rid] = str(db.get_receipt(rid).get("vendor_billno") or "").strip()
+            except Exception:
+                vendor_by_rid[rid] = ""
+        out.append({**j, "vendor_billno": vendor_by_rid.get(rid, "")})
+    return {"jobs": out}
 
 
 def sticker_pending_payload() -> dict[str, Any]:
@@ -709,6 +726,7 @@ def sticker_pending_payload() -> dict[str, Any]:
             "vendor_acctno": r.get("vendor_acctno"),
             "vendor_name": r.get("vendor_name"),
             "pimas_billno": r.get("pimas_billno"),
+            "vendor_billno": str(r.get("vendor_billno") or full.get("vendor_billno") or "").strip(),
             "lines": lines,
         })
     return {"receipts": out, "count": len(out)}
