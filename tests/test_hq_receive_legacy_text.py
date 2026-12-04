@@ -1,0 +1,37 @@
+from src.hq_receive.legacy_text import clean_text, legacy_staff_name
+from src.hq_receive.writers.receive_pimas import friendly_sql_error
+
+
+def _units(s: str) -> int:
+    return sum(2 if ord(c) > 0xFFFF else 1 for c in s)
+
+
+def test_plain_names_kept():
+    assert legacy_staff_name("เมย์", 10) == "เมย์"
+    assert legacy_staff_name("Somchai", 15) == "Somchai"
+
+
+def test_fancy_name_maps_to_roster_nick():
+    out = legacy_staff_name("🅼🅾🅾🅼🅰🆈", 10)
+    assert out == "เมย์"
+
+
+def test_unknown_fancy_name_fits_columns():
+    name = "𝓢𝓸𝓶𝓬𝓱𝓪𝓲 🌟 𝓚𝓲𝓷𝓰 Long Name"
+    for n in (10, 15):
+        out = legacy_staff_name(name, n)
+        assert out and _units(out) <= n
+        assert all(ord(c) <= 0xFFFF for c in out)
+    assert legacy_staff_name("🌟🌟", 10) == "HQ"
+
+
+def test_clean_text_counts_utf16_units():
+    out = clean_text("ก😀" * 20, 15)
+    assert _units(out) <= 15
+    assert clean_text("C26\n1229659 ", 15) == "C26 1229659"
+
+
+def test_friendly_error_hides_sql():
+    msg = friendly_sql_error(Exception("(pyodbc.Error) ('42000', '[42000] String or binary data would be truncated (8152)') [SQL: INSERT INTO dbo.PIMAS"))
+    assert "INSERT" not in msg and "8152" not in msg and "pyodbc" not in msg
+    assert "ยังไม่มีการบันทึก" in msg

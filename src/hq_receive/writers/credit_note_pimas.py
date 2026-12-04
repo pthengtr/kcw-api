@@ -9,6 +9,7 @@ from sqlalchemy import text
 
 from src.hq_receive.docno import cn_prefix, format_cn
 from src.hq_receive.guards import HqReceiveError
+from src.hq_receive.legacy_text import ACCTNAME_LEN, SALE_LEN, clean_text, legacy_staff_name
 from src.hq_receive.rules import credit_note_lines
 from src.transfer.writers._engine import _fetch_icmas_row
 
@@ -91,7 +92,7 @@ def insert_credit_note(
     if not lines:
         raise HqReceiveError("credit_note_empty", "ไม่มีรายการสำหรับใบลดหนี้")
 
-    acctname = (plan.get("vendor_name") or "")[:60]
+    acctname = clean_text(plan.get("vendor_name"), ACCTNAME_LEN)
     if not acctname:
         row = conn.execute(
             text(
@@ -103,7 +104,7 @@ def insert_credit_note(
             ),
             {"a": acctno},
         ).mappings().first()
-        acctname = str((row or {}).get("ACCTNAME") or acctno)[:60]
+        acctname = clean_text((row or {}).get("ACCTNAME") or acctno, ACCTNAME_LEN)
 
     for line in lines:
         bcode = str(line.get("bcode") or "").strip()
@@ -157,7 +158,7 @@ def insert_credit_note(
             "acctno": acctno,
             "acctname": acctname,
             "po": source or None,
-            "sale": (operator or "")[:15],
+            "sale": legacy_staff_name(operator, SALE_LEN),
             "re": "ตัด30"[:10],
             "remarks": remarks,
         },
