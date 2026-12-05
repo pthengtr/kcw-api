@@ -16,6 +16,7 @@ from src.transfer.writers._engine import (
     transfer_write_permission_hint,
     writer_engine_for_branch,
 )
+from src.transfer.writers.iclow_low import ensure_hq_low_stock_iclow
 
 
 def _line_mtp(product: dict[str, Any], ui: str) -> float:
@@ -223,15 +224,25 @@ def post_tad(
                         "amount": float(line["amount"]),
                     },
                 )
+                new_qty = on_hand - stock_qty
                 conn.execute(
                     qtyoh2_update,
-                    {"qty": on_hand - stock_qty, "bcode": line["bcode"]},
+                    {"qty": new_qty, "bcode": line["bcode"]},
+                )
+                # PARTS9 desktop opens ICLOW รอสั่ง when a sale drops QTYOH2
+                # to qtylo (ICMAS.QTYMIN / L). Online TAD writes QTYOH2
+                # directly, so mirror transfer-ship and insert here.
+                ensure_hq_low_stock_iclow(
+                    conn,
+                    bcode=line["bcode"],
+                    qtyoh=new_qty,
+                    on=billdate.date(),
                 )
     except OnlineSaleError:
         raise
     except (ProgrammingError, DBAPIError) as exc:
         hint = transfer_write_permission_hint(
-            exc, branch="HQ", tables="SIMAS/SIDET/ICMAS"
+            exc, branch="HQ", tables="SIMAS/SIDET/ICMAS/ICLOW"
         )
         if hint:
             raise OnlineSaleError("permission_denied", hint, status=502) from exc
@@ -429,9 +440,17 @@ def update_tad(
                         "amount": float(line["amount"]),
                     },
                 )
+                new_qty = on_hand - stock_qty
                 conn.execute(
                     qtyoh2_update,
-                    {"qty": on_hand - stock_qty, "bcode": line["bcode"]},
+                    {"qty": new_qty, "bcode": line["bcode"]},
+                )
+                on_date = billdate.date() if hasattr(billdate, "date") else billdate
+                ensure_hq_low_stock_iclow(
+                    conn,
+                    bcode=line["bcode"],
+                    qtyoh=new_qty,
+                    on=on_date,
                 )
 
             # Keep original SALE (issuer LINE name). Edits must not rewrite
@@ -471,7 +490,7 @@ def update_tad(
         raise
     except (ProgrammingError, DBAPIError) as exc:
         hint = transfer_write_permission_hint(
-            exc, branch="HQ", tables="SIMAS/SIDET/ICMAS"
+            exc, branch="HQ", tables="SIMAS/SIDET/ICMAS/ICLOW"
         )
         if hint:
             raise OnlineSaleError("permission_denied", hint, status=502) from exc
