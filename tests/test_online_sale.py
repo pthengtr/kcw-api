@@ -162,11 +162,15 @@ def test_pick_sheet_sorted_no_price():
         }
     )
     assert "ใบจัดสินค้า" in html
-    # Packing refs use order id, not TAD.
+    # Packing refs use order id under product rows, not in the header.
     assert "251116ABC" in html
-    assert "เลขคำสั่งซื้อ" in html
+    assert "เลขคำสั่งซื้อ" not in html
     assert "Shopee" in html
     assert "PNT TRACTOR" in html
+    assert "จำนวนออเดอร์" in html
+    assert "1 รายการ" in html
+    assert 'class="plat"' in html
+    assert 'class="shop"' in html
     assert "ผู้จัดสินค้า" in html
     assert "ผู้ตรวจสินค้า" in html
     assert "ที่เก็บ" in html
@@ -248,6 +252,9 @@ def test_pick_sheet_merges_multi_bill_same_sku_unit():
             {
                 "billno": "TAD6911-001",
                 "online_po": "PO1",
+                "platform": "shopee",
+                "shop_name": "PNT TRACTOR",
+                "bill_date": "2026-11-16",
                 "lines": [
                     {
                         "bcode": "B1",
@@ -261,6 +268,9 @@ def test_pick_sheet_merges_multi_bill_same_sku_unit():
             {
                 "billno": "TAD6911-002",
                 "online_po": "PO2",
+                "platform": "shopee",
+                "shop_name": "PNT TRACTOR",
+                "bill_date": "2026-11-17",
                 "lines": [
                     {
                         "bcode": "B1",
@@ -274,12 +284,81 @@ def test_pick_sheet_merges_multi_bill_same_sku_unit():
         ]
     )
     assert "จำนวนออเดอร์" in html
+    assert "2 รายการ" in html
+    assert "Shopee" in html
+    assert "PNT TRACTOR" in html
+    assert "เลขคำสั่งซื้อ" not in html
     assert "PO1" in html
     assert "PO2" in html
     assert "PO1: 2" in html
     assert "PO2: 3" in html
     assert "TAD6911-001" not in html
     assert ">5<" in html or ">5</td>" in html
+    # Same shop+platform → one sheet.
+    assert html.count('class="rcp"') == 1
+
+
+def test_pick_sheet_splits_by_shop_and_platform():
+    html = render_pick_sheet(
+        bills=[
+            {
+                "online_po": "PO1",
+                "platform": "shopee",
+                "shop_name": "PNT TRACTOR",
+                "bill_date": "2026-11-16",
+                "lines": [
+                    {
+                        "bcode": "B1",
+                        "detail": "สินค้า A",
+                        "qty": 1,
+                        "ui": "ขวด",
+                        "location1": "A-1",
+                    }
+                ],
+            },
+            {
+                "online_po": "PO2",
+                "platform": "lazada",
+                "shop_name": "PNT TRACTOR",
+                "bill_date": "2026-11-16",
+                "lines": [
+                    {
+                        "bcode": "B2",
+                        "detail": "สินค้า B",
+                        "qty": 2,
+                        "ui": "ลัง",
+                        "location1": "Z-9",
+                    }
+                ],
+            },
+            {
+                "online_po": "PO3",
+                "platform": "shopee",
+                "shop_name": "OTHER SHOP",
+                "bill_date": "2026-11-17",
+                "lines": [
+                    {
+                        "bcode": "B1",
+                        "detail": "สินค้า A",
+                        "qty": 3,
+                        "ui": "ขวด",
+                        "location1": "A-1",
+                    }
+                ],
+            },
+        ]
+    )
+    assert html.count('class="rcp"') == 3
+    assert html.count("ใบจัดสินค้า") == 3
+    assert "Shopee" in html
+    assert "Lazada" in html
+    assert "PNT TRACTOR" in html
+    assert "OTHER SHOP" in html
+    assert "เลขคำสั่งซื้อ" not in html
+    # Order ids stay under product details only.
+    assert "PO1: 1" in html
+    assert "PO2: 2" in html
+    assert "PO3: 3" in html
 
 
 def test_line_mtp_resolves_large_unit():
