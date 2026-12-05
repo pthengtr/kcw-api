@@ -348,17 +348,28 @@ def test_pick_sheet_splits_by_shop_and_platform():
             },
         ]
     )
-    assert html.count('class="rcp"') == 3
-    assert html.count("ใบจัดสินค้า") == 3
+    # One shared document: title + signatures once; shop groups continue on same pages.
+    assert html.count('class="rcp"') == 1
+    assert html.count("ใบจัดสินค้า") == 1
+    assert html.count("ผู้จัดสินค้า") == 1
+    assert html.count("ผู้ตรวจสินค้า") == 1
+    assert html.count('class="pick-shop"') == 3
+    assert html.count('class="shop-head"') == 3
+    assert "page-break-before: always" not in html
     assert "Shopee" in html
     assert "Lazada" in html
     assert "PNT TRACTOR" in html
     assert "OTHER SHOP" in html
+    assert "จำนวนออเดอร์" in html
+    assert "3 รายการ" in html
     assert "เลขคำสั่งซื้อ" not in html
     # Order ids stay under product details only.
     assert "PO1: 1" in html
     assert "PO2: 2" in html
     assert "PO3: 3" in html
+    # Shop thead repeats platform/shop for multi-page checks.
+    assert html.count('class="plat"') == 3
+    assert html.count('class="shop"') == 3
 
 
 def test_line_mtp_resolves_large_unit():
