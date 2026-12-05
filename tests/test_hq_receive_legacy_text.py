@@ -1,4 +1,10 @@
-from src.hq_receive.legacy_text import clean_text, legacy_staff_name
+from src.db.nvarchar import truncate_sql_nvarchar_right
+from src.hq_receive.legacy_text import (
+    NOTENO_LEN,
+    clean_text,
+    clean_vendor_billno,
+    legacy_staff_name,
+)
 from src.hq_receive.writers.receive_pimas import friendly_sql_error
 
 
@@ -29,6 +35,22 @@ def test_clean_text_counts_utf16_units():
     out = clean_text("ก😀" * 20, 15)
     assert _units(out) <= 15
     assert clean_text("C26\n1229659 ", 15) == "C26 1229659"
+
+
+def test_vendor_billno_keeps_last_13():
+    assert NOTENO_LEN == 13
+    assert clean_vendor_billno("ID-O-261200113") == "D-O-261200113"
+    assert clean_vendor_billno("ID-O-26120011") == "ID-O-26120011"
+    assert clean_vendor_billno("  ABC-1234567890  ") == "BC-1234567890"
+    assert clean_vendor_billno("SHORT") == "SHORT"
+    assert clean_vendor_billno("") == ""
+    assert _units(clean_vendor_billno("X" * 40)) == 13
+
+
+def test_truncate_sql_nvarchar_right_utf16():
+    # emoji = 2 UTF-16 units; keep the end within 4 units
+    assert truncate_sql_nvarchar_right("ab😀cd", 4) == "😀cd"
+    assert truncate_sql_nvarchar_right("hello", 3) == "llo"
 
 
 def test_friendly_error_hides_sql():

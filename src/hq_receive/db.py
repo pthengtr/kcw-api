@@ -332,6 +332,7 @@ def mark_confirmed(
     pimas_billno: str,
     actor: str,
     dry_run: bool,
+    vendor_billno: str | None = None,
 ) -> dict[str, Any]:
     rid = str(receipt_id or "").strip()
     # Dry-run keeps draft so the operator can confirm again after enabling writes.
@@ -341,6 +342,9 @@ def mark_confirmed(
         if not row:
             raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
         row["status"] = status
+        if vendor_billno is not None:
+            row["vendor_billno"] = vendor_billno
+            row["doc_no"] = vendor_billno
         if not dry_run:
             row["kcw_billno"] = kcw_billno
             row["pimas_billno"] = pimas_billno
@@ -360,6 +364,9 @@ def mark_confirmed(
         "updated_by": actor,
         "updated_at": _now(),
     }
+    if vendor_billno is not None:
+        patch["vendor_billno"] = vendor_billno
+        patch["doc_no"] = vendor_billno
     if not dry_run:
         patch.update(
             {

@@ -17,11 +17,11 @@ from src.hq_receive.docno import bn_prefix, format_bn
 from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.legacy_text import (
     ACCTNAME_LEN,
-    NOTENO_LEN,
     PO_LEN,
     RE_LEN,
     SALE_LEN,
     clean_text,
+    clean_vendor_billno,
     legacy_staff_name,
 )
 from src.hq_receive.rules import (
@@ -351,7 +351,7 @@ def post_vendor_receive(
     billtime = f"{now.hour:02d}{now.minute:02d}"
     acctno = plan["vendor_acctno"]
     acctname = clean_text(plan.get("vendor_name"), ACCTNAME_LEN)
-    vendor_billno = clean_text(plan.get("vendor_billno"), NOTENO_LEN)
+    vendor_billno = clean_vendor_billno(plan.get("vendor_billno"))
     po_docnos = receipt.get("po_docnos") or []
     po_field = ""
     if isinstance(po_docnos, list) and po_docnos:
