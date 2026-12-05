@@ -118,6 +118,17 @@ dialog h3{margin:0 0 10px;font-size:16px}
 .sticker-tbl td.num input[type=number]{width:4.5rem;text-align:right}
 .sticker-tbl tr.on{background:var(--bg)}
 .sticker-tbl td .acts{display:flex;justify-content:flex-end}
+/* line review: verified vs pending vs not-receiving (separate from hold) */
+#draftLines tr.line-verified{background:#F0FDF4}
+#draftLines tr.line-skip{background:#f1f5f9;opacity:.55}
+#draftLines tr.line-hold:not(.line-skip){opacity:.55}
+.btn-verify{min-width:2rem;padding:4px 8px;font-size:14px;line-height:1;border:1px solid #bbf7d0;background:#fff;color:#94a3b8;border-radius:8px}
+.btn-verify.on{background:#F0FDF4;border-color:#86efac;color:#166534;font-weight:700}
+.btn-verify:disabled{opacity:.4}
+.line-filter{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 0}
+.line-filter button{padding:5px 10px;font-size:12px;border-radius:999px;background:#fff;color:#475467;border:1px solid #d0d5dd}
+.line-filter button.on{background:#F0FDF4;color:#166534;border-color:#86efac;font-weight:650}
+.line-seq{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .sticker-tbl .empty{color:var(--muted);font-size:12px;padding:8px 0}
 .sticker-tbl td.nowrap{white-space:nowrap}
 :root{--acc:var(--bronze);--chip:#f2f4f7;--inset:#fff;--ok:var(--green);--down:var(--bad);--card:#fff}
@@ -262,11 +273,19 @@ dialog h3{margin:0 0 10px;font-size:16px}
         <span class="meta" style="flex:1">คีย์ราคา/หน่วย หรือยอดรวมต่อรายการก็ได้ — ระบบคำนวณทุน/หน่วยหลังหักส่วนลดและถอด VAT ให้</span>
       </div>
       <p class="meta" id="selSummary" style="margin:8px 0 0"></p>
+      <div class="line-filter" id="lineFilter" role="group" aria-label="กรองสถานะตรวจสอบ">
+        <button type="button" class="on" data-lf="all">ทั้งหมด <span data-n="all">0</span></button>
+        <button type="button" data-lf="verified">ตรวจแล้ว <span data-n="verified">0</span></button>
+        <button type="button" data-lf="pending">ยังไม่ตรวจ <span data-n="pending">0</span></button>
+        <button type="button" data-lf="skip">ไม่รับรอบนี้ <span data-n="skip">0</span></button>
+      </div>
       <div style="overflow:auto;margin-top:10px">
         <table>
           <thead>
             <tr>
               <th><input type="checkbox" id="selAll" checked title="เลือกทั้งหมด / ยกเลิกทั้งหมด" aria-label="เลือกทั้งหมด"/></th>
+              <th class="num">#</th>
+              <th title="ยืนยันตรวจรายการ">ตรวจ</th>
               <th>รหัส</th><th>ชื่อ</th>
               <th class="num">ตามบิล</th><th class="num">รับจริง</th><th>หน่วย</th>
               <th class="num">ราคา/หน่วย<br/><span class="meta" id="basisHint">ตามบิล</span></th>
@@ -431,6 +450,7 @@ const state = {
   addHits: [],
   acceptRounding: false,
   confirmed: false,
+  lineFilter: 'all',
 };
 
 function esc(s){
@@ -781,8 +801,22 @@ function lineFromOpen(ln){
     qty: q, bill_qty: q, received_qty: q, open_qty: q, variance_action: null,
     ui: ln.ui || '', cost: cost, po_cost: cost,
     bill_price: null, line_total: null, drv: 'price', disc_type: 'pct', disc_value: 0, price_auto: cost > 0,
-    po_docno: ln.hq_po_docno || ln.docno || '', status: 'ok', flags: []
+    po_docno: ln.hq_po_docno || ln.docno || '', status: 'ok', flags: [],
+    selected: true, verified: false, po_seq: null
   };
+}
+/* Keep draft lines in original PO stamp order and number them 1..n for review. */
+function assignPoSeq(){
+  const poLines = state.draftLines.filter(ln => ln.iclow_id && !ln.manual);
+  const manual = state.draftLines.filter(ln => !(ln.iclow_id && !ln.manual));
+  poLines.sort((a, b)=>{
+    const pa = String(a.po_docno || '');
+    const pb = String(b.po_docno || '');
+    if(pa !== pb) return pa.localeCompare(pb, 'th');
+    return Number(a.iclow_id || 0) - Number(b.iclow_id || 0);
+  });
+  state.draftLines = poLines.concat(manual);
+  state.draftLines.forEach((ln, i)=>{ ln.po_seq = i + 1; });
 }
 
 async function useSelectedPos(){
@@ -797,6 +831,8 @@ async function useSelectedPos(){
     const pulled = state.openLines.map(lineFromOpen)
       .filter(l => !kept.some(k => k.iclow_id && Number(k.iclow_id) === Number(l.iclow_id)));
     state.draftLines = pulled.concat(kept);
+    assignPoSeq();
+    state.lineFilter = 'all';
     if(!state.draftLines.length){
       showBanner('PO ที่เลือกไม่มีรายการค้างรับ', true);
       return;
@@ -854,12 +890,14 @@ function lineFromProduct(p, flags){
     qty: 1, bill_qty: 1, received_qty: 1, open_qty: null, variance_action: null,
     ui: p.ui || 'ชิ้น', cost: cost, po_cost: cost,
     bill_price: null, line_total: null, drv: 'price', disc_type: 'pct', disc_value: 0, price_auto: cost > 0,
-    po_docno: '', status: 'ok', flags: flags || [], manual: true
+    po_docno: '', status: 'ok', flags: flags || [], manual: true,
+    selected: true, verified: false, po_seq: null
   };
 }
 function addDraftLine(ln){
   beginNewBillIfConfirmed();
   state.draftLines.push(ln);
+  assignPoSeq();
   state.acceptRounding = false;
   openDraft();
 }
@@ -1156,20 +1194,32 @@ function renderDraft(){
   applyAutoPrices();
   const body = el('draftLines');
   body.innerHTML = '';
+  const filter = state.lineFilter || 'all';
   state.draftLines.forEach((ln, idx)=>{
     if(ln.bill_qty == null) ln.bill_qty = Number(ln.qty||0);
     if(ln.received_qty == null) ln.received_qty = Number(ln.bill_qty||0);
     if(!ln.drv) ln.drv = 'price';
     if(!ln.disc_type) ln.disc_type = 'pct';
     if(ln.disc_value == null) ln.disc_value = 0;
+    if(ln.po_seq == null) ln.po_seq = idx + 1;
+    if(filter !== 'all' && lineReviewKind(ln) !== filter) return;
     const tr = document.createElement('tr');
     const st = ln.status || 'ok';
+    const selected = isSelected(ln);
+    const verified = isVerified(ln);
+    tr.className = [
+      !selected ? 'line-skip' : '',
+      selected && verified ? 'line-verified' : '',
+      st === 'hold' ? 'line-hold' : '',
+    ].filter(Boolean).join(' ');
     const bits = productBits(ln);
     const c = ln._c || {};
     const priceVal = ln.drv === 'price' ? fmtPrice(ln.bill_price) : (ln.line_total == null ? '' : fmtPrice(c.bill_price));
     const totalVal = ln.drv === 'total' ? fmtMoneyIn(ln.line_total) : (ln.bill_price == null ? '' : fmtMoneyIn(c.line_total));
     const ph = ln.po_cost ? ((ln.po_docno ? 'PO ' : 'ทุนล่าสุด ') + fmtPrice(ln.po_cost)) : '';
-    tr.innerHTML = `<td><input type="checkbox" data-sel="${idx}" ${isSelected(ln)?'checked':''} ${state.amendId && ln.iclow_id ? 'disabled' : ''} title="ติ๊กออก = ไม่มีในบิลนี้ (ยังค้างรับใน PO)" aria-label="เลือกรับ ${esc(ln.bcode||'')}"/></td>
+    tr.innerHTML = `<td><input type="checkbox" data-sel="${idx}" ${selected?'checked':''} ${state.amendId && ln.iclow_id ? 'disabled' : ''} title="ติ๊กออก = ไม่มีในบิลนี้ (ยังค้างรับใน PO)" aria-label="เลือกรับ ${esc(ln.bcode||'')}"/></td>
+      <td class="num line-seq">${esc(ln.po_seq)}</td>
+      <td><button type="button" class="btn-verify ${verified?'on':''}" data-verify="${idx}" ${!selected?'disabled':''} title="${verified?'ยกเลิกยืนยันตรวจ':'ยืนยันตรวจรายการ (ใช้ได้แม้ไม่แก้ค่า)'}" aria-label="ยืนยันตรวจ ${esc(ln.bcode||'')}">✓</button></td>
       <td>
         <div style="display:flex;gap:8px;align-items:flex-start">
           ${thumbHtml(ln)}
@@ -1198,6 +1248,7 @@ function renderDraft(){
     body.appendChild(tr);
     refreshVarianceCell(idx);
   });
+  const REVIEW_KEYS = new Set(['bill_qty','received_qty','bill_price','line_total','disc_value','disc_type']);
   const onEdit = (inp)=>{
     const i = Number(inp.dataset.i); const k = inp.dataset.k;
     const ln = state.draftLines[i];
@@ -1211,7 +1262,22 @@ function renderDraft(){
       if(!hasVariance(ln)) ln.variance_action = null;
       refreshVarianceCell(i);
     }
+    if(REVIEW_KEYS.has(k)) ln.verified = true;
     if(ln.status==='mismatch') ln.status='ok';
+    /* pending/skip filters must drop the row once review kind changes */
+    if(REVIEW_KEYS.has(k) && state.lineFilter && state.lineFilter !== 'all' && state.lineFilter !== 'verified'){
+      syncSelectAll();
+      userChanged();
+      renderDraft();
+      return;
+    }
+    const row = inp.closest('tr');
+    if(row && isSelected(ln) && isVerified(ln)){
+      row.classList.add('line-verified');
+      const vb = row.querySelector('button[data-verify]');
+      if(vb) vb.classList.add('on');
+    }
+    syncSelectAll();
     userChanged();
   };
   body.querySelectorAll('input[data-k]').forEach(inp=> inp.addEventListener('input', ()=> onEdit(inp)));
@@ -1221,7 +1287,17 @@ function renderDraft(){
       state.draftLines[Number(cb.dataset.sel)].selected = cb.checked;
       state.acceptRounding = false;
       syncSelectAll();
-      userChanged();
+      renderDraft();
+    });
+  });
+  body.querySelectorAll('button[data-verify]').forEach(btn=>{
+    btn.addEventListener('click', ()=>{
+      const i = Number(btn.dataset.verify);
+      const ln = state.draftLines[i];
+      if(!isSelected(ln)) return;
+      ln.verified = !isVerified(ln);
+      state.acceptRounding = false;
+      renderDraft();
     });
   });
   syncSelectAll();
@@ -1237,6 +1313,7 @@ function renderDraft(){
     btn.addEventListener('click', ()=>{
       const i = Number(btn.dataset.skip);
       state.draftLines.splice(i, 1);
+      assignPoSeq();
       state.acceptRounding = false;
       renderDraft();
     });
@@ -1310,16 +1387,49 @@ function headerBody(){
 }
 /* ติ๊กเลือกรายการที่มากับบิลนี้ — รายการที่ไม่เลือกไม่ถูกคำนวณ/บันทึก/ตัดสต็อก และยังค้างรับใน PO */
 function isSelected(ln){ return ln.selected !== false; }
+function isVerified(ln){ return ln.verified === true; }
+/* review kind is independent of hold: skip = ไม่เลือกรับ, verified/pending only when selected */
+function lineReviewKind(ln){
+  if(!isSelected(ln)) return 'skip';
+  return isVerified(ln) ? 'verified' : 'pending';
+}
+function lineReviewCounts(){
+  const n = state.draftLines.length;
+  let verified = 0, pending = 0, skip = 0;
+  state.draftLines.forEach(ln=>{
+    const k = lineReviewKind(ln);
+    if(k === 'verified') verified++;
+    else if(k === 'pending') pending++;
+    else skip++;
+  });
+  return {all: n, verified, pending, skip};
+}
 function selectedLines(){ return state.draftLines.filter(isSelected); }
+function unverifiedSelected(){ return selectedLines().filter(ln => !isVerified(ln)); }
 function syncSelectAll(){
   const all = el('selAll');
   if(!all) return;
-  const n = state.draftLines.length;
+  const counts = lineReviewCounts();
+  const n = counts.all;
   const k = selectedLines().length;
   all.checked = n > 0 && k === n;
   all.indeterminate = k > 0 && k < n;
   const s = el('selSummary');
-  if(s) s.textContent = n ? `เลือกรับ ${k} จาก ${n} รายการ — รายการที่ไม่ติ๊กจะไม่ถูกบันทึก/ตัดสต็อก และยังค้างรับใน PO` : '';
+  if(s){
+    s.textContent = n
+      ? `ทั้งหมด ${counts.all} · ตรวจแล้ว ${counts.verified} · ยังไม่ตรวจ ${counts.pending} · ไม่รับรอบนี้ ${counts.skip} — รายการที่ไม่ติ๊กยังค้างรับใน PO`
+      : '';
+  }
+  const filt = el('lineFilter');
+  if(filt){
+    filt.querySelectorAll('[data-n]').forEach(span=>{
+      const key = span.getAttribute('data-n');
+      span.textContent = String(counts[key] != null ? counts[key] : 0);
+    });
+    filt.querySelectorAll('button[data-lf]').forEach(btn=>{
+      btn.classList.toggle('on', btn.dataset.lf === (state.lineFilter || 'all'));
+    });
+  }
 }
 function unpricedLines(){
   return selectedLines().filter(ln => ln.status !== 'hold' && Number(ln.bill_qty||0) > 0 &&
@@ -1328,12 +1438,19 @@ function unpricedLines(){
 function refreshLocal(){
   let needVariance = false;
   state.draftLines.forEach((ln, idx)=>{
-    const row = document.querySelector(`[data-ucost="${idx}"]`);
-    if(row) row.parentElement.style.opacity = !isSelected(ln) ? .35 : (ln.status==='hold' ? .45 : 1);
     if(isSelected(ln) && ln.status !== 'hold' && hasVariance(ln) && !ln.variance_action) needVariance = true;
   });
   const hint = el('varianceHint');
   if(hint){ hint.hidden = !needVariance && !selectedLines().some(ln => ln.status!=='hold' && hasVariance(ln)); }
+}
+function warnUnverifiedLines(){
+  const pending = unverifiedSelected();
+  if(!pending.length) return true;
+  const sample = pending.slice(0, 8).map(ln => (ln.po_seq != null ? ln.po_seq + '. ' : '') + (ln.bcode || '')).join(', ');
+  const more = pending.length > 8 ? ' …' : '';
+  return window.confirm(
+    `ยังมี ${pending.length} รายการที่เลือกรับแต่ยังไม่ได้ตรวจสอบ\n${sample}${more}\n\nต้องการดำเนินการต่อหรือไม่?`
+  );
 }
 function recompute(){
   refreshLocal();
@@ -1455,8 +1572,10 @@ function draftPayload(){
   };
 }
 
-async function saveDraft(){
+async function saveDraft(opts){
   el('draftErr').hidden = true;
+  /* confirm/amend already warned in validateBillForPost — skip the second dialog */
+  if(!(opts && opts.skipVerifyWarn) && !warnUnverifiedLines()) return null;
   try{
     const body = draftPayload();
     let data;
@@ -1475,6 +1594,7 @@ function draftError(msg){
 /* ตรวจก่อนยืนยัน/บันทึกการแก้ไข: รายการ ส่วนต่างจำนวน ราคา และยอดตรงบิลบริษัท — คืนค่า calc หรือ null */
 async function validateBillForPost(){
   if(!selectedLines().length){ draftError('ยังไม่ได้เลือกรายการสินค้าที่รับเข้า — ติ๊กเลือกอย่างน้อย 1 รายการ'); return null; }
+  if(!warnUnverifiedLines()) return null;
   const unresolved = selectedLines().filter(ln =>
     ln.status !== 'hold' && hasVariance(ln) && !ln.variance_action
   );
@@ -1504,7 +1624,7 @@ async function confirmDraft(){
   const calc = await validateBillForPost();
   if(!calc) return;
   try{
-    const saved = await saveDraft();
+    const saved = await saveDraft({skipVerifyWarn: true});
     if(!saved) return;
     if(Math.abs(Number(saved.net||0) - Number(calc.bill_net)) > 0.004){
       draftError(`ยอดที่บันทึก (${money(saved.net)}) ไม่ตรงกับบิล (${money(calc.bill_net)}) — ยกเลิกการยืนยัน`);
@@ -1577,6 +1697,7 @@ function lineFromReceipt(r, ln){
     bill_price: total != null ? null : Number(ln.cost||0),
     disc_type: String(ln.line_discount_type||'').toLowerCase().startsWith('p') ? 'pct' : 'baht',
     disc_value: discText || Number(discValue||0),
+    selected: true, verified: true, po_seq: null,
   };
 }
 async function startAmend(receiptId){
@@ -1612,8 +1733,10 @@ async function startAmend(receiptId){
   el('billNet').value = r.bill_net != null ? fmtMoneyIn(r.bill_net) : '';
   state.acceptRounding = Number(r.net_adjust||0) !== 0;
   state.draftLines = (r.lines||[]).map(ln => lineFromReceipt(r, ln));
+  assignPoSeq();
   state.receiptId = null;
   state.confirmed = false;
+  state.lineFilter = 'all';
   el('btnConfirm').disabled = false; el('btnSaveDraft').disabled = false; el('btnCancelBill').disabled = false;
   el('draftErr').hidden = true;
   syncAmendMode();
@@ -1702,6 +1825,7 @@ function resetToVendorSelect(){
   state.extractionId = null;
   state.pimasBillno = null;
   state.acceptRounding = false;
+  state.lineFilter = 'all';
   lastCalc = null;
   resetConfirmedState();
   resetBillFields();
@@ -2208,6 +2332,12 @@ el('selAll').onchange = ()=>{
   const on = el('selAll').checked;
   state.draftLines.forEach(ln => { ln.selected = on; });
   state.acceptRounding = false;
+  renderDraft();
+};
+el('lineFilter').onclick = (e)=>{
+  const btn = e.target.closest('button[data-lf]');
+  if(!btn) return;
+  state.lineFilter = btn.dataset.lf || 'all';
   renderDraft();
 };
 el('btnCancelBill').onclick = ()=> cancelBill();

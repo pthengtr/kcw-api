@@ -125,7 +125,15 @@ def list_open_lines(
             if key not in wanted_pos:
                 continue
         out.append(enriched)
-    return _enrich_costs(out)
+    # PO stamp order (docno + ICLOW id), not BCODE alpha — matches the paper PO.
+    enriched = _enrich_costs(out)
+    enriched.sort(
+        key=lambda r: (
+            str(r.get("hq_po_docno") or r.get("docno") or "").strip(),
+            int(r.get("iclow_id") or 0),
+        )
+    )
+    return enriched
 
 
 def list_open_pos(*, acctno: str = "") -> list[dict[str, Any]]:
