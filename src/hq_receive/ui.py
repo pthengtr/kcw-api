@@ -25,7 +25,7 @@ _HTML = r"""<!doctype html>
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
-<title>รับสินค้าเข้า HQ</title>
+<title>คีย์สินค้าเข้า HQ</title>
 <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600;700&display=swap" rel="stylesheet"/>
 <style>
 :root{
@@ -139,7 +139,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
 </head>
 <body>
 <header>
-  <h1>รับสินค้าเข้า HQ</h1>
+  <h1>คีย์สินค้าเข้า HQ</h1>
   <p>ผู้ใช้: __USER__ · เลือก PO → ตรวจจำนวน/ต้นทุน · ยืนยันก่อนตัดสต็อก</p>
   <div class="tabs">
     <button type="button" class="on" data-tab="receive">คีย์สินค้า</button>

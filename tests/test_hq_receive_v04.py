@@ -231,6 +231,9 @@ def test_queue_payload_dedupes_and_ui_has_four_tabs():
 
     from src.hq_receive.ui import _HTML
 
+    assert "<title>คีย์สินค้าเข้า HQ</title>" in _HTML
+    assert "<h1>คีย์สินค้าเข้า HQ</h1>" in _HTML
+    assert "รับสินค้าเข้า HQ" not in _HTML
     assert _HTML.count('data-tab="') == 4
     for label in ("คีย์สินค้า", "รอจัดการ", "บาร์โค้ด", "ประวัติ"):
         assert label in _HTML.split('<div class="tabs">')[1].split("</div>")[0]

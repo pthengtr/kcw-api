@@ -247,6 +247,9 @@ def test_rv_sql_avoids_rcptno_in_primary_scan():
 
 def test_explorer_page_has_theme_toggle():
     html = page(user_name="t", site="hq", probes={"hq": {"ok": True, "server": "KSS"}, "syp": {}})
+    assert "<title>ค้นหา</title>" in html
+    assert "<h1>ค้นหา</h1>" in html
+    assert "PARTS9 explorer" not in html
     assert 'id="themeBtn"' in html
     assert 'data-theme' in html
     assert "kcw.parts9.theme" in html
