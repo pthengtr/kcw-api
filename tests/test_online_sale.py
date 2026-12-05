@@ -642,6 +642,97 @@ def test_post_tad_allows_duplicate_po_but_blocks_stock(mock_engine, mock_icmas):
     assert stock_exc.value.code == "stock"
 
 
+@patch("src.online_sale.writers.tad_simas.ensure_hq_low_stock_iclow")
+@patch("src.online_sale.writers.tad_simas._fetch_icmas_row")
+@patch("src.online_sale.writers.tad_simas.writer_engine_for_branch")
+def test_post_tad_opens_iclow_after_qty_update(mock_engine, mock_icmas, mock_low):
+    """Online TAD must open ICLOW รอสั่ง like POS when stock hits L (qtylo)."""
+    mock_conn = MagicMock()
+    mock_conn.execute.return_value.mappings.return_value.first.return_value = {
+        "max_seq": 149
+    }
+
+    @contextmanager
+    def fake_begin():
+        yield mock_conn
+
+    mock_engine.return_value.begin = fake_begin
+    # L=1 O=2 case from ticket: sell down to 0 must still attempt ICLOW open.
+    mock_icmas.return_value = {
+        "PCODE": "P",
+        "MCODE": "M",
+        "UI1": "หน่วย",
+        "LOCATION1": "A1",
+        "QTYOH2": 1,
+        "QTYMIN": 1,
+        "QTYGET": 2,
+        "DESCR": "item",
+    }
+    result = post_tad(
+        acctno="7LAZ1",
+        acctname="คุณลูกค้าทั่วไป LAZADA (KC INDUSTRY)",
+        online_po="1234567890123456",
+        remarks="##0000000000001",
+        operator="tester",
+        lines=[{"bcode": "12052257", "qty": 1, "price": 100, "detail": "x"}],
+    )
+    assert result["lines"] == 1
+    mock_low.assert_called_once()
+    assert mock_low.call_args.kwargs["bcode"] == "12052257"
+    assert mock_low.call_args.kwargs["qtyoh"] == 0.0
+
+
+@patch("src.online_sale.writers.tad_simas.ensure_hq_low_stock_iclow")
+@patch("src.online_sale.writers.tad_simas._fetch_icmas_row")
+@patch("src.online_sale.writers.tad_simas.writer_engine_for_branch")
+def test_update_tad_opens_iclow_after_qty_update(mock_engine, mock_icmas, mock_low):
+    mock_conn = MagicMock()
+
+    def _execute(sql, params=None):
+        statement = str(sql)
+        result = MagicMock()
+        if "FROM dbo.SIMAS" in statement:
+            result.mappings.return_value.first.return_value = {
+                "billno": "TAD6912-150",
+                "bill_date": None,
+                "canceled": "N",
+            }
+        elif "FROM dbo.SIDET" in statement:
+            result.mappings.return_value.all.return_value = []
+        else:
+            result.mappings.return_value.first.return_value = None
+            result.mappings.return_value.all.return_value = []
+        return result
+
+    mock_conn.execute.side_effect = _execute
+
+    @contextmanager
+    def fake_begin():
+        yield mock_conn
+
+    mock_engine.return_value.begin = fake_begin
+    mock_icmas.return_value = {
+        "PCODE": "P",
+        "MCODE": "M",
+        "UI1": "หน่วย",
+        "LOCATION1": "A1",
+        "QTYOH2": 2,
+        "DESCR": "item",
+    }
+    update_tad(
+        billno="TAD6912-150",
+        acctno="7LAZ1",
+        acctname="คุณลูกค้าทั่วไป LAZADA (KC INDUSTRY)",
+        online_po="1234567890123456",
+        remarks="##0000000000001",
+        operator="tester",
+        lines=[{"bcode": "12052257", "qty": 2, "price": 100, "detail": "x"}],
+    )
+    mock_low.assert_called_once()
+    assert mock_low.call_args.kwargs["bcode"] == "12052257"
+    assert mock_low.call_args.kwargs["qtyoh"] == 0.0
+
+
 def test_post_cntad_requires_tad_ref():
     with pytest.raises(OnlineSaleError, match="TAD"):
         post_cntad(

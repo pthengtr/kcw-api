@@ -11,5 +11,9 @@ GRANT INSERT ON dbo.SIDET TO [python_writer];
 GRANT SELECT ON dbo.ICMAS TO [python_writer];
 GRANT UPDATE ON dbo.ICMAS TO [python_writer];
 
+-- Open ICLOW รอสั่ง when a TAD sale drops QTYOH2 to qtylo (same as POS / TF ship)
+GRANT SELECT ON dbo.ICLOW TO [python_writer];
+GRANT INSERT ON dbo.ICLOW TO [python_writer];
+
 -- Shop master (read)
 GRANT SELECT ON dbo.ARMAS TO [python_writer];
