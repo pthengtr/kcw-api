@@ -27,6 +27,7 @@ from src.hq_receive.iclow_open import (
 from src.hq_receive.legacy_text import clean_vendor_billno
 from src.hq_receive.rules import (
     RULES_SUMMARY,
+    assert_vendor_bill_header,
     line_stock_qty,
     VARIANCE_CHANGE_PRODUCT,
     VARIANCE_ACTIONS,
@@ -461,6 +462,8 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
         "vendor_billno": vendor_billno,
         "doc_no": clean_vendor_billno(receipt.get("doc_no")) or vendor_billno,
     }
+    # Required on confirm only (draft save may omit); delivery_note uses DO no/date here.
+    assert_vendor_bill_header(receipt)
 
     # Duplicate vendor-bill guard (double-click / retry safety) — after truncation.
     dup = db_v2.find_duplicate_vendor_bill(
@@ -780,6 +783,7 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
         **{k: v for k, v in new_body.items() if k in stored_keys},
         "lines": lines,
     }
+    assert_vendor_bill_header(new_receipt)
 
     plan_amend(old, new_receipt)  # raises on any unsupported / inconsistent edit
     _assert_amend_links(rid, old, lines)

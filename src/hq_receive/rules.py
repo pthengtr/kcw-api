@@ -6,10 +6,12 @@ Writes stay HQ-only (KSS) and are gated by HQ_RECEIVE_PIMAS_WRITE_ENABLED.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.guards import HqReceiveError
+from src.hq_receive.legacy_text import clean_vendor_billno
 
 # Default tolerances when env not set (percent for cost; absolute units for qty).
 DEFAULT_COST_TOLERANCE_PCT = 2.0
@@ -215,6 +217,20 @@ def assert_variance_resolved(receipt: dict[str, Any]) -> None:
             )
 
 
+def assert_vendor_bill_header(receipt: dict[str, Any]) -> None:
+    """Require vendor bill no. + date before confirm / amend (draft save stays optional).
+
+    For doc_type=delivery_note the same fields hold the delivery-note number and date
+    (existing pending-tax-invoice flow).
+    """
+    billno = clean_vendor_billno(receipt.get("vendor_billno"))
+    if not billno:
+        raise HqReceiveError("missing_vendor_billno", "กรุณากรอกเลขที่บิลเจ้าหนี้")
+    raw_date = str(receipt.get("vendor_bill_date") or "").strip()[:10]
+    if not raw_date or not re.match(r"^\d{4}-\d{2}-\d{2}$", raw_date):
+        raise HqReceiveError("missing_vendor_bill_date", "กรุณากรอกวันที่บิล")
+
+
 def assert_confirmable(receipt: dict[str, Any]) -> list[dict[str, Any]]:
     """Lines that will post to PIMAS. Held lines are skipped; blocking mismatches raise."""
     assert_variance_resolved(receipt)
@@ -279,6 +295,7 @@ def credit_note_lines(receipt: dict[str, Any]) -> list[dict[str, Any]]:
 RULES_SUMMARY = """
 HQ-only vendor receive rules
 - Operator confirmation is required before PARTS9 writes.
+- Confirm/amend requires vendor bill number and bill date (delivery_note uses DO no/date in the same fields); draft save does not.
 - Primary flow: choose vendor → select one or more open POs (with product preview) → review ค้างรับ lines.
 - Partial receive is allowed; wait_rest reduces ICLOW.QTY and leaves the remainder as ค้างรับ.
 - Full receive / credit-note path stamps ICLOW RECEIVED='Y'.
