@@ -16,18 +16,23 @@ _PICK_CSS = (
 .rcp .bill-break { font-size:12px; color:#333; margin-top:2px; line-height:1.35; }
 .rcp .prod-extra { font-size:12px; color:#333; margin-top:2px; line-height:1.35; }
 .rcp td.warn { color:#b91c1c; font-weight:700; }
-.rcp .pick-banner { text-align:center; margin:4px 0 2px; line-height:1.25; }
-.rcp .pick-banner .plat { font-size:18px; font-weight:800; letter-spacing:.02em; }
-.rcp .pick-banner .shop { font-size:22px; font-weight:800; margin-top:2px; }
 .rcp .pick-meta { display:flex; flex-wrap:wrap; gap:4px 28px; justify-content:center;
   margin:8px 0 10px; font-size:14px; }
+.rcp table.pick-shop { margin-top:4px; }
+.rcp table.pick-shop + table.pick-shop { margin-top:16px; }
+.rcp .shop-head th { border-top:none; border-bottom:2px solid #111; padding:8px 3px 6px;
+  text-align:center; background:#fff; }
+.rcp .shop-head .plat { font-size:16px; font-weight:800; letter-spacing:.02em; line-height:1.25; }
+.rcp .shop-head .shop { font-size:20px; font-weight:800; margin-top:2px; line-height:1.25; }
+.rcp .shop-head .shop-meta { font-size:13px; font-weight:400; margin-top:3px; color:#333; }
+.rcp thead .col-head th { border-top:none; }
 .rcp .sig2 { display:grid; grid-template-columns:1fr 1fr; gap:28px; margin-top:32px; font-size:14px; break-inside:avoid; page-break-inside:avoid; }
 .rcp .sig2 .box { border-top:1px solid #111; padding-top:8px; min-height:4.5rem; }
 .rcp .sig2 .label { font-weight:700; margin-bottom:18px; }
 .rcp .sig2 .line { margin-top:22px; }
-.rcp + .rcp { page-break-before: always; }
-@media screen {
-  .rcp + .rcp { margin-top:28px; border-top:2px dashed #ccc; padding-top:16px; }
+@media print {
+  .rcp thead { display:table-header-group; }
+  .rcp .shop-head { break-after:avoid; page-break-after:avoid; }
 }
 """
 )
@@ -220,7 +225,7 @@ def _shop_key(bill: dict) -> tuple[str, str]:
 
 
 def _group_bills_by_shop(bills: list[dict]) -> list[list[dict]]:
-    """One pick sheet per platform + shop; preserve first-seen order."""
+    """Group by platform + shop; preserve first-seen order (no forced page break)."""
     groups: dict[tuple[str, str], list[dict]] = {}
     order: list[tuple[str, str]] = []
     for bill in bills or []:
@@ -246,19 +251,12 @@ def _earliest_bill_date(bills: list[dict]):
     return best
 
 
-def _header_from_bills(bills: list[dict]) -> str:
-    """Platform + shop emphasized; date + order count only (no PO in header)."""
+def _doc_meta_html(bills: list[dict]) -> str:
+    """Shared date + order count once at the top of the pick sheet."""
     if not bills:
         return ""
-    bill = bills[0]
-    platform = platform_label(bill.get("platform") or "")
-    shop = str(bill.get("shop_name") or bill.get("acctname") or "").strip()
     date_html = thai_date(_earliest_bill_date(bills))
     return (
-        f'<div class="pick-banner">'
-        f'<div class="plat">{esc(platform)}</div>'
-        f'<div class="shop">{esc(shop)}</div>'
-        f"</div>"
         f'<div class="pick-meta">'
         f"<div><b>วันที่</b> {date_html}</div>"
         f"<div><b>จำนวนออเดอร์</b> {len(bills)} รายการ</div>"
@@ -266,25 +264,41 @@ def _header_from_bills(bills: list[dict]) -> str:
     )
 
 
-def _sheet_body(bills: list[dict]) -> str:
+def _shop_group_thead(bills: list[dict]) -> str:
+    """Platform + shop in thead so print repeats them on every page of the group."""
+    if not bills:
+        platform = ""
+        shop = ""
+        order_count = 0
+    else:
+        bill = bills[0]
+        platform = platform_label(bill.get("platform") or "")
+        shop = str(bill.get("shop_name") or bill.get("acctname") or "").strip()
+        order_count = len(bills)
+    return (
+        "<thead>"
+        '<tr class="shop-head"><th colspan="8">'
+        f'<div class="plat">{esc(platform)}</div>'
+        f'<div class="shop">{esc(shop)}</div>'
+        f'<div class="shop-meta">{order_count} ออเดอร์</div>'
+        "</th></tr>"
+        '<tr class="col-head">'
+        '<th class="ctr">รูป</th><th>รหัสสินค้า</th><th>ชื่อสินค้า</th>'
+        '<th>ที่เก็บ</th><th class="num">จำนวน</th><th class="num">คงเหลือ</th>'
+        '<th class="ctr">หน่วย</th><th class="chk">ตรวจ</th>'
+        "</tr>"
+        "</thead>"
+    )
+
+
+def _shop_table(bills: list[dict]) -> str:
     lines = merge_pick_lines(bills)
-    header = _header_from_bills(bills)
-    return f"""<div class="rcp">
-  <div class="title">ใบจัดสินค้า</div>
-  {header}
-  <table>
-    <thead><tr>
-      <th class="ctr">รูป</th><th>รหัสสินค้า</th><th>ชื่อสินค้า</th>
-      <th>ที่เก็บ</th><th class="num">จำนวน</th><th class="num">คงเหลือ</th>
-      <th class="ctr">หน่วย</th><th class="chk">ตรวจ</th>
-    </tr></thead>
-    <tbody>{pick_rows_html(lines)}</tbody>
-  </table>
-  <div class="sig2">
-    <div class="box"><div class="label">ผู้จัดสินค้า</div><div class="line">ชื่อ / ลายเซ็น / วันที่</div></div>
-    <div class="box"><div class="label">ผู้ตรวจสินค้า</div><div class="line">ชื่อ / ลายเซ็น / วันที่</div></div>
-  </div>
-</div>"""
+    return (
+        '<table class="pick-shop">'
+        f"{_shop_group_thead(bills)}"
+        f"<tbody>{pick_rows_html(lines)}</tbody>"
+        "</table>"
+    )
 
 
 def render_pick_sheet(bill: dict | None = None, *, bills: list[dict] | None = None) -> str:
@@ -292,12 +306,22 @@ def render_pick_sheet(bill: dict | None = None, *, bills: list[dict] | None = No
     if not docs and bill:
         docs = [bill]
     groups = _group_bills_by_shop(docs) if docs else [[]]
-    bodies = "\n".join(_sheet_body(group) for group in groups)
+    tables = "\n".join(_shop_table(group) for group in groups)
+    meta = _doc_meta_html(docs)
+    body = f"""<div class="rcp">
+  <div class="title">ใบจัดสินค้า</div>
+  {meta}
+  {tables}
+  <div class="sig2">
+    <div class="box"><div class="label">ผู้จัดสินค้า</div><div class="line">ชื่อ / ลายเซ็น / วันที่</div></div>
+    <div class="box"><div class="label">ผู้ตรวจสินค้า</div><div class="line">ชื่อ / ลายเซ็น / วันที่</div></div>
+  </div>
+</div>"""
     return f"""<!doctype html>
 <html lang="th"><head><meta charset="utf-8">
 <title></title>
 <style>{_PICK_CSS}</style></head><body>
-{bodies}
+{body}
 <script>
 window.onload=function(){{
   document.title="";
