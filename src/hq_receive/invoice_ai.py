@@ -21,6 +21,7 @@ from src.ai.openai_client import (
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.iclow_open import list_open_lines
+from src.hq_receive.legacy_text import clean_vendor_billno
 from src.hq_receive.rules import classify_line, cost_mismatch, qty_mismatch
 
 logger = logging.getLogger("kcw.hq_receive.invoice_ai")
@@ -136,7 +137,7 @@ def _normalize_structured(raw: dict[str, Any]) -> dict[str, Any]:
         bill_date = ""
     return {
         "vendor_name": str(raw.get("vendor_name") or "").strip(),
-        "vendor_billno": str(raw.get("vendor_billno") or raw.get("billno") or "").strip(),
+        "vendor_billno": clean_vendor_billno(raw.get("vendor_billno") or raw.get("billno")),
         "bill_date": bill_date,
         "pay_method": str(raw.get("pay_method") or "").strip(),
         "subtotal": _as_float(raw.get("subtotal")),

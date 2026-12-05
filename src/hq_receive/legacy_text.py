@@ -10,13 +10,14 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from src.db.nvarchar import truncate_sql_nvarchar
+from src.db.nvarchar import truncate_sql_nvarchar, truncate_sql_nvarchar_right
 
 # Columns on dbo.PIMAS written by goods receive.
 SALE_LEN = 15
 RE_LEN = 10
 ACCTNAME_LEN = 60
-NOTENO_LEN = 15
+# PIMAS.NOTENO / Kacc9 vendor bill no. — keep the trailing digits (significant).
+NOTENO_LEN = 13
 PO_LEN = 15
 
 _CTRL = re.compile(r"[\x00-\x1f\x7f]+")
@@ -27,6 +28,16 @@ def clean_text(value: object, max_len: int) -> str:
     raw = unicodedata.normalize("NFC", str(value or ""))
     raw = " ".join(_CTRL.sub(" ", raw).split())
     return truncate_sql_nvarchar(raw, max_len)
+
+
+def clean_vendor_billno(value: object) -> str:
+    """Normalize vendor invoice no. for HQ receive + Kacc9 (max 13, keep the end).
+
+    Example: ``ID-O-261200113`` → ``D-O-261200113`` so the running number is kept.
+    """
+    raw = unicodedata.normalize("NFC", str(value or ""))
+    raw = " ".join(_CTRL.sub(" ", raw).split())
+    return truncate_sql_nvarchar_right(raw, NOTENO_LEN)
 
 
 def _is_legacy_safe_char(ch: str) -> bool:

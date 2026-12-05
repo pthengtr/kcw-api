@@ -254,7 +254,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
             <option value="exclusive">ไม่รวม VAT</option>
           </select>
         </label>
-        <label class="field"><span>เลขบิลเจ้าหนี้</span><input id="vendorBillno"/></label>
+        <label class="field"><span>เลขบิลเจ้าหนี้</span><input id="vendorBillno" maxlength="40" autocomplete="off"/><span class="meta" id="vendorBillnoHint" hidden></span></label>
         <label class="field"><span>วันที่บิล (DD/MM/YYYY)</span><input id="vendorBillDate" data-dmy placeholder="DD/MM/YYYY" inputmode="numeric" maxlength="10" autocomplete="off"/></label>
         <label class="field"><span>วันที่รับ (DD/MM/YYYY)</span><input id="receiveDate" data-dmy placeholder="DD/MM/YYYY" inputmode="numeric" maxlength="10" autocomplete="off"/></label>
         <label class="field"><span>ชำระ</span>
@@ -455,6 +455,45 @@ const state = {
 
 function esc(s){
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+/* Kacc9 / PIMAS.NOTENO max 13 chars — keep the trailing digits (significant). */
+const VENDOR_BILLNO_MAX = 13;
+function normalizeVendorBillno(raw){
+  const s = String(raw ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().replace(/\s+/g, ' ');
+  if(s.length <= VENDOR_BILLNO_MAX) return s;
+  return s.slice(-VENDOR_BILLNO_MAX);
+}
+function setVendorBillno(raw, opts){
+  const inp = el('vendorBillno');
+  const hint = el('vendorBillnoHint');
+  if(!inp) return '';
+  const cleaned = String(raw ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().replace(/\s+/g, ' ');
+  const cut = normalizeVendorBillno(cleaned);
+  const wasCut = cleaned.length > VENDOR_BILLNO_MAX;
+  if(inp.value !== cut) inp.value = cut;
+  if(hint){
+    if(wasCut){
+      hint.hidden = false;
+      hint.textContent = 'ตัดเหลือ 13 ตัวท้าย: ' + cut + ' (เดิม ' + cleaned.length + ' ตัว) — ตรวจก่อนบันทึก';
+    }else if(!(opts && opts.keepHint)){
+      hint.hidden = true;
+      hint.textContent = '';
+    }
+  }
+  return cut;
+}
+function onVendorBillnoInput(){
+  const inp = el('vendorBillno');
+  if(!inp) return;
+  const start = inp.selectionStart;
+  const before = inp.value;
+  setVendorBillno(before);
+  /* Keep caret near end after right-truncation from paste/type overflow. */
+  if(before.length > VENDOR_BILLNO_MAX && typeof start === 'number'){
+    const delta = before.length - inp.value.length;
+    const pos = Math.max(0, start - delta);
+    try{ inp.setSelectionRange(pos, pos); }catch(_){}
+  }
 }
 function thumbHtml(row){
   if(!row || !row.photo) return '';
@@ -704,6 +743,8 @@ async function selectVendor(v){
 
 function resetBillFields(){
   ['vendorBillno','vendorBillDate','billNet'].forEach(id=> el(id).value = '');
+  const hint = el('vendorBillnoHint');
+  if(hint){ hint.hidden = true; hint.textContent = ''; }
   el('billDiscount').value = '0';
   el('billDiscType').value = 'baht';
   el('extraDiscounts').innerHTML = '';
@@ -1561,7 +1602,7 @@ function draftPayload(){
   return {
     vendor_acctno: state.vendor.acctno,
     vendor_name: state.vendor.name || state.vendor.acctno,
-    vendor_billno: el('vendorBillno').value.trim(),
+    vendor_billno: setVendorBillno(el('vendorBillno').value),
     vendor_bill_date: billIso,
     receive_date: recvIso,
     pay_method: el('payMethod').value,
@@ -1716,7 +1757,7 @@ async function startAmend(receiptId){
   el('amendReason').value = '';
   el('docType').value = (r.doc_type === 'non_vat' || r.vat_mode === 'non_vat') ? 'non_vat' : (r.doc_type === 'delivery_note' ? 'delivery_note' : 'tax_invoice');
   el('priceBasis').value = r.vat_mode === 'exclusive' ? 'exclusive' : 'inclusive';
-  el('vendorBillno').value = r.vendor_billno || '';
+  setVendorBillno(r.vendor_billno || '');
   el('vendorBillDate').value = isoToDmy(r.vendor_bill_date);
   el('receiveDate').value = isoToDmy(r.receive_date) || todayDmy();
   el('payMethod').value = r.pay_method === 'cash' ? 'cash' : 'credit';
@@ -1864,13 +1905,13 @@ async function runExtract(){
     const data = await api('/invoices/extract', {method:'POST', body: fd});
     state.extractionId = data.extraction_id;
     const s = data.structured || {};
-    if(s.vendor_billno) el('vendorBillno').value = s.vendor_billno;
+    const billCut = s.vendor_billno ? setVendorBillno(s.vendor_billno) : '';
     if(s.bill_date) el('vendorBillDate').value = isoToDmy(s.bill_date) || s.bill_date;
     if(Number(s.discount||0)){ el('billDiscount').value = s.discount; el('billDiscType').value = 'baht'; }
     if(Number(s.vat||0) > 0 && el('docType').value === 'non_vat') el('docType').value = 'tax_invoice';
     state.acceptRounding = false;
     syncDocType();
-    el('aiMeta').textContent = 'อ่านหัวบิลแล้ว · เลขบิล ' + (s.vendor_billno||'-') +
+    el('aiMeta').textContent = 'อ่านหัวบิลแล้ว · เลขบิล ' + (billCut || s.vendor_billno || '-') +
       ' · conf ' + ((data.confidence||0)*100).toFixed(0) + '%' +
       ((s.warnings||[]).length ? ' · ' + s.warnings.join('; ') : '');
     showBanner('เติมหัวบิลจาก AI แล้ว — รายการสินค้าให้เลือกจาก PO');
@@ -2358,6 +2399,8 @@ el('queueKind').onchange = ()=> loadQueue().catch(e=> showBanner(e.message, true
 el('btnPreview').onclick = ()=> previewStickers().catch(e=> showBanner(e.message, true));
 el('btnPrintDl').onclick = ()=> printStickers('download').catch(e=> showBanner(e.message, true));
 el('btnPrintLan').onclick = ()=> printStickers('print').catch(e=> showBanner(e.message, true));
+el('vendorBillno').addEventListener('input', ()=>{ onVendorBillnoInput(); userChanged(); });
+el('vendorBillno').addEventListener('paste', ()=> setTimeout(()=>{ onVendorBillnoInput(); userChanged(); }, 0));
 el('billDiscount').addEventListener('input', userChanged);
 el('billDiscType').addEventListener('change', userChanged);
 el('btnAddDisc').onclick = ()=>{ addDiscountRow('pct', 0).querySelector('input').focus(); userChanged(); };
