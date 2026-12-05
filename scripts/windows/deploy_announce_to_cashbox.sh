@@ -48,7 +48,7 @@ out = [
     "ANNOUNCE_POLL_INTERVAL_SECONDS=1",
     "ANNOUNCE_LOOKBACK_HOURS=24",
     "ANNOUNCE_DRY_RUN=0",
-    "ANNOUNCE_EDGE_VOICE=th-TH-NiwatNeural",
+    "ANNOUNCE_EDGE_VOICE=th-TH-PremwadeeNeural",
 ]
 for line in src.read_text(encoding="utf-8").splitlines():
     if not line or line.lstrip().startswith("#") or "=" not in line:
@@ -65,4 +65,7 @@ PY
 "${SCP[@]}" /tmp/kcw_announce.env "$HOST:$REMOTE_DIR/.env"
 rm -f /tmp/kcw_announce.env
 
-echo "== done copy; install python/venv on box next =="
+echo "== upgrade edge-tts (Premwadee needs >=7.4.1) =="
+"${SSH[@]}" "C:\\KCW\\announce\\.venv\\Scripts\\python.exe -m pip install -U \"edge-tts>=7.4.1\""
+
+echo "== done copy; restart KCW-Tiger-Announce on the box next =="

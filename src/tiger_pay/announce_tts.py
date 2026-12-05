@@ -15,9 +15,9 @@ from typing import Any
 logger = logging.getLogger("kcw.tiger_pay.announce_tts")
 
 # Natural Thai neural voice used when Windows has no th-TH SAPI voice.
-# PremwadeeNeural currently returns NoAudioReceived from the cashbox network;
-# NiwatNeural synthesizes reliably there.
-DEFAULT_EDGE_VOICE = "th-TH-NiwatNeural"
+# Prefer female PremwadeeNeural. Needs edge-tts >= 7.4.1 so early WebSocket
+# closes retry instead of raising NoAudioReceived (Niwat was the prior fallback).
+DEFAULT_EDGE_VOICE = "th-TH-PremwadeeNeural"
 
 
 _THAI_DIGITS = (
