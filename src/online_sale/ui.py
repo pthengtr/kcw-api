@@ -67,11 +67,17 @@ table select.unit-select{width:6.5rem;padding:5px 6px}
 .search-sum .lbl{color:var(--muted);font-size:12px}
 .search-sum .val{font-weight:700;font-variant-numeric:tabular-nums}
 .search-sum .net .val{color:var(--ok)}
+.search-pager{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin:10px 0 2px;font-size:13px;color:var(--muted)}
+.search-pager .pager{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.search-pager button{min-width:2.2rem;min-height:2rem;padding:4px 10px;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--text);font:inherit;font-size:13px;cursor:pointer}
+.search-pager button:disabled{opacity:.45;cursor:not-allowed}
+.search-pager button.on{border-color:var(--red);color:var(--red);font-weight:700}
 iframe.toframe{width:100%;min-height:75vh;border:1px solid var(--line);border-radius:14px;background:#fff}
 @media(max-width:800px){
   input,select{width:100%}
   .search-sum{gap:4px 10px;padding:6px 8px;font-size:12px}
   .search-sum .lbl{font-size:11px}
+  .search-pager{justify-content:center}
 }
 </style>
 </head>
@@ -179,9 +185,11 @@ iframe.toframe{width:100%;min-height:75vh;border:1px solid var(--line);border-ra
 const USER = __USER_JSON__;
 const WRITE = __WRITE__;
 const TO_BILL_TOKEN = __TO_BILL_TOKEN_JSON__;
+const SEARCH_PAGE_SIZE = 40;
 const state = {
   platforms:[], shops:[], lines:[], product:null, write:WRITE,
-  editBillno:null, editDraftId:null, searchBills:[],
+  editBillno:null, editDraftId:null, searchBills:[], searchToDocs:[],
+  searchPage:1,
   poLenByPlatform: { tiktok:18, lazada:16, shopee:14 },
 };
 function toBillHref(params){
@@ -814,7 +822,7 @@ async function init() {
     count.textContent = nos.length ? `เลือกแล้ว ${nos.length} ฉบับร่าง` : 'เลือกฉบับร่างเพื่อพิมพ์ใบจัด';
     btn.disabled = nos.length === 0;
   }
-  /** TAD / CNTAD counts + net sales from current search hits (no drafts, canceled, or TO). */
+  /** TAD / CNTAD counts + net sales from full search hits (no drafts, canceled, or TO). */
   function searchBillSummary(bills){
     let tad = 0, cntad = 0, tadAmt = 0, cntadAmt = 0;
     for (const b of bills || []) {
@@ -837,78 +845,116 @@ async function init() {
       <span class="item net" title="ยอดขายสุทธิหลังหักยอดคืน (ไม่นับใบเต็ม TO)"><span class="lbl">ยอดสุทธิ</span><span class="val">${money(s.net)}</span></span>
     </div>`;
   }
-  function renderSearchResults(bills, toDocs){
+  function searchPagerHtml(total, page, pages){
+    if (total <= SEARCH_PAGE_SIZE) return '';
+    const from = (page - 1) * SEARCH_PAGE_SIZE + 1;
+    const to = Math.min(page * SEARCH_PAGE_SIZE, total);
+    const buttons = [];
+    buttons.push(`<button type="button" data-page="${page-1}" ${page<=1?'disabled':''}>ก่อนหน้า</button>`);
+    const span = 5;
+    let start = Math.max(1, page - Math.floor(span/2));
+    let end = Math.min(pages, start + span - 1);
+    start = Math.max(1, end - span + 1);
+    for (let p = start; p <= end; p++) {
+      buttons.push(`<button type="button" data-page="${p}" class="${p===page?'on':''}">${p}</button>`);
+    }
+    buttons.push(`<button type="button" data-page="${page+1}" ${page>=pages?'disabled':''}>ถัดไป</button>`);
+    return `<div class="search-pager">
+      <span>แสดง ${from}-${to} จาก ${total} รายการ</span>
+      <div class="pager">${buttons.join('')}</div>
+    </div>`;
+  }
+  function appendBillSearchRow(tb, b){
+    const tr = document.createElement('tr');
+    let status = '';
+    if (b.kind === 'draft') {
+      if (b.canceled || b.status === 'canceled') status = '<span class="status-cancel">ยกเลิก</span>';
+      else if (b.pick_printed || b.status === 'printed') status = '<span class="status-printed">พิมพ์ใบจัดแล้ว</span>';
+      else status = '<span class="status-draft">ฉบับร่าง</span>';
+    } else if (b.canceled) {
+      status = '<span class="status-cancel">ยกเลิก</span>';
+    } else {
+      status = b.kind==='cntad' ? 'CNTAD' : 'TAD';
+    }
+    let actions = '';
+    if (b.kind === 'draft') {
+      if (canPickDraft(b)) {
+        actions = `<a href="#" data-edit-draft="${b.draft_id}">แก้ไข / ยืนยันขาย</a>`;
+        if (WRITE) actions += ` · <a href="#" data-cancel-draft="${b.draft_id}">ยกเลิก</a>`;
+      } else {
+        actions = '<span class="meta">—</span>';
+      }
+    } else if (b.kind==='cntad') {
+      actions = `<a href="/online-sale/print/cntad/${encodeURIComponent(b.billno)}" target="_blank">พิมพ์</a>`;
+    } else {
+      actions = `<a href="/online-sale/print/tad/${encodeURIComponent(b.billno)}" target="_blank">พิมพ์ TAD</a>`;
+    }
+    if (b.kind==='tad' && !b.canceled) {
+      actions += ` · <a href="#" data-edit="${b.billno}">แก้ไข</a>`;
+      actions += ` · <a href="#" data-ret="${b.billno}">คืน</a>`;
+      actions += ` · <a href="${toBillHref({tad: b.billno})}" target="_blank">ใบเต็ม</a>`;
+    }
+    if (b.to_docno) {
+      actions += ` · <a href="${toBillHref({tad: b.billno})}" target="_blank">${b.to_docno}</a>`;
+    }
+    const pickCell = canPickDraft(b)
+      ? `<input type="checkbox" class="pick-draft" value="${b.draft_id}">`
+      : '';
+    const label = b.kind === 'draft' ? (b.billno || 'ฉบับร่าง') : b.billno;
+    tr.innerHTML = `<td>${pickCell}</td><td>${label}</td><td>${status}</td><td>${b.bill_date||''}</td><td>${b.shop_name||b.acctname||b.acctno||''}</td>
+      <td>${b.online_po||''}</td><td class="num">${money(b.aftertax)}</td>
+      <td>${actions}</td>`;
+    tb.appendChild(tr);
+  }
+  function appendToSearchRow(tb, inv){
+    const tr = document.createElement('tr');
+    const docno = inv.docno || '';
+    const tad = inv.tad_billno || '';
+    const st = inv.status === 'void'
+      ? '<span class="status-cancel">ยกเลิก</span>'
+      : (inv.status === 'issued' ? 'ออกแล้ว' : (inv.status || 'TO'));
+    const openHref = toBillHref(tad ? {tad} : {});
+    tr.innerHTML = `<td></td><td>${docno}</td><td>${st}</td><td>${(inv.bill_date||inv.issued_at||'').toString().slice(0,10)}</td>
+      <td>${inv.customer_name||inv.acctname_kss||''}</td>
+      <td>${inv.online_po||''}</td><td class="num">${money(inv.aftertax)}</td>
+      <td><a href="${openHref}" target="_blank">เปิดใบเต็ม</a>
+        ${tad ? ` · <span class="meta">${tad}</span>` : ''}</td>`;
+    tb.appendChild(tr);
+  }
+  function paintSearchResults(){
     const box = $('searchResults');
-    state.searchBills = bills || [];
+    const bills = state.searchBills || [];
+    const toDocs = state.searchToDocs || [];
     if (!bills.length && !toDocs.length) { box.innerHTML='<p class="meta">ไม่พบรายการ</p>'; return; }
+    const rows = [
+      ...bills.map(b => ({kind:'bill', bill:b})),
+      ...toDocs.map(inv => ({kind:'to', inv})),
+    ];
+    const total = rows.length;
+    const pages = Math.max(1, Math.ceil(total / SEARCH_PAGE_SIZE));
+    if (state.searchPage > pages) state.searchPage = pages;
+    if (state.searchPage < 1) state.searchPage = 1;
+    const page = state.searchPage;
+    const start = (page - 1) * SEARCH_PAGE_SIZE;
+    const pageRows = rows.slice(start, start + SEARCH_PAGE_SIZE);
     const pickable = bills.filter(canPickDraft);
+    // Summary always uses the full result set; only the table is paginated.
     box.innerHTML = `
       ${renderSearchSummaryHtml(bills)}
       <div class="pick-bar">
         <button type="button" id="printPick" disabled>พิมพ์ใบจัดสินค้ารวม</button>
         <span class="count" id="pickCount">เลือกฉบับร่างเพื่อพิมพ์ใบจัด</span>
       </div>
+      ${searchPagerHtml(total, page, pages)}
       <table><thead><tr>
         <th style="width:2.2rem"><input type="checkbox" id="pickAll" title="เลือกฉบับร่างทั้งหมด" ${pickable.length?'':'disabled'}></th>
         <th>เลขบิล / ฉบับร่าง</th><th>สถานะ</th><th>วันที่</th><th>ร้าน / ลูกค้า</th><th>คำสั่งซื้อ</th><th class="num">ยอด</th><th></th>
-      </tr></thead><tbody></tbody></table>`;
+      </tr></thead><tbody></tbody></table>
+      ${searchPagerHtml(total, page, pages)}`;
     const tb = box.querySelector('tbody');
-    for (const b of bills) {
-      const tr = document.createElement('tr');
-      let status = '';
-      if (b.kind === 'draft') {
-        if (b.canceled || b.status === 'canceled') status = '<span class="status-cancel">ยกเลิก</span>';
-        else if (b.pick_printed || b.status === 'printed') status = '<span class="status-printed">พิมพ์ใบจัดแล้ว</span>';
-        else status = '<span class="status-draft">ฉบับร่าง</span>';
-      } else if (b.canceled) {
-        status = '<span class="status-cancel">ยกเลิก</span>';
-      } else {
-        status = b.kind==='cntad' ? 'CNTAD' : 'TAD';
-      }
-      let actions = '';
-      if (b.kind === 'draft') {
-        if (canPickDraft(b)) {
-          actions = `<a href="#" data-edit-draft="${b.draft_id}">แก้ไข / ยืนยันขาย</a>`;
-          if (WRITE) actions += ` · <a href="#" data-cancel-draft="${b.draft_id}">ยกเลิก</a>`;
-        } else {
-          actions = '<span class="meta">—</span>';
-        }
-      } else if (b.kind==='cntad') {
-        actions = `<a href="/online-sale/print/cntad/${encodeURIComponent(b.billno)}" target="_blank">พิมพ์</a>`;
-      } else {
-        actions = `<a href="/online-sale/print/tad/${encodeURIComponent(b.billno)}" target="_blank">พิมพ์ TAD</a>`;
-      }
-      if (b.kind==='tad' && !b.canceled) {
-        actions += ` · <a href="#" data-edit="${b.billno}">แก้ไข</a>`;
-        actions += ` · <a href="#" data-ret="${b.billno}">คืน</a>`;
-        actions += ` · <a href="${toBillHref({tad: b.billno})}" target="_blank">ใบเต็ม</a>`;
-      }
-      if (b.to_docno) {
-        actions += ` · <a href="${toBillHref({tad: b.billno})}" target="_blank">${b.to_docno}</a>`;
-      }
-      const pickCell = canPickDraft(b)
-        ? `<input type="checkbox" class="pick-draft" value="${b.draft_id}">`
-        : '';
-      const label = b.kind === 'draft' ? (b.billno || 'ฉบับร่าง') : b.billno;
-      tr.innerHTML = `<td>${pickCell}</td><td>${label}</td><td>${status}</td><td>${b.bill_date||''}</td><td>${b.shop_name||b.acctname||b.acctno||''}</td>
-        <td>${b.online_po||''}</td><td class="num">${money(b.aftertax)}</td>
-        <td>${actions}</td>`;
-      tb.appendChild(tr);
-    }
-    for (const inv of toDocs) {
-      const tr = document.createElement('tr');
-      const docno = inv.docno || '';
-      const tad = inv.tad_billno || '';
-      const st = inv.status === 'void'
-        ? '<span class="status-cancel">ยกเลิก</span>'
-        : (inv.status === 'issued' ? 'ออกแล้ว' : (inv.status || 'TO'));
-      const openHref = toBillHref(tad ? {tad} : {});
-      tr.innerHTML = `<td></td><td>${docno}</td><td>${st}</td><td>${(inv.bill_date||inv.issued_at||'').toString().slice(0,10)}</td>
-        <td>${inv.customer_name||inv.acctname_kss||''}</td>
-        <td>${inv.online_po||''}</td><td class="num">${money(inv.aftertax)}</td>
-        <td><a href="${openHref}" target="_blank">เปิดใบเต็ม</a>
-          ${tad ? ` · <span class="meta">${tad}</span>` : ''}</td>`;
-      tb.appendChild(tr);
+    for (const row of pageRows) {
+      if (row.kind === 'bill') appendBillSearchRow(tb, row.bill);
+      else appendToSearchRow(tb, row.inv);
     }
     const pickAll = $('pickAll');
     if (pickAll) {
@@ -935,6 +981,14 @@ async function init() {
       setTimeout(() => { $('doSearch').click(); }, 800);
     };
     syncPickBar();
+    box.querySelectorAll('.search-pager button[data-page]').forEach(btn => {
+      btn.onclick = () => {
+        const next = Number(btn.dataset.page || 0);
+        if (!next || next < 1 || next > pages || next === page) return;
+        state.searchPage = next;
+        paintSearchResults();
+      };
+    });
     box.querySelectorAll('a[data-ret]').forEach(a => a.onclick = (e) => {
       e.preventDefault(); $('retTad').value=a.dataset.ret; showTab('return'); $('loadReturn').click();
     });
@@ -956,6 +1010,12 @@ async function init() {
         $('doSearch').click();
       } catch (err) { alert(err.message); }
     });
+  }
+  function renderSearchResults(bills, toDocs){
+    state.searchBills = bills || [];
+    state.searchToDocs = toDocs || [];
+    state.searchPage = 1;
+    paintSearchResults();
   }
   $('doSearch').onclick = async () => {
     const params = new URLSearchParams({

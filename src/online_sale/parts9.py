@@ -27,7 +27,7 @@ _PO_DUP = text(
 
 _SEARCH = text(
     """
-    SELECT TOP 40
+    SELECT
       LTRIM(RTRIM(BILLNO)) AS billno,
       BILLDATE AS bill_date,
       LTRIM(RTRIM(ACCTNO)) AS acctno,
