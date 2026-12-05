@@ -8,6 +8,7 @@ from src.hq_receive.net import is_private_lan
 from src.hq_receive.rules import (
     RULES_SUMMARY,
     assert_confirmable,
+    assert_vendor_bill_header,
     classify_line,
     cost_mismatch,
     credit_note_lines,
@@ -564,12 +565,45 @@ def test_create_receipt_does_not_silently_fallback_to_memory_on_supabase_error(m
     assert db._MEMORY == {}
 
 
+def test_assert_vendor_bill_header_requires_no_and_date():
+    assert_vendor_bill_header({"vendor_billno": "INV-1", "vendor_bill_date": "2026-12-01"})
+    with pytest.raises(HqReceiveError) as exc:
+        assert_vendor_bill_header({"vendor_billno": "  ", "vendor_bill_date": "2026-12-01"})
+    assert exc.value.code == "missing_vendor_billno"
+    with pytest.raises(HqReceiveError) as exc:
+        assert_vendor_bill_header({"vendor_billno": "INV-1", "vendor_bill_date": ""})
+    assert exc.value.code == "missing_vendor_bill_date"
+    with pytest.raises(HqReceiveError) as exc:
+        assert_vendor_bill_header({"vendor_billno": "INV-1", "vendor_bill_date": "01/12/2026"})
+    assert exc.value.code == "missing_vendor_bill_date"
+
+
+def test_confirm_requires_vendor_bill_header(memory_receipts, monkeypatch):
+    from src.hq_receive import service
+
+    db = memory_receipts
+    rid = _draft(db)["receipt_id"]
+    posted = []
+    monkeypatch.setattr(service, "post_vendor_receive", lambda *a, **kw: posted.append(1))
+    with pytest.raises(HqReceiveError) as exc:
+        service.confirm_receipt(rid, actor="tester")
+    assert exc.value.code == "missing_vendor_billno"
+    assert posted == []
+
+    db.update_receipt(rid, {"vendor_billno": "INV-9"})
+    with pytest.raises(HqReceiveError) as exc:
+        service.confirm_receipt(rid, actor="tester")
+    assert exc.value.code == "missing_vendor_bill_date"
+    assert posted == []
+
+
 def test_confirm_refuses_memory_receipt_when_live_write_enabled(memory_receipts, monkeypatch):
     from src.hq_receive import db_v2, service
     from types import SimpleNamespace
 
     db = memory_receipts
     rid = _draft(db)["receipt_id"]
+    db.update_receipt(rid, {"vendor_billno": "INV-9", "vendor_bill_date": "2026-12-01"})
     live_settings = SimpleNamespace(write_enabled=True, hq_receive_require_supabase=False)
     monkeypatch.setattr(db_v2, "get_hq_receive_settings", lambda: live_settings)
     monkeypatch.setattr(db_v2, "_use_memory", lambda: False)
@@ -590,6 +624,7 @@ def test_confirm_retries_mark_confirmed_and_guards_if_supabase_still_fails(monke
         "status": "draft",
         "vendor_acctno": "7HHT",
         "vendor_billno": "C261229659",
+        "vendor_bill_date": "2026-12-01",
         "net": 627.95,
         "lines": [{"bcode": "03052646", "qty": 2, "status": "ok"}],
     }

@@ -57,7 +57,9 @@ button:disabled{opacity:.55;cursor:default}
 .meta{color:var(--muted);font-size:12px;margin-top:3px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .field{display:grid;gap:4px;font-size:13px}
-.field span{color:#475467;font-size:12px}
+.field > span{color:#475467;font-size:12px}
+.field input.field-invalid{border-color:var(--bad)}
+.field .field-warn{color:var(--bad);font-size:12px;line-height:1.35}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th,td{border-bottom:1px solid #eaecf0;padding:7px 4px;text-align:left;vertical-align:top}
 th.num,td.num{text-align:right;white-space:nowrap}
@@ -255,8 +257,8 @@ dialog h3{margin:0 0 10px;font-size:16px}
             <option value="exclusive">ไม่รวม VAT</option>
           </select>
         </label>
-        <label class="field"><span>เลขบิลเจ้าหนี้</span><input id="vendorBillno" maxlength="40" autocomplete="off"/><span class="meta" id="vendorBillnoHint" hidden></span></label>
-        <label class="field"><span>วันที่บิล (DD/MM/YYYY)</span><input id="vendorBillDate" data-dmy placeholder="DD/MM/YYYY" inputmode="numeric" maxlength="10" autocomplete="off"/></label>
+        <label class="field"><span>เลขบิลเจ้าหนี้</span><input id="vendorBillno" maxlength="40" autocomplete="off"/><span class="meta" id="vendorBillnoHint" hidden></span><span class="field-warn" id="vendorBillnoErr" hidden></span></label>
+        <label class="field"><span>วันที่บิล (DD/MM/YYYY)</span><input id="vendorBillDate" data-dmy placeholder="DD/MM/YYYY" inputmode="numeric" maxlength="10" autocomplete="off"/><span class="field-warn" id="vendorBillDateErr" hidden></span></label>
         <label class="field"><span>วันที่รับ (DD/MM/YYYY)</span><input id="receiveDate" data-dmy placeholder="DD/MM/YYYY" inputmode="numeric" maxlength="10" autocomplete="off"/></label>
         <label class="field"><span>ชำระ</span>
           <select id="payMethod">
@@ -1625,6 +1627,7 @@ function draftPayload(){
 
 async function saveDraft(opts){
   el('draftErr').hidden = true;
+  clearVendorBillFieldErrors();
   /* confirm/amend already warned in validateBillForPost — skip the second dialog */
   if(!(opts && opts.skipVerifyWarn) && !warnUnverifiedLines()) return null;
   try{
@@ -1642,8 +1645,55 @@ function draftError(msg){
   el('draftErr').textContent = msg;
 }
 
+function clearVendorBillFieldErrors(){
+  ['vendorBillno','vendorBillDate'].forEach(id=>{
+    const inp = el(id);
+    if(inp) inp.classList.remove('field-invalid');
+  });
+  ['vendorBillnoErr','vendorBillDateErr'].forEach(id=>{
+    const box = el(id);
+    if(!box) return;
+    box.hidden = true;
+    box.textContent = '';
+  });
+}
+function setVendorBillFieldError(inputId, errId, msg){
+  const inp = el(inputId);
+  const box = el(errId);
+  if(inp) inp.classList.add('field-invalid');
+  if(box){ box.hidden = false; box.textContent = msg; }
+}
+/* บังคับเลขที่บิล/วันที่บิลก่อนยืนยัน (ร่างยังว่างได้) — delivery_note ใช้เลข/วันที่ใบส่งของช่องเดิม */
+function validateVendorBillHeader(){
+  clearVendorBillFieldErrors();
+  const billno = setVendorBillno(el('vendorBillno').value);
+  const billIso = dmyToIso(el('vendorBillDate').value);
+  const pendingTax = el('docType').value === 'delivery_note';
+  const noMsg = pendingTax ? 'กรุณากรอกเลขที่ใบส่งของ' : 'กรุณากรอกเลขที่บิลเจ้าหนี้';
+  const dateMsg = pendingTax ? 'กรุณากรอกวันที่ใบส่งของ' : 'กรุณากรอกวันที่บิล';
+  let first = null;
+  if(!billno){
+    setVendorBillFieldError('vendorBillno', 'vendorBillnoErr', noMsg);
+    first = first || el('vendorBillno');
+  }
+  if(billIso === null){
+    setVendorBillFieldError('vendorBillDate', 'vendorBillDateErr', dateMsg);
+    first = first || el('vendorBillDate');
+  }else if(billIso === undefined){
+    setVendorBillFieldError('vendorBillDate', 'vendorBillDateErr', 'วันที่บิลไม่ถูกต้อง — ใช้รูปแบบ DD/MM/YYYY');
+    first = first || el('vendorBillDate');
+  }
+  if(first){
+    try{ first.scrollIntoView({behavior:'smooth', block:'center'}); }catch(_){}
+    try{ first.focus(); }catch(_){}
+    return false;
+  }
+  return true;
+}
+
 /* ตรวจก่อนยืนยัน/บันทึกการแก้ไข: รายการ ส่วนต่างจำนวน ราคา และยอดตรงบิลบริษัท — คืนค่า calc หรือ null */
 async function validateBillForPost(){
+  if(!validateVendorBillHeader()) return null;
   if(!selectedLines().length){ draftError('ยังไม่ได้เลือกรายการสินค้าที่รับเข้า — ติ๊กเลือกอย่างน้อย 1 รายการ'); return null; }
   if(!warnUnverifiedLines()) return null;
   const unresolved = selectedLines().filter(ln =>
@@ -2409,13 +2459,14 @@ el('queueKind').onchange = ()=> loadQueue().catch(e=> showBanner(e.message, true
 el('btnPreview').onclick = ()=> previewStickers().catch(e=> showBanner(e.message, true));
 el('btnPrintDl').onclick = ()=> printStickers('download').catch(e=> showBanner(e.message, true));
 el('btnPrintLan').onclick = ()=> printStickers('print').catch(e=> showBanner(e.message, true));
-el('vendorBillno').addEventListener('input', ()=>{ onVendorBillnoInput(); userChanged(); });
-el('vendorBillno').addEventListener('paste', ()=> setTimeout(()=>{ onVendorBillnoInput(); userChanged(); }, 0));
+el('vendorBillno').addEventListener('input', ()=>{ onVendorBillnoInput(); clearVendorBillFieldErrors(); userChanged(); });
+el('vendorBillno').addEventListener('paste', ()=> setTimeout(()=>{ onVendorBillnoInput(); clearVendorBillFieldErrors(); userChanged(); }, 0));
+el('vendorBillDate').addEventListener('input', ()=>{ clearVendorBillFieldErrors(); userChanged(); });
 el('billDiscount').addEventListener('input', userChanged);
 el('billDiscType').addEventListener('change', userChanged);
 el('btnAddDisc').onclick = ()=>{ addDiscountRow('pct', 0).querySelector('input').focus(); userChanged(); };
 el('billNet').addEventListener('input', userChanged);
-el('docType').addEventListener('change', ()=>{ state.acceptRounding = false; vatBasisChanged(); });
+el('docType').addEventListener('change', ()=>{ state.acceptRounding = false; clearVendorBillFieldErrors(); vatBasisChanged(); });
 el('priceBasis').addEventListener('change', ()=>{ state.acceptRounding = false; vatBasisChanged(); });
 el('btnAcceptRounding').onclick = ()=>{
   state.acceptRounding = true;

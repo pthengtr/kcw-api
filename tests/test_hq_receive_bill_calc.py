@@ -235,7 +235,9 @@ def test_calc_endpoint_and_page_markup(monkeypatch):
     assert "Somchai" in html and 'id="receiver"' not in html
     for needle in ("บิล VAT", "บิลรอใบกำกับภาษี", "บิลไม่มี VAT", "รวม VAT", "ไม่รวม VAT", "DD/MM/YYYY",
                    "ยอดสุทธิตามบิลบริษัท", "ไปพิมพ์บาร์โค้ด", "ราคา/หน่วย",
-                   "มีใบกำกับภาษีครบ", "รับของก่อน", "บิลไม่มีภาษีมูลค่าเพิ่ม"):
+                   "มีใบกำกับภาษีครบ", "รับของก่อน", "บิลไม่มีภาษีมูลค่าเพิ่ม",
+                   "validateVendorBillHeader", "field-invalid", "vendorBillnoErr",
+                   "กรุณากรอกเลขที่บิลเจ้าหนี้", "กรุณากรอกวันที่บิล", "กรุณากรอกเลขที่ใบส่งของ"):
         assert needle in html
     assert "#8B632F" in html
     res = client.post("/hq-receive/api/calc", json={
