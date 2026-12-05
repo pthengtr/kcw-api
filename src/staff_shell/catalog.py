@@ -80,7 +80,7 @@ WEB_SERVICES: tuple[ServiceDef, ...] = (
     ),
     ServiceDef(
         id="parts9-explorer",
-        label="ค้นหา PARTS9",
+        label="ค้นหา",
         line_command="ค้นหา",
         app="parts9-explorer",
         path="/parts9/",
@@ -113,7 +113,7 @@ WEB_SERVICES: tuple[ServiceDef, ...] = (
     ),
     ServiceDef(
         id="hq-receive",
-        label="รับสินค้าเข้า",
+        label="คีย์สินค้าเข้า",
         line_command="รับสินค้า",
         app="kcw-hq-receive",
         path="/hq-receive/",
@@ -323,8 +323,8 @@ def resolve_line_menu_service_id(text: str) -> str | None:
     return _LINE_CMD_TO_SERVICE_ID.get(_normalize_cmd(text))
 
 
-# In-app launcher labels that differ from the LINE menu label.
-_SHELL_LABELS: dict[str, str] = {"parts9-explorer": "PARTS9"}
+# In-app launcher labels that differ from the LINE menu label (empty = use svc.label).
+_SHELL_LABELS: dict[str, str] = {}
 
 
 def service_public_dict(svc: ServiceDef, *, current: bool = False) -> dict[str, Any]:
