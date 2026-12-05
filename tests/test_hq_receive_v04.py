@@ -244,6 +244,12 @@ def test_ui_line_selection_checkboxes():
     assert "selectedLines().map(apiLine)" in _HTML
     assert "picked.map(apiLine)" in _HTML
     assert "function isSelected(ln){ return ln.selected !== false; }" in _HTML
+    # review status is separate from select/hold; staff can ✓ without editing
+    assert "function isVerified(ln){ return ln.verified === true; }" in _HTML
+    assert 'id="lineFilter"' in _HTML
+    assert "warnUnverifiedLines" in _HTML
+    assert "#F0FDF4" in _HTML
+    assert "assignPoSeq" in _HTML
 
 
 def _putaway_receipt():
