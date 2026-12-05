@@ -122,9 +122,9 @@ def handle_hq_receive_command(
 ) -> dict:
     return _handle_branch_links(
         engine, line_user_id=line_user_id, display_name=display_name, access=access,
-        path="/hq-receive/", title="รับสินค้าเข้า HQ",
-        alt_text="รับสินค้าเข้า HQ — กดเปิด",
-        missing_text="ยังไม่พบเซิร์ฟเวอร์รับสินค้าเข้าออนไลน์ครับ (รอ heartbeat จาก HQ)",
+        path="/hq-receive/", title="คีย์สินค้าเข้า HQ",
+        alt_text="คีย์สินค้าเข้า HQ — กดเปิด",
+        missing_text="ยังไม่พบเซิร์ฟเวอร์คีย์สินค้าเข้าออนไลน์ครับ (รอ heartbeat จาก HQ)",
     )
 
 

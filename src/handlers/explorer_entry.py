@@ -56,7 +56,7 @@ def handle_explorer_command(
         mint_app=APP,
     )
     if not links:
-        return {"type": "text", "text": "ยังไม่พบเซิร์ฟเวอร์ PARTS9 explorer ออนไลน์ครับ (รอ heartbeat)"}
+        return {"type": "text", "text": "ยังไม่พบเซิร์ฟเวอร์ค้นหาออนไลน์ครับ (รอ heartbeat)"}
     return branch_uri_buttons(
         title="ค้นหา",
         alt_text="ค้นหา — กดเลือกสาขา",

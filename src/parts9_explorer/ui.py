@@ -13,7 +13,7 @@ _HTML = r"""<!doctype html>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
 <meta name="theme-color" content="#0c1014" id="themeColor"/>
-<title>PARTS9 explorer</title>
+<title>ค้นหา</title>
 <script>
 (function () {
   try {
@@ -753,7 +753,7 @@ h3 { font-size:.95rem; margin:1rem 0 .35rem; color:var(--heading); }
   <div class="shell">
   <div class="brand">
     <div class="brand-title">
-      <h1>PARTS9 explorer</h1>
+      <h1>ค้นหา</h1>
       <p class="search-summary" id="searchSummary" aria-live="polite"></p>
     </div>
     <div class="brand-actions">
@@ -3230,7 +3230,7 @@ _SUBS_MANAGE_HTML = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>กลุ่มทดแทน — PARTS9</title>
+<title>กลุ่มทดแทน — ค้นหา</title>
 <style>
 :root { --bg:#0c1014; --text:#e8eef4; --muted:#9aa7b5; --line:#243040; --chip:#1a2430; --acc:#3d8bfd; --on-acc:#fff; --inset:#141c26; }
 body { margin:0; font:15px/1.45 system-ui,sans-serif; background:var(--bg); color:var(--text); }
@@ -3253,7 +3253,7 @@ button.primary { background:var(--acc); border-color:var(--acc); color:var(--on-
 </head>
 <body>
 <header>
-  <a href="/parts9/">← Explorer</a>
+  <a href="/parts9/">← ค้นหา</a>
   <strong>กลุ่มทดแทน</strong>
   <span class="meta">__USER__</span>
 </header>
