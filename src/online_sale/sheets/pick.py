@@ -16,10 +16,19 @@ _PICK_CSS = (
 .rcp .bill-break { font-size:12px; color:#333; margin-top:2px; line-height:1.35; }
 .rcp .prod-extra { font-size:12px; color:#333; margin-top:2px; line-height:1.35; }
 .rcp td.warn { color:#b91c1c; font-weight:700; }
+.rcp .pick-banner { text-align:center; margin:4px 0 2px; line-height:1.25; }
+.rcp .pick-banner .plat { font-size:18px; font-weight:800; letter-spacing:.02em; }
+.rcp .pick-banner .shop { font-size:22px; font-weight:800; margin-top:2px; }
+.rcp .pick-meta { display:flex; flex-wrap:wrap; gap:4px 28px; justify-content:center;
+  margin:8px 0 10px; font-size:14px; }
 .rcp .sig2 { display:grid; grid-template-columns:1fr 1fr; gap:28px; margin-top:32px; font-size:14px; break-inside:avoid; page-break-inside:avoid; }
 .rcp .sig2 .box { border-top:1px solid #111; padding-top:8px; min-height:4.5rem; }
 .rcp .sig2 .label { font-weight:700; margin-bottom:18px; }
 .rcp .sig2 .line { margin-top:22px; }
+.rcp + .rcp { page-break-before: always; }
+@media screen {
+  .rcp + .rcp { margin-top:28px; border-top:2px dashed #ccc; padding-top:16px; }
+}
 """
 )
 
@@ -204,41 +213,65 @@ def pick_rows_html(lines: list[dict]) -> str:
     return "\n".join(parts) or "<tr><td colspan='8' class='ctr'>ไม่มีรายการ</td></tr>"
 
 
-def _meta_from_bills(bills: list[dict]) -> str:
+def _shop_key(bill: dict) -> tuple[str, str]:
+    platform = str(bill.get("platform") or "").strip().lower()
+    shop = str(bill.get("shop_name") or bill.get("acctname") or "").strip().lower()
+    return (platform, shop)
+
+
+def _group_bills_by_shop(bills: list[dict]) -> list[list[dict]]:
+    """One pick sheet per platform + shop; preserve first-seen order."""
+    groups: dict[tuple[str, str], list[dict]] = {}
+    order: list[tuple[str, str]] = []
+    for bill in bills or []:
+        key = _shop_key(bill)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(bill)
+    return [groups[k] for k in order]
+
+
+def _earliest_bill_date(bills: list[dict]):
+    best = None
+    best_key = ""
+    for bill in bills or []:
+        raw = bill.get("bill_date")
+        if raw is None or raw == "":
+            continue
+        key = str(raw).strip()[:10]
+        if best is None or key < best_key:
+            best = raw
+            best_key = key
+    return best
+
+
+def _header_from_bills(bills: list[dict]) -> str:
+    """Platform + shop emphasized; date + order count only (no PO in header)."""
     if not bills:
         return ""
-    if len(bills) == 1:
-        bill = bills[0]
-        return (
-            f"<div><b>เลขคำสั่งซื้อ</b> {esc(_order_ref(bill))}</div>"
-            f"<div><b>วันที่</b> {thai_date(bill.get('bill_date'))}</div>"
-            f"<div><b>แพลตฟอร์ม</b> {esc(platform_label(bill.get('platform') or ''))}</div>"
-            f"<div><b>ร้านค้า</b> {esc(bill.get('shop_name') or bill.get('acctname'))}</div>"
-        )
-    refs = []
-    for bill in bills:
-        ref = _order_ref(bill)
-        if ref:
-            refs.append(esc(ref))
+    bill = bills[0]
+    platform = platform_label(bill.get("platform") or "")
+    shop = str(bill.get("shop_name") or bill.get("acctname") or "").strip()
+    date_html = thai_date(_earliest_bill_date(bills))
     return (
+        f'<div class="pick-banner">'
+        f'<div class="plat">{esc(platform)}</div>'
+        f'<div class="shop">{esc(shop)}</div>'
+        f"</div>"
+        f'<div class="pick-meta">'
+        f"<div><b>วันที่</b> {date_html}</div>"
         f"<div><b>จำนวนออเดอร์</b> {len(bills)} รายการ</div>"
-        f"<div style='grid-column:1/-1'><b>เลขคำสั่งซื้อ</b> {' · '.join(refs)}</div>"
+        f"</div>"
     )
 
 
-def render_pick_sheet(bill: dict | None = None, *, bills: list[dict] | None = None) -> str:
-    docs = list(bills or [])
-    if not docs and bill:
-        docs = [bill]
-    lines = merge_pick_lines(docs)
-    meta = _meta_from_bills(docs)
-    return f"""<!doctype html>
-<html lang="th"><head><meta charset="utf-8">
-<title></title>
-<style>{_PICK_CSS}</style></head><body>
-<div class="rcp">
+def _sheet_body(bills: list[dict]) -> str:
+    lines = merge_pick_lines(bills)
+    header = _header_from_bills(bills)
+    return f"""<div class="rcp">
   <div class="title">ใบจัดสินค้า</div>
-  <div class="meta">{meta}</div>
+  {header}
   <table>
     <thead><tr>
       <th class="ctr">รูป</th><th>รหัสสินค้า</th><th>ชื่อสินค้า</th>
@@ -251,7 +284,20 @@ def render_pick_sheet(bill: dict | None = None, *, bills: list[dict] | None = No
     <div class="box"><div class="label">ผู้จัดสินค้า</div><div class="line">ชื่อ / ลายเซ็น / วันที่</div></div>
     <div class="box"><div class="label">ผู้ตรวจสินค้า</div><div class="line">ชื่อ / ลายเซ็น / วันที่</div></div>
   </div>
-</div>
+</div>"""
+
+
+def render_pick_sheet(bill: dict | None = None, *, bills: list[dict] | None = None) -> str:
+    docs = list(bills or [])
+    if not docs and bill:
+        docs = [bill]
+    groups = _group_bills_by_shop(docs) if docs else [[]]
+    bodies = "\n".join(_sheet_body(group) for group in groups)
+    return f"""<!doctype html>
+<html lang="th"><head><meta charset="utf-8">
+<title></title>
+<style>{_PICK_CSS}</style></head><body>
+{bodies}
 <script>
 window.onload=function(){{
   document.title="";
