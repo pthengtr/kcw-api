@@ -233,8 +233,9 @@ def test_calc_endpoint_and_page_markup(monkeypatch):
     assert page.status_code == 200
     html = page.text
     assert "Somchai" in html and 'id="receiver"' not in html
-    for needle in ("ใบกำกับภาษี", "ใบส่งของ", "Non-VAT", "รวม VAT", "ไม่รวม VAT", "DD/MM/YYYY",
-                   "ยอดสุทธิตามบิลบริษัท", "ไปพิมพ์บาร์โค้ด", "ราคา/หน่วย"):
+    for needle in ("บิล VAT", "บิลรอใบกำกับภาษี", "บิลไม่มี VAT", "รวม VAT", "ไม่รวม VAT", "DD/MM/YYYY",
+                   "ยอดสุทธิตามบิลบริษัท", "ไปพิมพ์บาร์โค้ด", "ราคา/หน่วย",
+                   "มีใบกำกับภาษีครบ", "รับของก่อน", "บิลไม่มีภาษีมูลค่าเพิ่ม"):
         assert needle in html
     assert "#8B632F" in html
     res = client.post("/hq-receive/api/calc", json={

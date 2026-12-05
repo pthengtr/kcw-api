@@ -243,10 +243,11 @@ dialog h3{margin:0 0 10px;font-size:16px}
       <div class="grid">
         <label class="field"><span>ประเภทเอกสาร</span>
           <select id="docType">
-            <option value="tax_invoice">ใบกำกับภาษี</option>
-            <option value="delivery_note">ใบส่งของ</option>
-            <option value="non_vat">Non-VAT</option>
+            <option value="tax_invoice">บิล VAT</option>
+            <option value="delivery_note">บิลรอใบกำกับภาษี</option>
+            <option value="non_vat">บิลไม่มี VAT</option>
           </select>
+          <span class="meta" id="docTypeHint"></span>
         </label>
         <label class="field"><span>ราคาตามบิล</span>
           <select id="priceBasis">
@@ -773,11 +774,20 @@ async function loadVendorVatPref(acctno){
   }catch(e){ /* preference is advisory */ }
 }
 function syncDocType(){
-  const nonVat = el('docType').value === 'non_vat';
+  const docType = el('docType').value;
+  const nonVat = docType === 'non_vat';
   el('priceBasis').disabled = nonVat;
   const basis = nonVat ? 'ไม่มี VAT' : (el('priceBasis').value === 'inclusive' ? 'รวม VAT' : 'ไม่รวม VAT');
   el('basisHint').textContent = basis;
   el('vatLabel').textContent = nonVat ? 'ภาษีมูลค่าเพิ่ม (Non-VAT)' : 'ภาษีมูลค่าเพิ่ม 7%';
+  const hint = el('docTypeHint');
+  if(hint){
+    hint.textContent = ({
+      tax_invoice: 'มีใบกำกับภาษีครบ — ลงบัญชี VAT ได้เลย',
+      delivery_note: 'รับของก่อน รอใบกำกับภาษีมาจับคู่ทีหลัง',
+      non_vat: 'บิลไม่มีภาษีมูลค่าเพิ่ม',
+    })[docType] || '';
+  }
 }
 function vatModeValue(){
   return el('docType').value === 'non_vat' ? 'non_vat' : el('priceBasis').value;
