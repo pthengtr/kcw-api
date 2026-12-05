@@ -16,8 +16,12 @@ from src.db.nvarchar import truncate_sql_nvarchar, truncate_sql_nvarchar_right
 SALE_LEN = 15
 RE_LEN = 10
 ACCTNAME_LEN = 60
-# PIMAS.NOTENO / Kacc9 vendor bill no. — keep the trailing digits (significant).
-NOTENO_LEN = 13
+# Actual dbo.PIMAS.NOTENO nvarchar width (used to match already-stored values).
+NOTENO_COL_LEN = 15
+# Product / Kacc9-facing vendor bill limit — keep trailing digits (significant).
+# DB allows 15; Kacc9 entry behaves as 13 (e.g. ID-O-261200113 → D-O-261200113).
+VENDOR_BILLNO_LEN = 13
+NOTENO_LEN = VENDOR_BILLNO_LEN  # alias for vendor-bill writes
 PO_LEN = 15
 
 _CTRL = re.compile(r"[\x00-\x1f\x7f]+")
@@ -31,13 +35,15 @@ def clean_text(value: object, max_len: int) -> str:
 
 
 def clean_vendor_billno(value: object) -> str:
-    """Normalize vendor invoice no. for HQ receive + Kacc9 (max 13, keep the end).
+    """Normalize vendor invoice no. for new HQ receive writes (max 13, keep the end).
 
     Example: ``ID-O-261200113`` → ``D-O-261200113`` so the running number is kept.
+    Do not use this to re-derive an already-stored PIMAS.NOTENO for matching —
+    use ``clean_text(..., NOTENO_COL_LEN)`` so pre-change left-fitted values still match.
     """
     raw = unicodedata.normalize("NFC", str(value or ""))
     raw = " ".join(_CTRL.sub(" ", raw).split())
-    return truncate_sql_nvarchar_right(raw, NOTENO_LEN)
+    return truncate_sql_nvarchar_right(raw, VENDOR_BILLNO_LEN)
 
 
 def _is_legacy_safe_char(ch: str) -> bool:

@@ -456,7 +456,7 @@ const state = {
 function esc(s){
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
-/* Kacc9 / PIMAS.NOTENO max 13 chars — keep the trailing digits (significant). */
+/* Kacc9-facing vendor bill max 13 chars — keep the trailing digits (significant). */
 const VENDOR_BILLNO_MAX = 13;
 function normalizeVendorBillno(raw){
   const s = String(raw ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().replace(/\s+/g, ' ');

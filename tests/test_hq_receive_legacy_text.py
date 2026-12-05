@@ -1,6 +1,8 @@
 from src.db.nvarchar import truncate_sql_nvarchar_right
 from src.hq_receive.legacy_text import (
+    NOTENO_COL_LEN,
     NOTENO_LEN,
+    VENDOR_BILLNO_LEN,
     clean_text,
     clean_vendor_billno,
     legacy_staff_name,
@@ -38,13 +40,22 @@ def test_clean_text_counts_utf16_units():
 
 
 def test_vendor_billno_keeps_last_13():
-    assert NOTENO_LEN == 13
+    assert VENDOR_BILLNO_LEN == NOTENO_LEN == 13
+    assert NOTENO_COL_LEN == 15
     assert clean_vendor_billno("ID-O-261200113") == "D-O-261200113"
     assert clean_vendor_billno("ID-O-26120011") == "ID-O-26120011"
     assert clean_vendor_billno("  ABC-1234567890  ") == "BC-1234567890"
     assert clean_vendor_billno("SHORT") == "SHORT"
     assert clean_vendor_billno("") == ""
     assert _units(clean_vendor_billno("X" * 40)) == 13
+
+
+def test_legacy_noteno_match_keeps_pre_change_left_fit():
+    # Pre-change writes left-fitted to nvarchar(15); amend must still match them.
+    stored = "ID-O-261200113"
+    assert clean_text(stored, NOTENO_COL_LEN) == stored
+    assert clean_vendor_billno(stored) == "D-O-261200113"
+    assert clean_text(stored, NOTENO_COL_LEN) != clean_vendor_billno(stored)
 
 
 def test_truncate_sql_nvarchar_right_utf16():
