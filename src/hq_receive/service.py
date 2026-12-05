@@ -24,6 +24,7 @@ from src.hq_receive.iclow_open import (
     list_open_vendors,
     search_vendors,
 )
+from src.hq_receive.legacy_text import clean_vendor_billno
 from src.hq_receive.rules import (
     RULES_SUMMARY,
     line_stock_qty,
@@ -310,18 +311,21 @@ def _header_body(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
     hdr_type = payload.get("header_discount_type") or "baht"
     if chain:
         hdr_type, hdr_value = chain[0]["type"], chain[0]["value"]
+    vendor_billno = clean_vendor_billno(payload.get("vendor_billno"))
+    doc_no_raw = payload.get("doc_no")
+    doc_no = clean_vendor_billno(doc_no_raw) if doc_no_raw else vendor_billno
     return {
         "header_discounts": chain if len(chain) > 1 else None,
         "vendor_acctno": str(payload.get("vendor_acctno") or "").strip(),
         "vendor_name": payload.get("vendor_name"),
-        "vendor_billno": str(payload.get("vendor_billno") or "").strip(),
+        "vendor_billno": vendor_billno,
         "vendor_bill_date": payload.get("vendor_bill_date") or None,
         "receive_date": payload.get("receive_date") or date.today().isoformat(),
         "pay_method": payload.get("pay_method") or "credit",
         "receiver": payload.get("receiver") or actor,
         "extraction_id": payload.get("extraction_id"),
         "doc_type": doc_type,
-        "doc_no": payload.get("doc_no") or payload.get("vendor_billno") or "",
+        "doc_no": doc_no,
         "doc_date": payload.get("doc_date") or payload.get("vendor_bill_date") or None,
         "vat_mode": vat_mode,
         "calc_mode": payload.get("calc_mode") or "reverse",
@@ -371,6 +375,10 @@ def save_draft(receipt_id: str, payload: dict[str, Any], *, actor: str) -> dict[
         body.update(_totals(lines, {**payload, **head}))
     else:
         body = {k: v for k, v in payload.items() if v is not None}
+        if "vendor_billno" in body:
+            body["vendor_billno"] = clean_vendor_billno(body.get("vendor_billno"))
+        if "doc_no" in body and body.get("doc_no") is not None:
+            body["doc_no"] = clean_vendor_billno(body.get("doc_no"))
     body["updated_by"] = actor
     return db.update_receipt(receipt_id, body)
 
@@ -446,14 +454,22 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
     if receipt.get("status") not in {"draft", "dry_run"}:
         raise HqReceiveError("already_confirmed", "ใบรับนี้ยืนยันแล้ว")
 
-    # Duplicate vendor-bill guard (double-click / retry safety).
+    # Same truncated vendor bill no. for duplicate check, PARTS9 NOTENO, and storage.
+    vendor_billno = clean_vendor_billno(receipt.get("vendor_billno"))
+    receipt = {
+        **receipt,
+        "vendor_billno": vendor_billno,
+        "doc_no": clean_vendor_billno(receipt.get("doc_no")) or vendor_billno,
+    }
+
+    # Duplicate vendor-bill guard (double-click / retry safety) — after truncation.
     dup = db_v2.find_duplicate_vendor_bill(
-        str(receipt.get("vendor_acctno") or ""), str(receipt.get("vendor_billno") or "")
+        str(receipt.get("vendor_acctno") or ""), vendor_billno
     )
     if dup and str(dup.get("receipt_id") or "") != str(receipt_id):
         raise HqReceiveError(
             "duplicate_vendor_bill",
-            f"บิลเจ้าหนี้ {receipt.get('vendor_billno')} รับเข้าแล้วที่ใบ {dup.get('short_id') or dup.get('receipt_id')}",
+            f"บิลเจ้าหนี้ {vendor_billno} รับเข้าแล้วที่ใบ {dup.get('short_id') or dup.get('receipt_id')}",
         )
 
     warnings: list[str] = []
@@ -466,6 +482,12 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
         # or when Supabase persistence is unavailable for a live PARTS9 write.
         receipt = db_v2.claim_confirm(receipt_id, actor=actor)
         claimed = True
+        # Re-apply truncation after claim reload so PARTS9 / mark_confirmed share one value.
+        receipt = {
+            **receipt,
+            "vendor_billno": vendor_billno,
+            "doc_no": clean_vendor_billno(receipt.get("doc_no")) or vendor_billno,
+        }
         result = post_vendor_receive(receipt, operator=actor)
     except Exception:
         if claimed:
@@ -899,6 +921,7 @@ def _mark_confirmed_with_retry(
                 pimas_billno=pimas_billno,
                 actor=actor,
                 dry_run=dry_run,
+                vendor_billno=clean_vendor_billno(receipt.get("vendor_billno")),
             )
         except Exception as exc:
             last_exc = exc

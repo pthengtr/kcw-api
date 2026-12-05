@@ -31,7 +31,7 @@ from sqlalchemy.exc import DBAPIError, ProgrammingError
 
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.guards import HqReceiveError
-from src.hq_receive.legacy_text import NOTENO_LEN, clean_text
+from src.hq_receive.legacy_text import NOTENO_COL_LEN, clean_text, clean_vendor_billno
 from src.hq_receive.rules import (
     assert_confirmable,
     line_free_qty,
@@ -265,8 +265,10 @@ def amend_vendor_receive(
         }
 
     acctno = str(old_receipt.get("vendor_acctno") or "").strip()
-    old_noteno = clean_text(old_receipt.get("vendor_billno"), NOTENO_LEN)
-    new_noteno = clean_text(new_receipt.get("vendor_billno"), NOTENO_LEN)
+    # Match the value historically written to PIMAS.NOTENO (left-fit to col width).
+    # New writes use right-13 via clean_vendor_billno — do not re-normalize old.
+    old_noteno = clean_text(old_receipt.get("vendor_billno"), NOTENO_COL_LEN)
+    new_noteno = clean_vendor_billno(new_receipt.get("vendor_billno"))
     old_lines = plan["old_lines"]
     new_lines = plan["lines"]
     old_stock = stock_by_bcode(old_lines)
