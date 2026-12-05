@@ -110,6 +110,11 @@ def test_ui_page_placeholders():
     assert "บิลคืน" in html
     assert "ยอดสุทธิ" in html
     assert "searchBillSummary(bills)" in html
+    # Full-result totals stay above the table; long lists paginate client-side.
+    assert "SEARCH_PAGE_SIZE" in html
+    assert "searchPagerHtml" in html
+    assert "paintSearchResults" in html
+    assert "Summary always uses the full result set" in html
     # After a successful draft save, clear the form for the next order
     # instead of staying in edit mode (editDraftId + syncEditBanner).
     assert "clearSaleForm();" in html
@@ -120,6 +125,40 @@ def test_ui_page_placeholders():
     assert "print/pick/${encodeURIComponent(billno)}" not in html
     # Pick is from drafts only — no TAD checkbox class.
     assert "pick-bill" not in html
+
+
+def test_search_bills_sql_has_no_top_40_cap():
+    from src.online_sale import parts9
+
+    sql = str(parts9._SEARCH)
+    assert "TOP 40" not in sql.upper()
+    assert "FROM dbo.SIMAS" in sql
+
+
+def test_search_bills_returns_all_matching_rows(monkeypatch):
+    from src.online_sale import parts9
+
+    rows = [
+        {
+            "billno": f"TAD6911-{i:03d}",
+            "bill_date": "2026-11-16",
+            "acctno": "7SPNT",
+            "acctname": "คุณลูกค้าทั่วไป SHOPEE (PNT TRACTOR)",
+            "online_po": f"PO{i}",
+            "sale": "A",
+            "beforetax": 100,
+            "tax": 7,
+            "aftertax": 107,
+            "canceled": "N",
+        }
+        for i in range(1, 55)
+    ]
+
+    monkeypatch.setattr(parts9, "_run", lambda statement, params: rows)
+    out = parts9.search_bills(q="", acctno="", date_from="2026-11-01", date_to="2026-12-01")
+    assert len(out) == 54
+    assert out[0]["kind"] == "tad"
+    assert out[-1]["billno"] == "TAD6911-054"
 
 
 def test_pick_sheet_sorted_no_price():
