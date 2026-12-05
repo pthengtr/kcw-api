@@ -222,8 +222,12 @@ def test_shell_icons_unique_and_parts9_label():
     paths = re.findall(r'^\s+"[a-z0-9-]+": \'(.*?)\',?$', shell, re.M)
     assert len(paths) == len(WEB_SERVICES) == len(set(paths))
     p9 = get_service("parts9-explorer")
-    assert service_public_dict(p9)["label"] == "PARTS9"
-    assert p9.label == "ค้นหา PARTS9"  # LINE menu unchanged
+    assert service_public_dict(p9)["label"] == "ค้นหา"
+    assert p9.label == "ค้นหา"
+    recv = get_service("hq-receive")
+    assert service_public_dict(recv)["label"] == "คีย์สินค้าเข้า"
+    assert recv.label == "คีย์สินค้าเข้า"
+    assert get_service("hq-transport").label == "รับของขนส่ง"
 
 
 def test_online_sale_page_hosts_shell_slot():
