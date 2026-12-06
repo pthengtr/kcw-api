@@ -42,7 +42,7 @@ Apply the Supabase migrations `20261009120000_hq_po_schema.sql`, `20261009120100
 
 ## Share links
 
-The **เปิด PDF** button creates a PDF snapshot stored in `hq_po.share_links` (Supabase, 7 days) and opens the public Railway URL (`https://kcw-api-production.up.railway.app/share/hq-po/{token}`) — no login needed. **คัดลอก ลิงก์แชร์** copies that URL (valid 7 days, frozen at creation). Revoke via `POST /hq-po/api/sheet/pdf/{token}/revoke` (session required).
+The **เปิด PDF** button creates a PDF snapshot stored in `hq_po.share_links` (Supabase, 7 days) and opens the public Railway URL (`https://kcw-api-production.up.railway.app/share/hq-po/{token}`) — no login needed. **คัดลอก ลิงก์แชร์** copies document type, docno, date, vendor code, link TTL, and that URL (valid 7 days, frozen at creation) so LINE recipients can identify the PO immediately. Revoke via `POST /hq-po/api/sheet/pdf/{token}/revoke` (session required).
 
 Apply the migration `supabase/migrations/20261009120000_hq_po_schema.sql` (and later `hq_po` migrations) before using share links.
 
