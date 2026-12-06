@@ -105,6 +105,16 @@ input[type=search]:focus{outline:2px solid var(--focus);border-color:var(--blue)
 .copy-btn:hover,.copy-btn:active{background:var(--blue-soft)}
 .copy-btn svg{width:13px;height:13px;pointer-events:none}
 #copyToast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:70;background:rgba(15,23,42,.9);color:#fff;border-radius:999px;padding:8px 16px;font-size:13px;font-weight:600;pointer-events:none;max-width:90vw}
+#shareCopyBox{position:fixed;inset:0;z-index:65;background:rgba(15,23,42,.45);display:flex;align-items:flex-end;justify-content:center}
+#shareCopyBox[hidden]{display:none}
+.share-copy-card{background:#fff;width:min(720px,100%);max-height:86vh;overflow:auto;border-radius:16px 16px 0 0;padding:14px 14px calc(16px + env(safe-area-inset-bottom))}
+.share-copy-card h2{margin:0;font-size:16px}
+.share-copy-card .share-copy-note{margin:8px 0 10px;color:var(--muted);font-size:13px;line-height:1.4}
+.share-copy-card textarea{width:100%;min-height:160px;resize:vertical;border:1px solid var(--line);border-radius:12px;padding:10px 12px;font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--text);background:#fff;box-sizing:border-box}
+.share-copy-actions{display:flex;gap:8px;margin-top:12px}
+.share-copy-actions button{flex:1;min-height:46px;border-radius:12px;font-weight:700;font-size:15px}
+.share-copy-actions .primary{border:0;background:var(--blue);color:#fff}
+.share-copy-actions .ghost{border:1px solid var(--line);background:#fff;color:var(--blue-deep)}
 .line .meta{color:var(--muted);font-size:12px;margin-top:1px;line-height:1.3;overflow-wrap:anywhere}
 .col-stock .meta{margin-top:0}
 .col-stock .meta + .meta,.stock-pair + .meta{margin-top:2px}
@@ -453,6 +463,20 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
   <img id="photoImg" alt="">
 </div>
 <div id="copyToast" role="status" aria-live="polite" hidden></div>
+<div id="shareCopyBox" hidden>
+  <div class="share-copy-card" role="dialog" aria-modal="true" aria-labelledby="shareCopyTitle">
+    <div class="hist-top">
+      <h2 id="shareCopyTitle">คัดลอกลิงก์แชร์</h2>
+      <button type="button" id="shareCopyClose">ปิด</button>
+    </div>
+    <p class="share-copy-note">คัดลอกอัตโนมัติไม่ได้ — กดปุ่มด้านล่างเพื่อคัดลอก</p>
+    <textarea id="shareCopyText" readonly rows="8" aria-label="ข้อความลิงก์แชร์"></textarea>
+    <div class="share-copy-actions">
+      <button type="button" id="shareCopyBtn" class="primary">คัดลอก</button>
+      <button type="button" id="shareCopyDismiss" class="ghost">ปิด</button>
+    </div>
+  </div>
+</div>
 <div id="busy" hidden>
   <div class="busy-card"><span class="spin" aria-hidden="true"></span><div id="busyText">กำลังดำเนินการ…</div></div>
 </div>
@@ -3528,24 +3552,71 @@ async function openSheetPdf(){
     setBusy(false);
   }
 }
-function copyShareUrl(url, expiresInSeconds){
-  const text = buildShareClipboardText(url, expiresInSeconds);
-  const done = () => alert("คัดลอกรายละเอียดและลิงก์แชร์แล้ว\n\n" + text);
-  if(navigator.clipboard && navigator.clipboard.writeText){
-    navigator.clipboard.writeText(text).then(done, () => {
-      window.prompt("คัดลอกข้อความนี้", text);
-    });
+async function tryCopyText(text){
+  let ok = false;
+  if(navigator.clipboard && window.isSecureContext){
+    try{ await navigator.clipboard.writeText(text); ok = true; }catch(_){ ok = false; }
+  }
+  if(!ok) ok = copyTextFallback(text);
+  return ok;
+}
+function hideShareCopyFallback(){
+  const box = document.getElementById("shareCopyBox");
+  if(box) box.hidden = true;
+}
+function showShareCopyFallback(text){
+  const box = document.getElementById("shareCopyBox");
+  const ta = document.getElementById("shareCopyText");
+  if(!box || !ta) return;
+  ta.value = text;
+  box.hidden = false;
+  try{
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+  }catch(_){}
+}
+async function copyShareFallbackManual(){
+  const ta = document.getElementById("shareCopyText");
+  const text = (ta && ta.value) || "";
+  if(!text) return;
+  const ok = await tryCopyText(text);
+  if(ok){
+    hideShareCopyFallback();
+    showCopyToast("คัดลอกลิงก์แชร์แล้ว");
   } else {
-    window.prompt("คัดลอกข้อความนี้", text);
+    showCopyToast("คัดลอกไม่สำเร็จ");
+    if(ta){
+      try{
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+      }catch(_){}
+    }
   }
 }
+async function copyShareUrl(url, expiresInSeconds){
+  const text = buildShareClipboardText(url, expiresInSeconds);
+  const ok = await tryCopyText(text);
+  if(ok){
+    showCopyToast("คัดลอกลิงก์แชร์แล้ว");
+    return;
+  }
+  showShareCopyFallback(text);
+}
+document.getElementById("shareCopyClose").onclick = () => hideShareCopyFallback();
+document.getElementById("shareCopyDismiss").onclick = () => hideShareCopyFallback();
+document.getElementById("shareCopyBtn").onclick = () => { copyShareFallbackManual(); };
+document.getElementById("shareCopyBox").addEventListener("click", (e) => {
+  if(e.target === e.currentTarget) hideShareCopyFallback();
+});
 document.getElementById("sheetPdf").onclick = () => { openSheetPdf(); };
 document.getElementById("sheetShare").onclick = async () => {
   setBusy(true, "กำลังสร้างลิงก์แชร์…");
   try {
     // Always hit the API so TTL/token refresh without requiring View PDF first.
     const {url, expiresInSeconds} = await ensureSheetShareUrl({force:true});
-    copyShareUrl(url, expiresInSeconds);
+    await copyShareUrl(url, expiresInSeconds);
   } catch (err) {
     const msg = String((err && err.message) || "");
     alert(

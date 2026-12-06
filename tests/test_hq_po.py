@@ -2588,6 +2588,17 @@ def test_page_has_copy_bcode_button():
     assert "${copyBtnHtml(row.bcode)}" in html
 
 
+def test_page_share_copy_uses_toast_and_fallback_box():
+    html = page(user_name="Pannawit", stamp_enabled=False)
+    assert "function copyShareUrl" in html
+    assert "คัดลอกลิงก์แชร์แล้ว" in html
+    assert 'id="shareCopyBox"' in html
+    assert 'id="shareCopyBtn"' in html
+    assert "showShareCopyFallback" in html
+    assert "window.prompt" not in html
+    assert 'alert("คัดลอกรายละเอียดและลิงก์แชร์แล้ว' not in html
+
+
 def test_location_text_joins_both_locations_with_commas():
     from src.hq_po.stock import location_text
 
