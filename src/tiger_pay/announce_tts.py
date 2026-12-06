@@ -15,12 +15,10 @@ from typing import Any
 logger = logging.getLogger("kcw.tiger_pay.announce_tts")
 
 # Natural Thai neural voice used when Windows has no th-TH SAPI voice.
-# Prefer female PremwadeeNeural. The cashbox public IP often gets
-# ConnectionClosedBeforeAudio for Premwadee only, so the till should call the
-# HQ companion TTS proxy (ANNOUNCE_TTS_URL) which synthesizes Premwadee there.
-# Local edge-tts Premwadee is tried next; male Niwat is last-resort only.
+# Prefer female PremwadeeNeural on the till itself. Premwadee can flake with
+# ConnectionClosedBeforeAudio; fall back to gTTS (also female Thai), not male
+# Niwat. Optional ANNOUNCE_EDGE_VOICE_FALLBACK can force another edge voice.
 DEFAULT_EDGE_VOICE = "th-TH-PremwadeeNeural"
-FALLBACK_EDGE_VOICE = "th-TH-NiwatNeural"
 
 
 _THAI_DIGITS = (
@@ -226,20 +224,23 @@ def _speak_windows_sapi(text: str) -> None:
         raise RuntimeError(f"Windows SAPI speak failed: {err}")
 
 
+def primary_edge_voice() -> str:
+    return os.getenv("ANNOUNCE_EDGE_VOICE", "").strip() or DEFAULT_EDGE_VOICE
+
+
 def _edge_voice_chain() -> list[str]:
-    primary = os.getenv("ANNOUNCE_EDGE_VOICE", "").strip() or DEFAULT_EDGE_VOICE
-    fallback = (
-        os.getenv("ANNOUNCE_EDGE_VOICE_FALLBACK", "").strip() or FALLBACK_EDGE_VOICE
-    )
+    """Edge voices to try on the till. Default is female Premwadee only.
+
+    Set ANNOUNCE_EDGE_VOICE_FALLBACK (e.g. th-TH-NiwatNeural) only if you
+    explicitly want another edge voice after Premwadee fails — before gTTS.
+    """
+    primary = primary_edge_voice()
+    fallback = os.getenv("ANNOUNCE_EDGE_VOICE_FALLBACK", "").strip()
     chain: list[str] = []
     for voice in (primary, fallback):
         if voice and voice not in chain:
             chain.append(voice)
     return chain
-
-
-def primary_edge_voice() -> str:
-    return os.getenv("ANNOUNCE_EDGE_VOICE", "").strip() or DEFAULT_EDGE_VOICE
 
 
 async def synthesize_edge_tts_mp3(
@@ -277,52 +278,37 @@ async def synthesize_edge_tts_mp3(
             logger.debug("temp mp3 cleanup failed", exc_info=True)
 
 
-def _fetch_hq_tts_mp3(text: str) -> bytes | None:
-    """Ask HQ companion to synthesize Premwadee; None if proxy is not configured."""
-    import json
-    import urllib.error
-    import urllib.request
-
-    url = os.getenv("ANNOUNCE_TTS_URL", "").strip()
-    token = os.getenv("ANNOUNCE_TTS_TOKEN", "").strip()
-    if not url or not token:
-        return None
-
-    payload = json.dumps(
-        {"text": text, "voice": primary_edge_voice()},
-        ensure_ascii=False,
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=payload,
-        method="POST",
-        headers={
-            "Content-Type": "application/json; charset=utf-8",
-            "Authorization": f"Bearer {token}",
-            "Accept": "audio/mpeg",
-        },
-    )
+def _synthesize_gtts_mp3(text: str) -> bytes:
+    """Female Thai via Google Translate TTS (local network from the till)."""
     try:
-        with urllib.request.urlopen(req, timeout=45) as resp:
-            data = resp.read()
-    except urllib.error.HTTPError as exc:
-        body = ""
-        try:
-            body = exc.read().decode("utf-8", errors="replace")[:200]
-        except Exception:
-            pass
+        from gtts import gTTS  # type: ignore
+    except ImportError as exc:
         raise RuntimeError(
-            f"HQ TTS proxy HTTP {exc.code}: {body or exc.reason}"
+            "gTTS is required as female fallback when Premwadee is unavailable"
         ) from exc
-    except Exception as exc:
-        raise RuntimeError(f"HQ TTS proxy failed: {exc}") from exc
 
-    if not data:
-        raise RuntimeError("HQ TTS proxy returned empty audio")
-    return data
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        raise ValueError("empty TTS text")
+
+    tmp = tempfile.NamedTemporaryFile(prefix="kcw-announce-gtts-", suffix=".mp3", delete=False)
+    path = Path(tmp.name)
+    tmp.close()
+    try:
+        gTTS(text=cleaned, lang="th").save(str(path))
+        data = path.read_bytes()
+        if not data:
+            raise RuntimeError("gTTS returned empty audio")
+        return data
+    finally:
+        try:
+            path.unlink(missing_ok=True)
+        except Exception:
+            logger.debug("temp gTTS mp3 cleanup failed", exc_info=True)
 
 
 def _speak_windows_edge_tts(text: str) -> None:
+    """Synthesize on the till: Premwadee first, then optional edge fallback, then gTTS."""
     import asyncio
 
     try:
@@ -334,54 +320,51 @@ def _speak_windows_edge_tts(text: str) -> None:
     path = Path(tmp.name)
     tmp.close()
     try:
-        audio: bytes | None = None
         source = ""
+        last_exc: BaseException | None = None
 
-        # Prefer HQ proxy: Premwadee works from HQ LAN but often fails on the till IP.
-        if os.getenv("ANNOUNCE_TTS_URL", "").strip() and os.getenv(
-            "ANNOUNCE_TTS_TOKEN", ""
-        ).strip():
-            try:
-                audio = _fetch_hq_tts_mp3(text)
-                source = "hq-proxy"
-            except Exception:
-                logger.warning("HQ TTS proxy unavailable; trying local edge-tts", exc_info=True)
-
-        if audio is None:
-
-            async def _synth_local() -> str:
-                last_exc: BaseException | None = None
-                voices = _edge_voice_chain()
-                for idx, voice in enumerate(voices):
-                    try:
-                        data = await synthesize_edge_tts_mp3(text, voice=voice)
-                        path.write_bytes(data)
-                        if idx > 0:
-                            logger.warning(
-                                "edge-tts fell back to %s after %s failed",
-                                voice,
-                                voices[0],
-                            )
-                        return voice
-                    except NoAudioReceived as exc:
-                        last_exc = exc
+        async def _try_edge() -> str | None:
+            nonlocal last_exc
+            voices = _edge_voice_chain()
+            for idx, voice in enumerate(voices):
+                try:
+                    data = await synthesize_edge_tts_mp3(text, voice=voice)
+                    path.write_bytes(data)
+                    if idx > 0:
                         logger.warning(
-                            "edge-tts voice %s returned no audio: %s", voice, exc
+                            "edge-tts fell back to %s after %s failed",
+                            voice,
+                            voices[0],
                         )
-                        continue
-                    except Exception as exc:
-                        last_exc = exc
-                        logger.warning(
-                            "edge-tts voice %s failed: %s", voice, exc
-                        )
-                        continue
-                if last_exc is not None:
-                    raise last_exc
-                raise RuntimeError("edge-tts voice chain empty")
+                    return voice
+                except NoAudioReceived as exc:
+                    last_exc = exc
+                    logger.warning(
+                        "edge-tts voice %s returned no audio: %s", voice, exc
+                    )
+                except Exception as exc:
+                    last_exc = exc
+                    logger.warning("edge-tts voice %s failed: %s", voice, exc)
+            return None
 
-            source = f"local:{asyncio.run(_synth_local())}"
+        edge_voice = asyncio.run(_try_edge())
+        if edge_voice:
+            source = f"edge:{edge_voice}"
         else:
-            path.write_bytes(audio)
+            try:
+                path.write_bytes(_synthesize_gtts_mp3(text))
+                source = "gtts:th"
+                if last_exc is not None:
+                    logger.warning(
+                        "using gTTS female fallback after edge-tts failed: %s",
+                        last_exc,
+                    )
+            except Exception as exc:
+                if last_exc is not None:
+                    raise RuntimeError(
+                        f"edge-tts and gTTS both failed (edge={last_exc}; gtts={exc})"
+                    ) from exc
+                raise
 
         logger.info("announce TTS ready via %s (%s bytes)", source, path.stat().st_size)
         _play_mp3_windows(path)

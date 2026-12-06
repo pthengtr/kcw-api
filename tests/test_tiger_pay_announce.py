@@ -1,4 +1,7 @@
+from pathlib import Path
 from unittest.mock import MagicMock, patch
+import sys
+import types
 
 import pytest
 
@@ -179,39 +182,35 @@ def test_run_once_idle_when_nothing_to_claim():
         speak.assert_not_called()
 
 
-def test_edge_voice_chain_prefers_premwadee(monkeypatch):
+def test_edge_voice_chain_defaults_to_premwadee_only(monkeypatch):
     monkeypatch.delenv("ANNOUNCE_EDGE_VOICE", raising=False)
     monkeypatch.delenv("ANNOUNCE_EDGE_VOICE_FALLBACK", raising=False)
     assert primary_edge_voice() == "th-TH-PremwadeeNeural"
+    assert _edge_voice_chain() == ["th-TH-PremwadeeNeural"]
+
+
+def test_edge_voice_chain_optional_fallback(monkeypatch):
+    monkeypatch.setenv("ANNOUNCE_EDGE_VOICE", "th-TH-PremwadeeNeural")
+    monkeypatch.setenv("ANNOUNCE_EDGE_VOICE_FALLBACK", "th-TH-NiwatNeural")
     assert _edge_voice_chain() == [
         "th-TH-PremwadeeNeural",
         "th-TH-NiwatNeural",
     ]
 
 
-def test_fetch_hq_tts_mp3_requires_url_and_token(monkeypatch):
+def test_synthesize_gtts_mp3(monkeypatch):
     from src.tiger_pay import announce_tts
 
-    monkeypatch.delenv("ANNOUNCE_TTS_URL", raising=False)
-    monkeypatch.delenv("ANNOUNCE_TTS_TOKEN", raising=False)
-    assert announce_tts._fetch_hq_tts_mp3("hello") is None
+    class _FakeTTS:
+        def __init__(self, text, lang):
+            assert lang == "th"
+            assert "QR" in text or "ชำระ" in text
 
-    monkeypatch.setenv("ANNOUNCE_TTS_URL", "http://192.168.1.2:8000/companion/internal/announce-tts")
-    monkeypatch.setenv("ANNOUNCE_TTS_TOKEN", "secret")
+        def save(self, path):
+            Path(path).write_bytes(b"ID3gtts")
 
-    class _Resp:
-        def read(self):
-            return b"ID3fake"
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-    with patch("urllib.request.urlopen", return_value=_Resp()) as opener:
-        data = announce_tts._fetch_hq_tts_mp3("ชำระเงินผ่าน QR สำเร็จ")
-    assert data == b"ID3fake"
-    req = opener.call_args.args[0]
-    assert req.get_method() == "POST"
-    assert req.get_header("Authorization") == "Bearer secret"
+    fake_mod = types.ModuleType("gtts")
+    fake_mod.gTTS = _FakeTTS
+    monkeypatch.setitem(sys.modules, "gtts", fake_mod)
+    data = announce_tts._synthesize_gtts_mp3("ชำระเงินผ่าน QR สำเร็จ")
+    assert data == b"ID3gtts"
