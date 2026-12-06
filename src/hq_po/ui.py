@@ -459,7 +459,7 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
 <script>
 const USER = __USER_JSON__;
 const STAMP = __STAMP__;
-const state = {items:[], view:"vendor", tab:"order", doneMode:"bill", orderSort:"new", holdSort:"old", vendorKey:null, vendorName:"", vendorSort:"count", historyOnly:false, vendorHits:[], vendorQuery:"", historyLoaded:{}, historyLoading:false, vendorInsight:"", source:"all", q:"", orders:[], ordersLoaded:false, doneQ:"", hold:[], holdLoaded:false, busy:false, loading:true, sheet:[], forms:null, variant:"simple", sheetSaved:false, insightLoaded:false, insightLoading:false, catalogQ:"", catalogHits:[], catalogQuery:"", catalogLoading:false, catalogPick:null, catalogVendor:"", catalogVendorName:"", catalogPeerPick:false, catalogPeerOrigin:""};
+const state = {items:[], view:"vendor", tab:"order", doneMode:"bill", orderSort:"new", holdSort:"old", vendorKey:null, vendorName:"", vendorSort:"count", historyOnly:false, vendorHits:[], vendorQuery:"", historyLoaded:{}, historyLoading:false, vendorInsight:"", source:"all", q:"", orders:[], ordersLoaded:false, doneQ:"", hold:[], holdLoaded:false, busy:false, loading:true, sheet:[], forms:null, variant:"simple", lastShareUrl:"", sheetSaved:false, insightLoaded:false, insightLoading:false, catalogQ:"", catalogHits:[], catalogQuery:"", catalogLoading:false, catalogPick:null, catalogVendor:"", catalogVendorName:"", catalogPeerPick:false, catalogPeerOrigin:""};
 let insightGen = 0;
 let searchTimer = 0;
 let vendorTimer = 0;
@@ -1679,7 +1679,9 @@ function sheetPayload(){
   };
 }
 function showVariant(variant){
-  state.variant = variant === "full" ? "full" : "simple";
+  const next = variant === "full" ? "full" : "simple";
+  if(state.variant !== next) state.lastShareUrl = "";
+  state.variant = next;
   document.getElementById("varSimple").classList.toggle("on", state.variant==="simple");
   document.getElementById("varFull").classList.toggle("on", state.variant==="full");
   const html = (state.forms && state.forms[state.variant + "_html"]) || "";
@@ -1691,12 +1693,13 @@ function setSheetMode(saved){
   state.sheetSaved = !!saved;
   document.getElementById("sheetCommit").hidden = !!saved;
   document.getElementById("sheetFootNote").textContent = saved
-    ? "ใบที่บันทึกแล้ว — กดเปิด PDF หรือพิมพ์ได้"
+    ? "ใบที่บันทึกแล้ว — กดเปิด PDF คัดลอกลิงก์แชร์ หรือพิมพ์ได้"
     : "ตรวจใบแล้วกดบันทึกว่าสั่งแล้ว";
 }
 async function loadSheetForms(){
   document.getElementById("sheetBody").innerHTML = spinner("กำลังจัดใบสั่งซื้อ…");
   state.forms = null;
+  state.lastShareUrl = "";
   try {
     const res = await fetch("/hq-po/api/sheet", {
       method:"POST",
@@ -3455,26 +3458,31 @@ function openPdfInBrowser(url){
   const preview = window.open(abs, "_blank", "noopener");
   if(!preview) location.assign(abs);
 }
-async function openSheetPdf(){
-  if(!state.forms){ alert("กำลังจัดใบสั่งซื้อ"); return; }
+async function ensureSheetShareUrl({force=false}={}){
+  if(!force && state.lastShareUrl) return state.lastShareUrl;
+  if(!state.forms){ throw new Error("กำลังจัดใบสั่งซื้อ"); }
   // Do NOT open about:blank before fetch — LINE / mobile WebViews often navigate
   // the same window, so relative fetch then fails with "Failed to fetch".
+  const res = await fetch(new URL("/hq-po/api/sheet/pdf", window.location.origin).href, {
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({ ...sheetPayload(), variant: state.variant }),
+  });
+  const data = await res.json().catch(()=>({}));
+  if(!res.ok){
+    throw new Error(data.message || "สร้าง PDF ไม่สำเร็จ");
+  }
+  const url = data.share_url || data.url || "";
+  if(!url){
+    throw new Error("สร้าง PDF ไม่สำเร็จ");
+  }
+  state.lastShareUrl = url;
+  return url;
+}
+async function openSheetPdf(){
   setBusy(true, "กำลังสร้าง PDF…");
   try {
-    const res = await fetch(new URL("/hq-po/api/sheet/pdf", window.location.origin).href, {
-      method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({ ...sheetPayload(), variant: state.variant }),
-    });
-    const data = await res.json().catch(()=>({}));
-    if(!res.ok){
-      throw new Error(data.message || "สร้าง PDF ไม่สำเร็จ");
-    }
-    if(!(data.share_url || data.url)){
-      throw new Error("สร้าง PDF ไม่สำเร็จ");
-    }
-    state.lastShareUrl = data.share_url || data.url;
-    const url = data.share_url || data.url;
+    const url = await ensureSheetShareUrl();
     openPdfInBrowser(url);
   } catch (err) {
     const msg = String((err && err.message) || "");
@@ -3487,13 +3495,7 @@ async function openSheetPdf(){
     setBusy(false);
   }
 }
-document.getElementById("sheetPdf").onclick = () => { openSheetPdf(); };
-document.getElementById("sheetShare").onclick = () => {
-  const url = state.lastShareUrl || "";
-  if(!url){
-    alert("เปิด PDF ก่อนเพื่อสร้างลิงก์แชร์");
-    return;
-  }
+function copyShareUrl(url){
   const done = () => alert("คัดลอกลิงก์แชร์แล้ว — ลิงก์ใช้ได้ 7 วัน\n" + url);
   if(navigator.clipboard && navigator.clipboard.writeText){
     navigator.clipboard.writeText(url).then(done, () => {
@@ -3501,6 +3503,24 @@ document.getElementById("sheetShare").onclick = () => {
     });
   } else {
     window.prompt("คัดลอกลิงก์นี้ (ใช้ได้ 7 วัน)", url);
+  }
+}
+document.getElementById("sheetPdf").onclick = () => { openSheetPdf(); };
+document.getElementById("sheetShare").onclick = async () => {
+  setBusy(true, "กำลังสร้างลิงก์แชร์…");
+  try {
+    // Always hit the API so TTL/token refresh without requiring View PDF first.
+    const url = await ensureSheetShareUrl({force:true});
+    copyShareUrl(url);
+  } catch (err) {
+    const msg = String((err && err.message) || "");
+    alert(
+      msg === "Failed to fetch" || /NetworkError/i.test(msg)
+        ? "เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่"
+        : (msg || "สร้างลิงก์แชร์ไม่สำเร็จ")
+    );
+  } finally {
+    setBusy(false);
   }
 };
 document.getElementById("sheetCommit").onclick = () => confirmRows(state.sheet || []);

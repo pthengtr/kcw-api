@@ -44,8 +44,8 @@ from src.hq_po.service import (
 from src.hq_po.pdf import (
     build_sheet_pdf,
     content_disposition,
+    ensure_share_token,
     revoke_sheet_pdf,
-    stash_sheet_pdf,
     take_sheet_pdf,
 )
 from src.hq_po.sheet import build_sheet_forms
@@ -418,32 +418,30 @@ def api_sheet(body: SheetBody, request: Request):
 
 @router.post("/api/sheet/pdf")
 def api_sheet_pdf(body: SheetPdfBody, request: Request):
-    """Build PDF and return a Railway share URL (LINE cannot download blob:)."""
+    """Ensure a shareable PDF and return a Railway URL (LINE cannot download blob:).
+
+    Saved POs reuse the stored PDF bytes and only rotate the share token.
+    """
     _, err = _require_api(request)
     if err:
         return err
-    try:
-        pdf, filename = build_sheet_pdf(
-            [group.model_dump() for group in body.groups],
-            body.variant,
-        )
-    except HqPoError as exc:
-        status = 400 if exc.code in {"empty", "pdf_unavailable"} else 502
-        return _error(exc, status)
     docno = ""
     for group in body.groups:
         if group.docno:
             docno = group.docno
             break
-    token = stash_sheet_pdf(
-        pdf,
-        filename,
-        doc_kind="hq_po",
-        site="HQ",
-        variant=body.variant,
-        docno=docno,
-    )
-    base = (request.headers.get("host") or "").strip()
+    groups = [group.model_dump() for group in body.groups]
+    try:
+        token, filename = ensure_share_token(
+            doc_kind="hq_po",
+            site="HQ",
+            variant=body.variant,
+            docno=docno,
+            build=lambda: build_sheet_pdf(groups, body.variant),
+        )
+    except HqPoError as exc:
+        status = 400 if exc.code in {"empty", "pdf_unavailable"} else 502
+        return _error(exc, status)
     # Public share host is Railway (not this box); KCW_API_PUBLIC_URL wins.
     import os
 

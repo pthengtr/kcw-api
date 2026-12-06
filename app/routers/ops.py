@@ -13,7 +13,7 @@ from src.ops.po_pdf import build_po_sheet_pdf
 from src.ops.tf_prepare import attach_header_prepare, attach_line_prepare
 from src.ops.ui import APP, obsolete_page, SESSION_COOKIE
 from src.hq_po.guards import HqPoError
-from src.hq_po.pdf import stash_sheet_pdf, revoke_sheet_pdf
+from src.hq_po.pdf import ensure_share_token, revoke_sheet_pdf
 from src.stock_check.auth import TokenError, mint_access_token, verify_access_token
 router = APIRouter(prefix="/ops", tags=["kcw-ops"])
 
@@ -270,6 +270,7 @@ def api_po_detail(request: Request, docno: str, site: str = "hq"):
 
 @router.post("/api/po/{docno}/share-pdf")
 def api_po_share_pdf(docno: str, request: Request, variant: str = "simple", site: str = ""):
+    """Ensure a shareable SYP PO PDF; reuse stored bytes and rotate token when live."""
     ident, err = _auth_json(request)
     if err:
         return err
@@ -277,30 +278,35 @@ def api_po_share_pdf(docno: str, request: Request, variant: str = "simple", site
     import os
 
     key = (site or _settings().site or "").strip() or _settings().site
+    site_key = (key or "SYP").strip().upper()
+    doc = (docno or "").strip()
+    var = variant or "simple"
+
+    def _build():
+        try:
+            data = get_po_lines(site=key, docno=doc)
+        except Exception as exc:  # noqa: BLE001
+            raise HqPoError("po_load_failed", str(exc)) from exc
+        if not data.get("header") or not data.get("lines"):
+            raise HqPoError("empty", "ไม่มีรายการสำหรับใบสั่งซื้อ")
+        return build_po_sheet_pdf(data, var)
+
     try:
-        data = get_po_lines(site=key, docno=docno)
-    except Exception as exc:  # noqa: BLE001
-        return JSONResponse({"error": str(exc)}, status_code=500)
-    if not data.get("header") or not data.get("lines"):
-        return JSONResponse(
-            {"error": "empty", "message": "ไม่มีรายการสำหรับใบสั่งซื้อ"}, status_code=400
+        token, filename = ensure_share_token(
+            doc_kind="syp_po",
+            site=site_key,
+            variant=var,
+            docno=doc,
+            build=_build,
+            created_by=str(getattr(ident, "display_name", "") or ""),
         )
-    try:
-        pdf, filename = build_po_sheet_pdf(data, variant or "simple")
     except HqPoError as exc:
-        status = 400 if exc.code in {"empty", "pdf_unavailable"} else 502
+        status = 400 if exc.code in {"empty", "pdf_unavailable", "po_load_failed"} else 502
+        if exc.code == "po_load_failed":
+            status = 500
         return JSONResponse({"error": exc.code, "message": str(exc)}, status_code=status)
     except Exception as exc:  # noqa: BLE001
         return JSONResponse({"error": str(exc)}, status_code=502)
-    token = stash_sheet_pdf(
-        pdf,
-        filename,
-        doc_kind="syp_po",
-        site=(key or "SYP").strip().upper(),
-        variant=variant or "simple",
-        docno=docno.strip(),
-        created_by=str(getattr(ident, "display_name", "") or ""),
-    )
     public_base = (
         os.getenv("KCW_API_PUBLIC_URL", "").strip()
         or "https://kcw-api-production.up.railway.app"
