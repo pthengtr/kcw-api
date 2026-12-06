@@ -2,6 +2,7 @@ from src.hq_po.guards import HqPoError
 from src.hq_po.pdf import (
     build_sheet_pdf,
     content_disposition,
+    ensure_share_token,
     inline_remote_images,
     sheet_pdf_filename,
     stash_sheet_pdf,
@@ -178,6 +179,162 @@ def test_html_to_pdf_with_chrome_when_available():
     )
     assert pdf[:4] == b"%PDF"
     assert len(pdf) > 500
+
+
+def test_ensure_share_token_reuses_pdf_and_rotates_token(monkeypatch):
+    """Saved POs must not re-render; only the capability token is rotated."""
+    import hashlib
+    from datetime import datetime, timedelta, timezone
+
+    store: dict[str, dict] = {}
+    builds = {"n": 0}
+
+    def fake_hash(token):
+        return hashlib.sha256((token or "").encode("utf-8")).hexdigest()
+
+    def fake_save(client, *, doc_kind, site, filename, pdf, variant="simple", docno="", created_by=None, ttl_s=604800.0):
+        import secrets
+        import uuid
+
+        token = secrets.token_urlsafe(32)
+        link_id = str(uuid.uuid4())
+        row = {
+            "link_id": link_id,
+            "token_hash": fake_hash(token),
+            "pdf": pdf,
+            "filename": filename,
+            "doc_kind": doc_kind,
+            "site": site,
+            "docno": docno,
+            "variant": variant,
+            "created_by": created_by,
+            "expires_at": (datetime.now(timezone.utc) + timedelta(seconds=ttl_s)).isoformat(),
+            "revoked_at": None,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+        store[link_id] = row
+        return token, row["expires_at"]
+
+    def fake_get(client, token):
+        th = fake_hash((token or "").strip())
+        for row in store.values():
+            if row["token_hash"] != th or row.get("revoked_at"):
+                continue
+            if datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00")) <= datetime.now(timezone.utc):
+                return None
+            return {"pdf": row["pdf"], "filename": row["filename"]}
+        return None
+
+    def fake_find(client, *, doc_kind, site, docno, variant="simple"):
+        key = (docno or "").strip()
+        if not key:
+            return None
+        now = datetime.now(timezone.utc)
+        matches = []
+        for row in store.values():
+            if row.get("revoked_at"):
+                continue
+            if row["doc_kind"] != doc_kind or row["site"] != site:
+                continue
+            if row["docno"] != key or row["variant"] != variant:
+                continue
+            if datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00")) <= now:
+                continue
+            matches.append(row)
+        if not matches:
+            return None
+        matches.sort(key=lambda r: r["created_at"], reverse=True)
+        return {
+            "link_id": matches[0]["link_id"],
+            "filename": matches[0]["filename"],
+            "doc_kind": matches[0]["doc_kind"],
+            "site": matches[0]["site"],
+            "docno": matches[0]["docno"],
+            "variant": matches[0]["variant"],
+        }
+
+    def fake_rotate(client, link_id, *, ttl_s=604800.0):
+        import secrets
+
+        row = store.get((link_id or "").strip())
+        if not row:
+            raise LookupError("share link not found")
+        token = secrets.token_urlsafe(32)
+        row["token_hash"] = fake_hash(token)
+        row["expires_at"] = (datetime.now(timezone.utc) + timedelta(seconds=ttl_s)).isoformat()
+        row["revoked_at"] = None
+        return token, row["expires_at"]
+
+    monkeypatch.setattr("src.hq_po.db.get_hq_po_supabase_client", lambda: object())
+    monkeypatch.setattr("src.hq_po.db.save_share_link", fake_save)
+    monkeypatch.setattr("src.hq_po.db.get_share_link", fake_get)
+    monkeypatch.setattr("src.hq_po.db.find_active_share_link", fake_find)
+    monkeypatch.setattr("src.hq_po.db.rotate_share_link_token", fake_rotate)
+
+    sample = b"%PDF-1.4 reused"
+
+    def build():
+        builds["n"] += 1
+        return sample, "HP6911-CD8B.pdf"
+
+    token1, name1 = ensure_share_token(
+        doc_kind="hq_po",
+        site="HQ",
+        variant="simple",
+        docno="HP6911-CD8B",
+        build=build,
+    )
+    assert builds["n"] == 1
+    assert name1 == "HP6911-CD8B.pdf"
+    assert take_sheet_pdf(token1) == (sample, "HP6911-CD8B.pdf")
+
+    token2, name2 = ensure_share_token(
+        doc_kind="hq_po",
+        site="HQ",
+        variant="simple",
+        docno="HP6911-CD8B",
+        build=build,
+    )
+    assert builds["n"] == 1, "must not regenerate Chrome PDF on reuse"
+    assert name2 == "HP6911-CD8B.pdf"
+    assert token2 != token1
+    assert take_sheet_pdf(token1) is None
+    assert take_sheet_pdf(token2) == (sample, "HP6911-CD8B.pdf")
+    assert len(store) == 1, "must keep a single share_links row"
+
+
+def test_ensure_share_token_draft_without_docno_always_builds(monkeypatch):
+    builds = {"n": 0}
+
+    monkeypatch.setattr("src.hq_po.db.get_hq_po_supabase_client", lambda: object())
+    monkeypatch.setattr(
+        "src.hq_po.db.save_share_link",
+        lambda client, **kwargs: (__import__("secrets").token_urlsafe(8), "2099-01-01T00:00:00+00:00"),
+    )
+    monkeypatch.setattr(
+        "src.hq_po.db.find_active_share_link",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("find must not run without docno")),
+    )
+
+    def build():
+        builds["n"] += 1
+        return b"%PDF-1.4 draft", "PO.pdf"
+
+    ensure_share_token(
+        doc_kind="hq_po",
+        site="HQ",
+        variant="simple",
+        docno="",
+        build=build,
+    )
+    ensure_share_token(
+        doc_kind="hq_po",
+        site="HQ",
+        variant="simple",
+        docno="",
+        build=build,
+    )
+    assert builds["n"] == 2
 
 
 def test_share_link_bytea_hex_roundtrip_and_legacy_decode():

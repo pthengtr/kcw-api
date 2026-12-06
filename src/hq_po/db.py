@@ -599,6 +599,71 @@ def save_share_link(
     return token, expires.isoformat()
 
 
+def find_active_share_link(
+    client: Client,
+    *,
+    doc_kind: str,
+    site: str,
+    docno: str,
+    variant: str = "simple",
+) -> dict | None:
+    """Latest live share row for a saved PO (docno required). No plaintext token."""
+    key = (docno or "").strip()
+    if not key:
+        return None
+    now = datetime.now(timezone.utc).isoformat()
+    row = _first(
+        _table(client, "share_links")
+        .select(
+            "link_id,token_hash,doc_kind,site,filename,content_type,"
+            "variant,docno,expires_at,revoked_at,created_at"
+        )
+        .eq("doc_kind", doc_kind)
+        .eq("site", (site or "").strip() or "HQ")
+        .eq("docno", key[:80])
+        .eq("variant", (variant or "simple").strip() or "simple")
+        .is_("revoked_at", "null")
+        .gt("expires_at", now)
+        .order("created_at", desc=True)
+        .limit(1)
+        .execute()
+    )
+    return row
+
+
+def rotate_share_link_token(
+    client: Client,
+    link_id: str,
+    *,
+    ttl_s: float = 604800.0,
+) -> tuple[str, str]:
+    """Issue a new token for an existing PDF row (same bytes). Returns (token, expires_at)."""
+    import secrets
+    from datetime import timedelta
+
+    lid = (link_id or "").strip()
+    if not lid:
+        raise ValueError("link_id required")
+    now = datetime.now(timezone.utc)
+    expires = now + timedelta(seconds=max(30.0, float(ttl_s)))
+    token = secrets.token_urlsafe(32)
+    updated = _rows(
+        _table(client, "share_links")
+        .update(
+            {
+                "token_hash": token_hash(token),
+                "expires_at": expires.isoformat(),
+                "revoked_at": None,
+            }
+        )
+        .eq("link_id", lid)
+        .execute()
+    )
+    if not updated:
+        raise LookupError("share link not found")
+    return token, expires.isoformat()
+
+
 def get_share_link(client: Client, token: str) -> dict | None:
     """Return a live (non-expired, non-revoked) share row, else None."""
     from datetime import datetime as _dt

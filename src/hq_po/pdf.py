@@ -84,6 +84,61 @@ def stash_sheet_pdf(
     return token
 
 
+def ensure_share_token(
+    *,
+    doc_kind: str,
+    site: str,
+    variant: str,
+    docno: str,
+    build,
+    created_by: str | None = None,
+    ttl_s: float = _PDF_TTL_S,
+) -> tuple[str, str]:
+    """Return (token, filename), reusing stored PDF bytes when a live link exists.
+
+    Saved POs (non-empty docno) rotate the capability token on the same
+    share_links row so Chrome is not re-run and pdf_bytes are not duplicated.
+    Drafts without a docno always build + insert a new row.
+    ``build`` is a zero-arg callable returning ``(pdf_bytes, filename)``.
+    """
+    from src.hq_po.db import (
+        find_active_share_link,
+        get_hq_po_supabase_client,
+        rotate_share_link_token,
+    )
+
+    key = (docno or "").strip()
+    client = get_hq_po_supabase_client()
+    if key:
+        existing = find_active_share_link(
+            client,
+            doc_kind=doc_kind,
+            site=site,
+            docno=key,
+            variant=variant,
+        )
+        if existing and existing.get("link_id"):
+            token, _expires = rotate_share_link_token(
+                client,
+                str(existing["link_id"]),
+                ttl_s=ttl_s,
+            )
+            return token, str(existing.get("filename") or "PO.pdf")
+
+    pdf, filename = build()
+    token = stash_sheet_pdf(
+        pdf,
+        filename,
+        ttl_s=ttl_s,
+        doc_kind=doc_kind,
+        site=site,
+        variant=variant,
+        docno=key,
+        created_by=created_by,
+    )
+    return token, filename
+
+
 def take_sheet_pdf(token: str) -> tuple[bytes, str] | None:
     """Return (pdf, filename) while the token is still valid (multi-read)."""
     from src.hq_po.db import get_hq_po_supabase_client, get_share_link
