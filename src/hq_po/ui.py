@@ -459,7 +459,7 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
 <script>
 const USER = __USER_JSON__;
 const STAMP = __STAMP__;
-const state = {items:[], view:"vendor", tab:"order", doneMode:"bill", orderSort:"new", holdSort:"old", vendorKey:null, vendorName:"", vendorSort:"count", historyOnly:false, vendorHits:[], vendorQuery:"", historyLoaded:{}, historyLoading:false, vendorInsight:"", source:"all", q:"", orders:[], ordersLoaded:false, doneQ:"", hold:[], holdLoaded:false, busy:false, loading:true, sheet:[], forms:null, variant:"simple", lastShareUrl:"", sheetSaved:false, insightLoaded:false, insightLoading:false, catalogQ:"", catalogHits:[], catalogQuery:"", catalogLoading:false, catalogPick:null, catalogVendor:"", catalogVendorName:"", catalogPeerPick:false, catalogPeerOrigin:""};
+const state = {items:[], view:"vendor", tab:"order", doneMode:"bill", orderSort:"new", holdSort:"old", vendorKey:null, vendorName:"", vendorSort:"count", historyOnly:false, vendorHits:[], vendorQuery:"", historyLoaded:{}, historyLoading:false, vendorInsight:"", source:"all", q:"", orders:[], ordersLoaded:false, doneQ:"", hold:[], holdLoaded:false, busy:false, loading:true, sheet:[], forms:null, variant:"simple", lastShareUrl:"", lastShareExpires:604800, sheetSaved:false, insightLoaded:false, insightLoading:false, catalogQ:"", catalogHits:[], catalogQuery:"", catalogLoading:false, catalogPick:null, catalogVendor:"", catalogVendorName:"", catalogPeerPick:false, catalogPeerOrigin:""};
 let insightGen = 0;
 let searchTimer = 0;
 let vendorTimer = 0;
@@ -1678,9 +1678,13 @@ function sheetPayload(){
     })),
   };
 }
+function clearShareCache(){
+  state.lastShareUrl = "";
+  state.lastShareExpires = 604800;
+}
 function showVariant(variant){
   const next = variant === "full" ? "full" : "simple";
-  if(state.variant !== next) state.lastShareUrl = "";
+  if(state.variant !== next) clearShareCache();
   state.variant = next;
   document.getElementById("varSimple").classList.toggle("on", state.variant==="simple");
   document.getElementById("varFull").classList.toggle("on", state.variant==="full");
@@ -1699,7 +1703,7 @@ function setSheetMode(saved){
 async function loadSheetForms(){
   document.getElementById("sheetBody").innerHTML = spinner("กำลังจัดใบสั่งซื้อ…");
   state.forms = null;
-  state.lastShareUrl = "";
+  clearShareCache();
   try {
     const res = await fetch("/hq-po/api/sheet", {
       method:"POST",
@@ -3459,7 +3463,9 @@ function openPdfInBrowser(url){
   if(!preview) location.assign(abs);
 }
 async function ensureSheetShareUrl({force=false}={}){
-  if(!force && state.lastShareUrl) return state.lastShareUrl;
+  if(!force && state.lastShareUrl){
+    return {url: state.lastShareUrl, expiresInSeconds: state.lastShareExpires || 604800};
+  }
   if(!state.forms){ throw new Error("กำลังจัดใบสั่งซื้อ"); }
   // Do NOT open about:blank before fetch — LINE / mobile WebViews often navigate
   // the same window, so relative fetch then fails with "Failed to fetch".
@@ -3476,13 +3482,40 @@ async function ensureSheetShareUrl({force=false}={}){
   if(!url){
     throw new Error("สร้าง PDF ไม่สำเร็จ");
   }
+  const expiresInSeconds = Number(data.expires_in_seconds) || 604800;
   state.lastShareUrl = url;
-  return url;
+  state.lastShareExpires = expiresInSeconds;
+  return {url, expiresInSeconds};
+}
+function shareExpiryLabel(seconds){
+  const s = Number(seconds);
+  if(!Number.isFinite(s) || s <= 0) return "7 วัน";
+  const days = Math.round(s / 86400);
+  if(days >= 1 && Math.abs(s - days * 86400) < 60) return days + " วัน";
+  const hours = Math.round(s / 3600);
+  if(hours >= 1) return hours + " ชั่วโมง";
+  return Math.max(1, Math.round(s / 60)) + " นาที";
+}
+function buildShareClipboardText(url, expiresInSeconds){
+  const groups = groupsOf(state.sheet || []);
+  const docnos = [...new Set(groups.map(g => String(g.docno || "").trim()).filter(Boolean))];
+  const vendors = [...new Set(groups.map(g => String(g.vendor || "").trim()).filter(Boolean))];
+  const dates = groups.map(g => orderDateText(g.docdate)).filter(Boolean);
+  const dateText = dates[0] || orderDateText(todayBangkok()) || todayBangkok();
+  return [
+    "ประเภทเอกสาร: ใบสั่งซื้อ",
+    "เลขที่เอกสาร: " + (docnos.join(", ") || "ยังไม่ออกเลข"),
+    "วันที่: " + dateText,
+    "รหัสบริษัท: " + (vendors.join(", ") || "—"),
+    "อายุลิงก์: " + shareExpiryLabel(expiresInSeconds),
+    "",
+    String(url || ""),
+  ].join("\n");
 }
 async function openSheetPdf(){
   setBusy(true, "กำลังสร้าง PDF…");
   try {
-    const url = await ensureSheetShareUrl();
+    const {url} = await ensureSheetShareUrl();
     openPdfInBrowser(url);
   } catch (err) {
     const msg = String((err && err.message) || "");
@@ -3495,14 +3528,15 @@ async function openSheetPdf(){
     setBusy(false);
   }
 }
-function copyShareUrl(url){
-  const done = () => alert("คัดลอกลิงก์แชร์แล้ว — ลิงก์ใช้ได้ 7 วัน\n" + url);
+function copyShareUrl(url, expiresInSeconds){
+  const text = buildShareClipboardText(url, expiresInSeconds);
+  const done = () => alert("คัดลอกรายละเอียดและลิงก์แชร์แล้ว\n\n" + text);
   if(navigator.clipboard && navigator.clipboard.writeText){
-    navigator.clipboard.writeText(url).then(done, () => {
-      window.prompt("คัดลอกลิงก์นี้ (ใช้ได้ 7 วัน)", url);
+    navigator.clipboard.writeText(text).then(done, () => {
+      window.prompt("คัดลอกข้อความนี้", text);
     });
   } else {
-    window.prompt("คัดลอกลิงก์นี้ (ใช้ได้ 7 วัน)", url);
+    window.prompt("คัดลอกข้อความนี้", text);
   }
 }
 document.getElementById("sheetPdf").onclick = () => { openSheetPdf(); };
@@ -3510,8 +3544,8 @@ document.getElementById("sheetShare").onclick = async () => {
   setBusy(true, "กำลังสร้างลิงก์แชร์…");
   try {
     // Always hit the API so TTL/token refresh without requiring View PDF first.
-    const url = await ensureSheetShareUrl({force:true});
-    copyShareUrl(url);
+    const {url, expiresInSeconds} = await ensureSheetShareUrl({force:true});
+    copyShareUrl(url, expiresInSeconds);
   } catch (err) {
     const msg = String((err && err.message) || "");
     alert(
