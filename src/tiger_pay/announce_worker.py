@@ -11,11 +11,11 @@ Env:
   ANNOUNCE_LOOKBACK_HOURS         default 24
   ANNOUNCE_WORKER_ID              default hostname
   ANNOUNCE_DRY_RUN                1 = print phrase, do not speak
-  ANNOUNCE_EDGE_VOICE             default th-TH-PremwadeeNeural (female)
-  ANNOUNCE_EDGE_VOICE_FALLBACK    default th-TH-NiwatNeural (male, last resort)
-  ANNOUNCE_TTS_URL                HQ companion /companion/internal/announce-tts
-  ANNOUNCE_TTS_TOKEN              bearer token shared with HQ ANNOUNCE_TTS_TOKEN
+  ANNOUNCE_EDGE_VOICE             default th-TH-PremwadeeNeural (female, on till)
+  ANNOUNCE_EDGE_VOICE_FALLBACK    optional extra edge voice; omit to avoid male Niwat
   SUPABASE_DB_*                   same DB env as companion (via src.db)
+
+If Premwadee fails on the till, announce_tts falls back to gTTS (female Thai).
 """
 
 from __future__ import annotations

@@ -32,7 +32,7 @@ echo "== copy python package =="
 # Empty package markers / run helper
 "${SSH[@]}" cmd /c "echo. > C:\\KCW\\announce\\src\\__init__.py"
 
-echo "== write .env (DB + HQ TTS proxy) =="
+echo "== write .env (DB + local female TTS) =="
 python3 - <<'PY' > /tmp/kcw_announce.env
 from pathlib import Path
 src = Path("/home/hqadmin/projects/kcw-api/.env")
@@ -42,33 +42,26 @@ required = {
     "SUPABASE_DB_NAME",
     "SUPABASE_DB_USER",
     "SUPABASE_DB_PASSWORD",
-    "ANNOUNCE_TTS_TOKEN",
 }
-optional = {"ANNOUNCE_TTS_URL"}
-want = required | optional
 vals = {}
 for line in src.read_text(encoding="utf-8").splitlines():
     if not line or line.lstrip().startswith("#") or "=" not in line:
         continue
     k, _, v = line.partition("=")
     k = k.strip()
-    if k in want:
+    if k in required:
         vals[k] = v
 missing = required - set(vals)
 if missing:
     raise SystemExit(f"missing env keys: {sorted(missing)}")
-hq_tts = vals.get("ANNOUNCE_TTS_URL") or (
-    "http://192.168.1.2:8000/companion/internal/announce-tts"
-)
 out = [
     "ANNOUNCE_WORKER_ID=tiger-cashbox",
     "ANNOUNCE_POLL_INTERVAL_SECONDS=1",
     "ANNOUNCE_LOOKBACK_HOURS=24",
     "ANNOUNCE_DRY_RUN=0",
+    # Female Premwadee on the till; gTTS is code-level female fallback.
+    # Do not set ANNOUNCE_EDGE_VOICE_FALLBACK to Niwat unless male is OK.
     "ANNOUNCE_EDGE_VOICE=th-TH-PremwadeeNeural",
-    "ANNOUNCE_EDGE_VOICE_FALLBACK=th-TH-NiwatNeural",
-    f"ANNOUNCE_TTS_URL={hq_tts}",
-    f"ANNOUNCE_TTS_TOKEN={vals['ANNOUNCE_TTS_TOKEN']}",
 ]
 for k in (
     "SUPABASE_DB_HOST",
@@ -83,7 +76,7 @@ PY
 "${SCP[@]}" /tmp/kcw_announce.env "$HOST:$REMOTE_DIR/.env"
 rm -f /tmp/kcw_announce.env
 
-echo "== upgrade edge-tts (Premwadee needs >=7.4.1) =="
-"${SSH[@]}" "C:\\KCW\\announce\\.venv\\Scripts\\python.exe -m pip install -U \"edge-tts>=7.4.1\""
+echo "== upgrade announce TTS deps (Premwadee + gTTS female fallback) =="
+"${SSH[@]}" "C:\\KCW\\announce\\.venv\\Scripts\\python.exe -m pip install -U -r C:\\KCW\\announce\\requirements-announce.txt"
 
 echo "== done copy; restart KCW-Tiger-Announce on the box next =="

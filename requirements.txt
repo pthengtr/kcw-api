@@ -23,6 +23,3 @@ pyodbc
 aiohttp>=3.9,<4
 yarl>=1.20,<2
 multidict>=6,<7
-
-# HQ companion TTS proxy for cashbox QR announce (female Premwadee)
-edge-tts>=7.4.1

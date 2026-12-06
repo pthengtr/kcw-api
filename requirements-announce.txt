@@ -3,3 +3,4 @@ sqlalchemy
 psycopg[binary]
 python-dotenv
 edge-tts>=7.4.1
+gTTS
