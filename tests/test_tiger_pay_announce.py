@@ -3,8 +3,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from src.tiger_pay.announce_tts import (
+    _edge_voice_chain,
     cloud_qr_success_phrase,
     format_amount_for_speech,
+    primary_edge_voice,
     thai_number_words,
 )
 from src.tiger_pay.announce_worker import run_once
@@ -175,3 +177,41 @@ def test_run_once_idle_when_nothing_to_claim():
             engine, worker_id="w1", lookback_hours=24, dry_run=True
         ) is False
         speak.assert_not_called()
+
+
+def test_edge_voice_chain_prefers_premwadee(monkeypatch):
+    monkeypatch.delenv("ANNOUNCE_EDGE_VOICE", raising=False)
+    monkeypatch.delenv("ANNOUNCE_EDGE_VOICE_FALLBACK", raising=False)
+    assert primary_edge_voice() == "th-TH-PremwadeeNeural"
+    assert _edge_voice_chain() == [
+        "th-TH-PremwadeeNeural",
+        "th-TH-NiwatNeural",
+    ]
+
+
+def test_fetch_hq_tts_mp3_requires_url_and_token(monkeypatch):
+    from src.tiger_pay import announce_tts
+
+    monkeypatch.delenv("ANNOUNCE_TTS_URL", raising=False)
+    monkeypatch.delenv("ANNOUNCE_TTS_TOKEN", raising=False)
+    assert announce_tts._fetch_hq_tts_mp3("hello") is None
+
+    monkeypatch.setenv("ANNOUNCE_TTS_URL", "http://192.168.1.2:8000/companion/internal/announce-tts")
+    monkeypatch.setenv("ANNOUNCE_TTS_TOKEN", "secret")
+
+    class _Resp:
+        def read(self):
+            return b"ID3fake"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    with patch("urllib.request.urlopen", return_value=_Resp()) as opener:
+        data = announce_tts._fetch_hq_tts_mp3("ชำระเงินผ่าน QR สำเร็จ")
+    assert data == b"ID3fake"
+    req = opener.call_args.args[0]
+    assert req.get_method() == "POST"
+    assert req.get_header("Authorization") == "Bearer secret"
