@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import os
+import secrets
 from pathlib import Path
 from typing import Literal
 
 from datetime import date, datetime
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from src.companion.config import get_companion_bill_settings
 from src.db import get_engine
@@ -478,6 +479,60 @@ def companion_voucher_detail(request: Request, attempt_id: str) -> dict:
         return get_voucher_attempt_detail(engine, attempt_id)
     except VoucherServiceError as exc:
         raise _http_error(exc) from exc
+
+
+@router.post("/internal/announce-tts")
+async def companion_announce_tts(request: Request) -> Response:
+    """Synthesize Thai QR announce audio for the cashbox till worker.
+
+    The till PC's public IP often cannot fetch PremwadeeNeural from Edge TTS,
+    so it POSTs the phrase here (HQ LAN) and plays the returned mp3 locally.
+    Auth is a shared bearer token (ANNOUNCE_TTS_TOKEN), not LINE session.
+    """
+    expected = (os.getenv("ANNOUNCE_TTS_TOKEN") or "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail={"message": "ANNOUNCE_TTS_TOKEN not configured", "code": "tts_disabled"},
+        )
+    auth = request.headers.get("authorization") or ""
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    if not token or not secrets.compare_digest(token, expected):
+        raise HTTPException(
+            status_code=401,
+            detail={"message": "unauthorized", "code": "tts_unauthorized"},
+        )
+
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"message": "JSON body required", "code": "bad_body"},
+        ) from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=400,
+            detail={"message": "JSON object required", "code": "bad_body"},
+        )
+    text = str(payload.get("text") or "").strip()
+    if not text:
+        raise HTTPException(
+            status_code=400,
+            detail={"message": "text is required", "code": "bad_body"},
+        )
+    voice = str(payload.get("voice") or "").strip() or None
+
+    from src.tiger_pay.announce_tts import synthesize_edge_tts_mp3
+
+    try:
+        audio = await synthesize_edge_tts_mp3(text, voice=voice)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={"message": f"TTS failed: {exc}", "code": "tts_failed"},
+        ) from exc
+    return Response(content=audio, media_type="audio/mpeg")
 
 
 _MAX_SLIP_READ = 10 * 1024 * 1024 + 1

@@ -15,9 +15,12 @@ from typing import Any
 logger = logging.getLogger("kcw.tiger_pay.announce_tts")
 
 # Natural Thai neural voice used when Windows has no th-TH SAPI voice.
-# Prefer female PremwadeeNeural. Needs edge-tts >= 7.4.1 so early WebSocket
-# closes retry instead of raising NoAudioReceived (Niwat was the prior fallback).
+# Prefer female PremwadeeNeural. The cashbox public IP often gets
+# ConnectionClosedBeforeAudio for Premwadee only, so the till should call the
+# HQ companion TTS proxy (ANNOUNCE_TTS_URL) which synthesizes Premwadee there.
+# Local edge-tts Premwadee is tried next; male Niwat is last-resort only.
 DEFAULT_EDGE_VOICE = "th-TH-PremwadeeNeural"
+FALLBACK_EDGE_VOICE = "th-TH-NiwatNeural"
 
 
 _THAI_DIGITS = (
@@ -223,7 +226,26 @@ def _speak_windows_sapi(text: str) -> None:
         raise RuntimeError(f"Windows SAPI speak failed: {err}")
 
 
-def _speak_windows_edge_tts(text: str) -> None:
+def _edge_voice_chain() -> list[str]:
+    primary = os.getenv("ANNOUNCE_EDGE_VOICE", "").strip() or DEFAULT_EDGE_VOICE
+    fallback = (
+        os.getenv("ANNOUNCE_EDGE_VOICE_FALLBACK", "").strip() or FALLBACK_EDGE_VOICE
+    )
+    chain: list[str] = []
+    for voice in (primary, fallback):
+        if voice and voice not in chain:
+            chain.append(voice)
+    return chain
+
+
+def primary_edge_voice() -> str:
+    return os.getenv("ANNOUNCE_EDGE_VOICE", "").strip() or DEFAULT_EDGE_VOICE
+
+
+async def synthesize_edge_tts_mp3(
+    text: str, *, voice: str | None = None, max_retries: int = 4
+) -> bytes:
+    """Return mp3 bytes from Microsoft Edge TTS for ``text``."""
     try:
         import edge_tts  # type: ignore
     except ImportError as exc:
@@ -231,21 +253,137 @@ def _speak_windows_edge_tts(text: str) -> None:
             "edge-tts is required for Thai speech when no th-TH SAPI voice is installed"
         ) from exc
 
-    import asyncio
+    chosen = (voice or primary_edge_voice()).strip() or DEFAULT_EDGE_VOICE
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        raise ValueError("empty TTS text")
 
-    voice = (
-        os.getenv("ANNOUNCE_EDGE_VOICE", "").strip() or DEFAULT_EDGE_VOICE
-    )
     tmp = tempfile.NamedTemporaryFile(prefix="kcw-announce-", suffix=".mp3", delete=False)
     path = Path(tmp.name)
     tmp.close()
     try:
+        communicate = edge_tts.Communicate(
+            cleaned, chosen, max_retries=max_retries, retry_delay=1.0
+        )
+        await communicate.save(str(path))
+        data = path.read_bytes()
+        if not data:
+            raise RuntimeError(f"edge-tts returned empty audio for voice={chosen}")
+        return data
+    finally:
+        try:
+            path.unlink(missing_ok=True)
+        except Exception:
+            logger.debug("temp mp3 cleanup failed", exc_info=True)
 
-        async def _synth() -> None:
-            communicate = edge_tts.Communicate(text, voice)
-            await communicate.save(str(path))
 
-        asyncio.run(_synth())
+def _fetch_hq_tts_mp3(text: str) -> bytes | None:
+    """Ask HQ companion to synthesize Premwadee; None if proxy is not configured."""
+    import json
+    import urllib.error
+    import urllib.request
+
+    url = os.getenv("ANNOUNCE_TTS_URL", "").strip()
+    token = os.getenv("ANNOUNCE_TTS_TOKEN", "").strip()
+    if not url or not token:
+        return None
+
+    payload = json.dumps(
+        {"text": text, "voice": primary_edge_voice()},
+        ensure_ascii=False,
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Authorization": f"Bearer {token}",
+            "Accept": "audio/mpeg",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            data = resp.read()
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")[:200]
+        except Exception:
+            pass
+        raise RuntimeError(
+            f"HQ TTS proxy HTTP {exc.code}: {body or exc.reason}"
+        ) from exc
+    except Exception as exc:
+        raise RuntimeError(f"HQ TTS proxy failed: {exc}") from exc
+
+    if not data:
+        raise RuntimeError("HQ TTS proxy returned empty audio")
+    return data
+
+
+def _speak_windows_edge_tts(text: str) -> None:
+    import asyncio
+
+    try:
+        from edge_tts.exceptions import NoAudioReceived  # type: ignore
+    except Exception:  # pragma: no cover - older edge-tts
+        NoAudioReceived = Exception  # type: ignore[misc, assignment]
+
+    tmp = tempfile.NamedTemporaryFile(prefix="kcw-announce-", suffix=".mp3", delete=False)
+    path = Path(tmp.name)
+    tmp.close()
+    try:
+        audio: bytes | None = None
+        source = ""
+
+        # Prefer HQ proxy: Premwadee works from HQ LAN but often fails on the till IP.
+        if os.getenv("ANNOUNCE_TTS_URL", "").strip() and os.getenv(
+            "ANNOUNCE_TTS_TOKEN", ""
+        ).strip():
+            try:
+                audio = _fetch_hq_tts_mp3(text)
+                source = "hq-proxy"
+            except Exception:
+                logger.warning("HQ TTS proxy unavailable; trying local edge-tts", exc_info=True)
+
+        if audio is None:
+
+            async def _synth_local() -> str:
+                last_exc: BaseException | None = None
+                voices = _edge_voice_chain()
+                for idx, voice in enumerate(voices):
+                    try:
+                        data = await synthesize_edge_tts_mp3(text, voice=voice)
+                        path.write_bytes(data)
+                        if idx > 0:
+                            logger.warning(
+                                "edge-tts fell back to %s after %s failed",
+                                voice,
+                                voices[0],
+                            )
+                        return voice
+                    except NoAudioReceived as exc:
+                        last_exc = exc
+                        logger.warning(
+                            "edge-tts voice %s returned no audio: %s", voice, exc
+                        )
+                        continue
+                    except Exception as exc:
+                        last_exc = exc
+                        logger.warning(
+                            "edge-tts voice %s failed: %s", voice, exc
+                        )
+                        continue
+                if last_exc is not None:
+                    raise last_exc
+                raise RuntimeError("edge-tts voice chain empty")
+
+            source = f"local:{asyncio.run(_synth_local())}"
+        else:
+            path.write_bytes(audio)
+
+        logger.info("announce TTS ready via %s (%s bytes)", source, path.stat().st_size)
         _play_mp3_windows(path)
     finally:
         try:
