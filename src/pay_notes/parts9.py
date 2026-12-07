@@ -232,7 +232,7 @@ def _list_pimas_for_note(
           AND LTRIM(RTRIM(NOTENO)) = :noteno
           {extra}
           AND ISNULL(CANCELED, 'N') <> 'Y'
-        ORDER BY BILLDATE DESC, BILLNO DESC
+        ORDER BY BILLDATE ASC, BILLNO ASC
         """
     )
     try:
