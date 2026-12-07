@@ -35,6 +35,19 @@ approvers can use `รายการเบิก` / `อนุมัติ N` /
 
 `POST /expense-cash/requests/{id}/approve|needs-info|reject`
 
+### Accounting clearance (kcw-v2)
+
+Paid advances are cleared by linking to existing `expense_general` / `expense_receipt`
+rows via `expense_cash_expense_link` (allocated amount per link). When
+`amount − returned − linked ≤ 0`, `accounting_status` becomes `recorded`
+automatically. Manual “ลงค่าใช้จ่ายแล้ว” is removed; “ไม่ลงค่าใช้จ่าย” (`skipped`)
+remains. This is tracking only — no PV / VAT / Tiger payment side effects.
+
+Many advances may share one bill (e.g. monthly ค่าแรงโกว): select multiple paid
+requests on `/expense/cash-requests` → “เชื่อมบิลบริษัท/ทั่วไปใบเดียว”
+(`POST /api/expense/cash-requests/links/batch`). Each request still auto-records
+when its own remaining hits zero.
+
 ## Railway env
 
 Already: `LINE_*` (supports optional `LINE_CHANNEL_*_2` for a second OA), Supabase service role.
