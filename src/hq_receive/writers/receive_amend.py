@@ -8,7 +8,8 @@ applies only the **difference** to everything that the first post already touche
 - ``PIMAS`` header + ``PIDET`` rows are rewritten by LINE (surplus rows are
   soft-canceled, never deleted — the writer has no DELETE grant).
 - ``ICMAS.QTYOH2`` moves by (new stock qty − old stock qty) per product. Stock is
-  never added a second time.
+  never added a second time. HQ KSS ``trg_PIDET_sync_icmas_qtyoh2`` already rebuilds
+  QTYOH2 on every PIDET write, so the delta is applied to on-hand read *before* PIDET.
 - ``ICLOW`` moves only for PO lines whose consumption changed (removed, swapped,
   qty edited, newly linked): this bill's old consumption is reversed first
   (un-stamp ``RECEIVED``/``RCVDNO`` = this BN, or add the consumed qty back to
@@ -268,6 +269,22 @@ def plan_amend(old_receipt: dict[str, Any], new_receipt: dict[str, Any]) -> dict
     }
 
 
+def _locked_qtyoh2(conn, bcode: str) -> float:
+    row = conn.execute(
+        text(
+            """
+            SELECT CONVERT(float, COALESCE(QTYOH2,0)) AS QTYOH2
+            FROM dbo.ICMAS WITH (UPDLOCK, ROWLOCK)
+            WHERE LTRIM(RTRIM(BCODE)) = :bcode
+            """
+        ),
+        {"bcode": bcode},
+    ).mappings().first()
+    if not row:
+        raise HqReceiveError("missing_icmas", f"ไม่พบรหัส {bcode} ใน ICMAS")
+    return _num(row.get("QTYOH2"))
+
+
 def _reverse_iclow(conn, *, iclow_id: int, consumed: float, billno: str) -> None:
     """Undo what posting ``billno`` did to one ICLOW row (see ``_apply_iclow_receive``)."""
     row = conn.execute(
@@ -495,6 +512,12 @@ def amend_vendor_receive(
                 if not bcode or not _fetch_icmas_row(conn, bcode):
                     raise HqReceiveError("missing_icmas", f"ไม่พบรหัส {bcode} ใน ICMAS")
 
+            # PIDET writes fire trg_PIDET_sync_icmas_qtyoh2 (QTYOH2 rebuilt from the ledger),
+            # so on-hand must be read before PIDET changes or the delta lands twice.
+            qty_before = {
+                b: _locked_qtyoh2(conn, b) for b in sorted(set(old_stock) | set(new_stock))
+            }
+
             # ---- PIMAS header (same BILLNO) ----
             updated = conn.execute(
                 text(
@@ -652,7 +675,7 @@ def amend_vendor_receive(
                     has_cost = False
                 if not cur:
                     raise HqReceiveError("missing_icmas", f"ไม่พบรหัส {bcode} ใน ICMAS")
-                qty_now = _num(cur.get("QTYOH2"))
+                qty_now = qty_before[bcode]
                 qty_new = round(qty_now + delta, 4)
                 if delta < 0 and qty_new < -qty_tolerance():
                     raise HqReceiveError(

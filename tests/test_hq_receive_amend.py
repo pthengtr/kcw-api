@@ -244,10 +244,37 @@ class _Res:
 
 
 class FakeConn:
-    def __init__(self, *, pimas, pidet, icmas, iclow=None):
+    """KSS stand-in. ``pidet_trigger`` mimics trg_PIDET_sync_icmas_qtyoh2: every PIDET
+    insert / update / cancel moves ICMAS.QTYOH2 by the ledger change, inside the statement."""
+
+    def __init__(self, *, pimas, pidet, icmas, iclow=None, pidet_trigger=False):
         self.pimas, self.pidet, self.icmas = pimas, pidet, icmas
         self.iclow: dict[int, dict] = iclow or {}
+        self.pidet_trigger = pidet_trigger
         self.log: list[tuple[str, dict]] = []
+
+    def _ledger(self, bcode, qty):
+        if self.pidet_trigger and bcode in self.icmas:
+            self.icmas[bcode]["QTYOH2"] = round(self.icmas[bcode]["QTYOH2"] + qty, 4)
+
+    def _pidet_write(self, sql, params):
+        rows = {int(r["LINE"]): r for r in self.pidet}
+        row = rows.get(int(params.get("line") or 0))
+        if sql.startswith("INSERT INTO dbo.PIDET"):
+            self.pidet.append({"LINE": params["line"], "BCODE": params["bcode"],
+                               "QTY": params["qty"], "CANCELED": "N"})
+            self._ledger(params["bcode"], params["qty"])
+            return _Res([], rowcount=1)
+        if row is None:
+            return _Res([], rowcount=0)
+        if row["CANCELED"] != "Y":
+            self._ledger(row["BCODE"], -row["QTY"])
+        if "SET CANCELED = 'Y'" in sql:
+            row["CANCELED"] = "Y"
+        else:
+            row.update(BCODE=params["bcode"], QTY=params["qty"], CANCELED="N")
+            self._ledger(row["BCODE"], row["QTY"])
+        return _Res([], rowcount=1)
 
     def _iclow(self, sql, params):
         row = self.iclow.get(int(params.get("iclow_id") or 0))
@@ -283,7 +310,11 @@ class FakeConn:
         if "FROM dbo.PIMAS" in sql and "<> :bn" in sql:
             return _Res([])
         if "FROM dbo.ICMAS" in sql:
-            return _Res([self.icmas[params["bcode"]]])
+            return _Res([dict(self.icmas[params["bcode"]])])
+        if sql.startswith(("UPDATE dbo.PIDET", "INSERT INTO dbo.PIDET")):
+            return self._pidet_write(sql, params)
+        if sql.startswith("UPDATE dbo.ICMAS SET QTYOH2") and params.get("bcode") in self.icmas:
+            self.icmas[params["bcode"]]["QTYOH2"] = params["qty"]
         return _Res([], rowcount=1)
 
     def sql(self, needle):
@@ -299,7 +330,7 @@ def _wire_writer(monkeypatch, conn):
     monkeypatch.setattr(receive_amend, "_fetch_icmas_row", lambda c, b: {"PCODE": "P", "MCODE": "M", "UI1": "pc"})
 
 
-def _conn_for(old, iclow=None, **pimas_over):
+def _conn_for(old, iclow=None, pidet_trigger=False, **pimas_over):
     plan = plan_receive(old)
     pimas = {"BILLNO": BILLNO, "BILLDATE": None, "ACCTNO": "V1", "NOTENO": "INV-1",
              "AFTERTAX": plan["aftertax"], "PAID": "N", "VOUCNO2": "",
@@ -315,7 +346,7 @@ def _conn_for(old, iclow=None, **pimas_over):
     # Default: the confirm fully received PO line 55 (open 5) and stamped it with this BN.
     if iclow is None:
         iclow = {55: {"ID": 55, "QTY": 5.0, "RECEIVED": "Y", "CANCELED": "N", "RCVDNO": BILLNO}}
-    return FakeConn(pimas=pimas, pidet=pidet, icmas=icmas, iclow=iclow)
+    return FakeConn(pimas=pimas, pidet=pidet, icmas=icmas, iclow=iclow, pidet_trigger=pidet_trigger)
 
 
 def _amended(old, lines_payload):
@@ -382,6 +413,50 @@ def test_amend_swap_po_line_for_correct_product(memory, monkeypatch):
     assert conn.iclow[55]["RECEIVED"] == "N"  # wrong product's PO is ค้างรับ again
     assert conn.iclow[77]["RECEIVED"] == "Y" and conn.iclow[77]["RCVDNO"] == BILLNO
     assert {c["bcode"]: c["delta"] for c in out["stock_changes"]} == {"B2": -5.0, "C3": 5.0}
+
+
+def _swap_b2_to_c3(ls):
+    ls[1] = {"bcode": "C3", "descr": "gamma", "bill_qty": 5, "received_qty": 5,
+             "entry_mode": "total", "line_total": 53.5}
+    return ls
+
+
+def test_amend_wrong_code_swap_with_pidet_trigger_applies_stock_once(memory, monkeypatch):
+    """BN691200353: wrong code's on-hand is exactly what this bill added (rest sold)."""
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    conn = _conn_for(old, pidet_trigger=True)
+    conn.icmas["B2"]["QTYOH2"] = 5.0
+    _wire_writer(monkeypatch, conn)
+    out = receive_amend.amend_vendor_receive(old, _amended(old, _swap_b2_to_c3), operator="t")
+    assert conn.icmas["B2"]["QTYOH2"] == 0.0
+    assert conn.icmas["C3"]["QTYOH2"] == 6.0
+    assert {c["bcode"]: (c["qtyoh2_before"], c["qtyoh2_after"]) for c in out["stock_changes"]} == {
+        "B2": (5.0, 0.0), "C3": (1.0, 6.0)
+    }
+
+
+@pytest.mark.parametrize("pidet_trigger", [False, True])
+def test_amend_qty_increase_adds_stock_once(memory, monkeypatch, pidet_trigger):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    conn = _conn_for(old, pidet_trigger=pidet_trigger)
+    _wire_writer(monkeypatch, conn)
+    new = _new_receipt(old, bill_qty=3, received_qty=3, line_total=321.0)
+    receive_amend.amend_vendor_receive(old, new, operator="t")
+    assert conn.icmas["A1"]["QTYOH2"] == 11.0
+
+
+def test_amend_still_refuses_stock_sold_since_with_pidet_trigger(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    conn = _conn_for(old, pidet_trigger=True)
+    conn.icmas["B2"]["QTYOH2"] = 4.0  # one of the five already sold
+    _wire_writer(monkeypatch, conn)
+    with pytest.raises(HqReceiveError) as e:
+        receive_amend.amend_vendor_receive(old, _amended(old, _swap_b2_to_c3), operator="t")
+    assert e.value.code == "stock_insufficient"
+    assert "สต็อกคงเหลือ 4.00" in e.value.message
 
 
 def test_amend_refuses_po_line_closed_by_another_bill(memory, monkeypatch):
