@@ -9,8 +9,11 @@ applies only the **difference** to everything that the first post already touche
   soft-canceled, never deleted — the writer has no DELETE grant).
 - ``ICMAS.QTYOH2`` moves by (new stock qty − old stock qty) per product. Stock is
   never added a second time.
-- ``ICLOW`` is untouched: PO consumption must stay identical, so a PO line can
-  never be consumed (or re-opened) twice by an edit.
+- ``ICLOW`` moves only for PO lines whose consumption changed (removed, swapped,
+  qty edited, newly linked): this bill's old consumption is reversed first
+  (un-stamp ``RECEIVED``/``RCVDNO`` = this BN, or add the consumed qty back to
+  ``QTY``) and the new one applied with the confirm rule, so a PO line is never
+  consumed twice. Refused when another bill / manual close took the line since.
 - ``ICMAS.COSTLAST`` follows the new cost only while this bill is still the one
   that set it.
 - AP (``AFTERTAX``/``DUEAMT``) is rewritten on the same invoice, never added.
@@ -43,6 +46,7 @@ from src.hq_receive.writers.receive_pimas import (
     BILLTYPE,
     BOOKNO_CASH,
     BOOKNO_CREDIT,
+    _apply_iclow_receive,
     _is_vat,
     _money,
     plan_receive,
@@ -126,8 +130,42 @@ def po_consumption(lines: list[dict[str, Any]]) -> dict[int, tuple[float, bool, 
     return out
 
 
+def po_changes(old_lines: list[dict[str, Any]], new_lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """PO lines (ICLOW) whose consumption differs between the posted and the edited bill."""
+    old_po = po_consumption(old_lines)
+    new_po = po_consumption(new_lines)
+    info = {int(ln["iclow_id"]): ln for ln in list(old_lines) + list(new_lines) if ln.get("iclow_id")}
+    out: list[dict[str, Any]] = []
+    for iclow_id in sorted(set(old_po) | set(new_po)):
+        before, after = old_po.get(iclow_id), new_po.get(iclow_id)
+        if before == after:
+            continue
+        ln = info[iclow_id]
+        out.append({
+            "iclow_id": iclow_id,
+            "bcode": str(ln.get("bcode") or "").strip(),
+            "po_docno": ln.get("po_docno") or "",
+            "old_qty": before[0] if before else 0.0,
+            "new_qty": after[0] if after else 0.0,
+            "removed": after is None,
+            "added": before is None,
+        })
+    return out
+
+
 def assert_amend_scope(old_lines: list[dict[str, Any]], new_lines: list[dict[str, Any]]) -> None:
-    """Edits that would touch PO ค้างรับ or credit notes are not supported (never double-post)."""
+    """Credit-note bills are not supported; a PO line may appear only once (never double-post)."""
+    seen: set[int] = set()
+    for ln in new_lines:
+        if not ln.get("iclow_id"):
+            continue
+        iclow_id = int(ln["iclow_id"])
+        if iclow_id in seen:
+            raise HqReceiveError(
+                "amend_po_duplicate",
+                f"รายการ PO (ICLOW {iclow_id}) ซ้ำในบิล — รวมเป็นรายการเดียวก่อนบันทึก",
+            )
+        seen.add(iclow_id)
     for ln in list(old_lines) + list(new_lines):
         if str(ln.get("variance_action") or "").strip().lower() == "credit_note" and (
             abs(line_received_qty(ln) - _num(ln.get("bill_qty") or ln.get("qty"))) > qty_tolerance()
@@ -137,16 +175,6 @@ def assert_amend_scope(old_lines: list[dict[str, Any]], new_lines: list[dict[str
                 f"รายการ {ln.get('bcode')} เป็นบิลที่มีใบลดหนี้ — แก้ไขบิลนี้ไม่ได้ "
                 "(ใบลดหนี้ต้องปรับในระบบเก่า/ฝ่ายบัญชีก่อน)",
             )
-    old_po = po_consumption(old_lines)
-    new_po = po_consumption(new_lines)
-    if old_po != new_po:
-        changed = sorted(set(old_po) ^ set(new_po) | {k for k in old_po if k in new_po and old_po[k] != new_po[k]})
-        raise HqReceiveError(
-            "amend_po_changed",
-            "แก้ไขจำนวนรับ/การผูก PO ของรายการที่ตัดยอดค้างรับ PO ไปแล้วไม่ได้ "
-            f"(ICLOW {', '.join(str(i) for i in changed)}) — ระบบจะไม่ตัดหรือเปิดยอดค้างรับซ้ำ; "
-            "แก้ได้เฉพาะชื่อ ราคา ส่วนลด VAT และหัวบิล หรือรายการที่ไม่ผูก PO",
-        )
 
 
 def assert_not_period_locked(*dates: Any) -> None:
@@ -236,7 +264,71 @@ def plan_amend(old_receipt: dict[str, Any], new_receipt: dict[str, Any]) -> dict
         "old_lines": old_lines,
         "stock_changes": stock_changes,
         "cost_changes": cost_changes,
+        "po_changes": po_changes(old_lines, new_plan["lines"]),
     }
+
+
+def _reverse_iclow(conn, *, iclow_id: int, consumed: float, billno: str) -> None:
+    """Undo what posting ``billno`` did to one ICLOW row (see ``_apply_iclow_receive``)."""
+    row = conn.execute(
+        text(
+            """
+            SELECT CONVERT(bigint, ID) AS ID,
+                   CONVERT(float, COALESCE(QTY, 0)) AS QTY,
+                   LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(RECEIVED,'')))) AS RECEIVED,
+                   LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) AS CANCELED,
+                   LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(RCVDNO,'')))) AS RCVDNO
+            FROM dbo.ICLOW WITH (UPDLOCK, HOLDLOCK)
+            WHERE CONVERT(bigint, ID) = :iclow_id
+            """
+        ),
+        {"iclow_id": int(iclow_id)},
+    ).mappings().first()
+    if not row:
+        raise HqReceiveError("iclow_missing", f"ไม่พบรายการ PO (ICLOW {iclow_id}) ในระบบเก่า — แก้ไขไม่ได้")
+    if _flag(row.get("RECEIVED")) == "Y":
+        rcvdno = str(row.get("RCVDNO") or "").strip()
+        if rcvdno != billno[:40]:
+            raise HqReceiveError(
+                "iclow_conflict",
+                f"รายการ PO (ICLOW {iclow_id}) ถูกรับปิดโดยบิล {rcvdno or 'อื่น'} แล้ว — "
+                "คืนยอดค้างรับให้บิลนี้ไม่ได้",
+            )
+        res = conn.execute(
+            text(
+                """
+                UPDATE dbo.ICLOW
+                SET RECEIVED = 'N', RCVDNO = NULL, RCVDDATE = NULL
+                WHERE CONVERT(bigint, ID) = :iclow_id
+                  AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(RECEIVED,'')))) = 'Y'
+                  AND LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(RCVDNO,'')))) = :bn
+                """
+            ),
+            {"iclow_id": int(iclow_id), "bn": billno[:40]},
+        )
+        if res.rowcount != 1:
+            raise HqReceiveError("iclow_conflict", f"เปิดยอดค้างรับ ICLOW {iclow_id} คืนไม่สำเร็จ")
+        return
+    if _flag(row.get("CANCELED")) == "Y":
+        raise HqReceiveError(
+            "iclow_conflict",
+            f"รายการ PO (ICLOW {iclow_id}) ถูกปิดยอด/ยกเลิกแล้ว — คืนยอดค้างรับให้บิลนี้ไม่ได้",
+        )
+    if consumed <= qty_tolerance():
+        return
+    res = conn.execute(
+        text(
+            """
+            UPDATE dbo.ICLOW SET QTY = :qty
+            WHERE CONVERT(bigint, ID) = :iclow_id
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(RECEIVED,'')))) <> 'Y'
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
+            """
+        ),
+        {"qty": round(_num(row.get("QTY")) + consumed, 4), "iclow_id": int(iclow_id)},
+    )
+    if res.rowcount != 1:
+        raise HqReceiveError("iclow_conflict", f"คืนยอดค้างรับ ICLOW {iclow_id} ไม่สำเร็จ")
 
 
 # --------------------------------------------------------------------------
@@ -596,8 +688,22 @@ def amend_vendor_receive(
                          "qtyoh2_before": qty_now, "qtyoh2_after": qty_new}
                     )
 
-            # ICLOW quantities / RECEIVED are intentionally untouched (PO consumption
-            # is unchanged — enforced by assert_amend_scope). Only the stamp date follows.
+            # ---- ICLOW: only PO lines whose consumption changed; reverse then re-apply ----
+            new_by_iclow = {int(ln["iclow_id"]): ln for ln in new_lines if ln.get("iclow_id")}
+            old_po = po_consumption(old_lines)
+            for change in plan["po_changes"]:
+                iclow_id = int(change["iclow_id"])
+                if iclow_id in old_po:
+                    _reverse_iclow(conn, iclow_id=iclow_id, consumed=old_po[iclow_id][0], billno=billno)
+                if iclow_id in new_by_iclow:
+                    _apply_iclow_receive(
+                        conn,
+                        iclow_id=iclow_id,
+                        line=new_by_iclow[iclow_id],
+                        rcvdno=billno[:40],
+                        rcvddate=billdate,
+                    )
+
             if date_changed:
                 try:
                     conn.execute(
@@ -615,7 +721,7 @@ def amend_vendor_receive(
     except HqReceiveError:
         raise
     except (ProgrammingError, DBAPIError) as exc:
-        hint = transfer_write_permission_hint(exc, branch="hq", tables="PIMAS/PIDET/ICMAS")
+        hint = transfer_write_permission_hint(exc, branch="hq", tables="PIMAS/PIDET/ICMAS/ICLOW")
         if hint:
             raise HqReceiveError("permission_denied", hint) from exc
         logger.exception("HQ receive PIMAS amend failed (rolled back)")
@@ -639,6 +745,7 @@ def amend_vendor_receive(
         "old_aftertax": float(old_plan_after),
         "stock_changes": applied_stock,
         "cost_changes": applied_cost or plan["cost_changes"],
+        "po_changes": plan["po_changes"],
         "warnings": warnings,
         "lines": new_lines,
     }

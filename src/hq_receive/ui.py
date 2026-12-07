@@ -238,8 +238,8 @@ dialog h3{margin:0 0 10px;font-size:16px}
       </div>
       <div class="note" id="amendBar" hidden style="margin-bottom:10px">
         <strong>แก้ไขบิลที่ยืนยันแล้ว <span id="amendBill"></span></strong>
-        <div class="meta" style="margin-top:4px">แก้ได้: หัวบิล · รายการ · จำนวน · ราคา · ส่วนลด · VAT — ระบบแก้บิลเดิมในระบบเก่า (เลขที่เดิม) ปรับสต็อก/ยอดเจ้าหนี้เฉพาะส่วนต่าง ไม่เพิ่มซ้ำ ·
-          เปลี่ยนเจ้าหนี้ไม่ได้ · รายการที่ตัดยอดค้างรับ PO แล้วแก้จำนวนรับไม่ได้ · บิลที่ชำระเจ้าหนี้แล้ว / ผูกใบวางบิล / ปิดงวด / มีใบลดหนี้ แก้ไม่ได้</div>
+        <div class="meta" style="margin-top:4px">แก้ได้: หัวบิล · เพิ่ม/ลบ/เปลี่ยนรายการ · จำนวน · ราคา · ส่วนลด · VAT — ระบบแก้บิลเดิมในระบบเก่า (เลขที่เดิม) ปรับสต็อก ยอดค้างรับ PO และยอดเจ้าหนี้เฉพาะส่วนต่าง ไม่เพิ่มซ้ำ ·
+          เปลี่ยนเจ้าหนี้ไม่ได้ · รายการที่จัดเก็บเข้าที่แล้วลดจำนวนต่ำกว่าที่เก็บไม่ได้ · บิลที่ชำระเจ้าหนี้แล้ว / ผูกใบวางบิล / ปิดงวด / มีใบลดหนี้ แก้ไม่ได้</div>
         <label class="field" style="margin-top:8px"><span>เหตุผลการแก้ไข *</span><input id="amendReason" maxlength="200" placeholder="เช่น คีย์ราคาผิด / ส่วนลดไม่ครบ"/></label>
       </div>
       <div class="grid">
@@ -969,7 +969,6 @@ function addDirect(p){
   return 'เพิ่ม ' + p.bcode + ' เข้าบิลแล้ว (ไม่ผูก PO)';
 }
 function addWithPo(p, openRow){
-  if(state.amendId) return 'แก้ไขบิลที่ยืนยันแล้วเพิ่มรายการที่ผูก PO ไม่ได้ (จะตัดยอดค้างรับ PO ซ้ำ) — เพิ่มเป็นรายการนอก PO แทน';
   const id = Number(openRow.iclow_id);
   if(state.draftLines.some(l => Number(l.iclow_id) === id)) return 'รายการ PO นี้อยู่ในบิลแล้ว';
   const ln = lineFromOpen(openRow);
@@ -1270,7 +1269,7 @@ function renderDraft(){
     const priceVal = ln.drv === 'price' ? fmtPrice(ln.bill_price) : (ln.line_total == null ? '' : fmtPrice(c.bill_price));
     const totalVal = ln.drv === 'total' ? fmtMoneyIn(ln.line_total) : (ln.bill_price == null ? '' : fmtMoneyIn(c.line_total));
     const ph = ln.po_cost ? ((ln.po_docno ? 'PO ' : 'ทุนล่าสุด ') + fmtPrice(ln.po_cost)) : '';
-    tr.innerHTML = `<td><input type="checkbox" data-sel="${idx}" ${selected?'checked':''} ${state.amendId && ln.iclow_id ? 'disabled' : ''} title="ติ๊กออก = ไม่มีในบิลนี้ (ยังค้างรับใน PO)" aria-label="เลือกรับ ${esc(ln.bcode||'')}"/></td>
+    tr.innerHTML = `<td><input type="checkbox" data-sel="${idx}" ${selected?'checked':''} title="ติ๊กออก = ไม่มีในบิลนี้ (ยังค้างรับใน PO)" aria-label="เลือกรับ ${esc(ln.bcode||'')}"/></td>
       <td class="num line-seq">${esc(ln.po_seq)}</td>
       <td><button type="button" class="btn-verify ${verified?'on':''}" data-verify="${idx}" ${!selected?'disabled':''} title="${verified?'ยกเลิกยืนยันตรวจ':'ยืนยันตรวจรายการ (ใช้ได้แม้ไม่แก้ค่า)'}" aria-label="ยืนยันตรวจ ${esc(ln.bcode||'')}">✓</button></td>
       <td>
@@ -1296,7 +1295,7 @@ function renderDraft(){
       <td><span class="chip ${st}">${esc(STATUS_LABEL[st]||st)}</span></td>
       <td>
         <button type="button" class="ghost" data-hold="${idx}">${st==='hold'?'ปลดพัก':'พัก'}</button>
-        <button type="button" class="ghost" data-skip="${idx}" ${state.amendId && ln.iclow_id ? 'disabled' : ''} title="ไม่รับรอบนี้ คงค้างรับ">ไม่รับ</button>
+        <button type="button" class="ghost" data-skip="${idx}" title="${state.amendId ? 'นำรายการออกจากบิล (คืนสต็อก/คืนค้างรับ PO)' : 'ไม่รับรอบนี้ คงค้างรับ'}">${state.amendId ? 'ลบรายการ' : 'ไม่รับ'}</button>
       </td>`;
     body.appendChild(tr);
     refreshVarianceCell(idx);
@@ -1907,10 +1906,12 @@ function renderAmendLog(list){
   box.innerHTML = '<strong>ประวัติการแก้ไข</strong>' + list.map(a => {
     const ch = (a.changes||[]).map(c => `<li>${esc(amendChangeText(c))}</li>`).join('');
     const stock = ((a.parts9||{}).stock_changes||[]).map(s => `${esc(s.bcode)} ${Number(s.delta)>0?'+':''}${histQty(s.delta)}`).join(', ');
+    const po = ((a.parts9||{}).po_changes||[]).map(p => `${esc(p.po_docno||'')} ${esc(p.bcode)} ${histQty(p.old_qty)} → ${histQty(p.new_qty)}`).join(', ');
     return `<div style="margin-top:8px;padding:8px;border:1px solid var(--line,#ddd);border-radius:8px">
       <div class="meta">${esc(fmtDt(a.amended_at))} · ผู้แก้ไข ${esc(a.amended_by||'-')}${a.reason ? ' · เหตุผล: ' + esc(a.reason) : ''}</div>
       <ul style="margin:4px 0 0 18px;padding:0">${ch}</ul>
-      ${stock ? `<div class="meta">ปรับสต็อก: ${stock}</div>` : ''}</div>`;
+      ${stock ? `<div class="meta">ปรับสต็อก: ${stock}</div>` : ''}
+      ${po ? `<div class="meta">ปรับค้างรับ PO: ${po}</div>` : ''}</div>`;
   }).join('');
 }
 

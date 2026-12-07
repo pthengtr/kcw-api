@@ -731,7 +731,8 @@ def _sticker_totals(lines: list[dict[str, Any]]) -> dict[str, float]:
 def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
     """Edit a confirmed receipt: same PARTS9 bill (BN), money/stock/PO applied as a difference.
 
-    The vendor and every PO-consuming quantity stay fixed; see ``writers/receive_amend.py``.
+    The vendor stays fixed; lines may be removed / swapped / re-quantified and PO ค้างรับ
+    follows. See ``writers/receive_amend.py``.
     """
     from src.hq_receive import db_v2
 
@@ -834,6 +835,7 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
             "tax": result.get("tax"),
             "stock_changes": result.get("stock_changes"),
             "cost_changes": result.get("cost_changes"),
+            "po_changes": result.get("po_changes"),
             "sticker_changes": sticker_changes,
             "warnings": result.get("warnings"),
         },
@@ -849,8 +851,19 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
             f"ทุน {c.get('bcode')} เปลี่ยน {float(c.get('old_cost') or 0):,.4f} → {float(c.get('new_cost') or 0):,.4f}"
             " — ตรวจผลกระทบกับต้นทุนขายที่ตัดไปแล้ว"
         )
+    for c in result.get("po_changes") or []:
+        warnings.append(
+            f"PO {c.get('po_docno') or ''} {c.get('bcode')}: ตัดค้างรับ "
+            f"{float(c.get('old_qty') or 0):,.2f} → {float(c.get('new_qty') or 0):,.2f}"
+        )
     if audit["sticker_increase"]:
         warnings.append("จำนวนรับเพิ่มขึ้น — พิมพ์บาร์โค้ดเพิ่มสำหรับส่วนที่เพิ่ม")
+    dropped = [c for c in sticker_changes if c["new_qty"] < c["old_qty"]]
+    if dropped:
+        warnings.append(
+            "นำบาร์โค้ดที่พิมพ์เกินออก: "
+            + ", ".join(f"{c['bcode']} {c['old_qty'] - c['new_qty']:,.0f}" for c in dropped)
+        )
     sticker_lines = [
         {"bcode": ln.get("bcode"), "qty": line_sticker_qty(ln), "descr": ln.get("descr") or ""}
         for ln in (saved.get("lines") or lines)

@@ -133,26 +133,27 @@ def test_amendment_changes_lists_header_and_line_edits(memory):
     assert ("line", "removed", None) in keys
 
 
-def test_scope_blocks_po_consumption_change_but_allows_price_edit(memory):
+def test_scope_allows_po_line_edits_and_reports_po_changes(memory):
     old = _confirmed(memory)
     old_lines = assert_confirmable(old)
     new_ok = [dict(ln, entry_total_inc_vat=999.0) for ln in old_lines]
     assert_amend_scope(old_lines, new_ok)  # money only → fine
+    assert receive_amend.po_changes(old_lines, new_ok) == []
 
     more = [dict(ln, received_qty=6, bill_qty=6, qty=6) if ln.get("iclow_id") else dict(ln) for ln in old_lines]
-    with pytest.raises(HqReceiveError) as e:
-        assert_amend_scope(old_lines, more)
-    assert e.value.code == "amend_po_changed"
+    assert_amend_scope(old_lines, more)
+    ((c,),) = [receive_amend.po_changes(old_lines, more)]
+    assert (c["iclow_id"], c["old_qty"], c["new_qty"]) == (55, 5.0, 6.0)
 
     dropped = [dict(ln) for ln in old_lines if not ln.get("iclow_id")]
-    with pytest.raises(HqReceiveError) as e:
-        assert_amend_scope(old_lines, dropped)
-    assert e.value.code == "amend_po_changed"
+    assert_amend_scope(old_lines, dropped)
+    ((c,),) = [receive_amend.po_changes(old_lines, dropped)]
+    assert c["removed"] is True and c["new_qty"] == 0.0
 
-    added_po = old_lines + [dict(old_lines[0], iclow_id=99)]
+    dup = old_lines + [dict(old_lines[1])]
     with pytest.raises(HqReceiveError) as e:
-        assert_amend_scope(old_lines, added_po)
-    assert e.value.code == "amend_po_changed"
+        assert_amend_scope(old_lines, dup)
+    assert e.value.code == "amend_po_duplicate"
 
 
 def test_scope_blocks_credit_note_lines():
@@ -243,14 +244,38 @@ class _Res:
 
 
 class FakeConn:
-    def __init__(self, *, pimas, pidet, icmas):
+    def __init__(self, *, pimas, pidet, icmas, iclow=None):
         self.pimas, self.pidet, self.icmas = pimas, pidet, icmas
+        self.iclow: dict[int, dict] = iclow or {}
         self.log: list[tuple[str, dict]] = []
+
+    def _iclow(self, sql, params):
+        row = self.iclow.get(int(params.get("iclow_id") or 0))
+        if row is None:
+            return _Res([], rowcount=0)
+        is_open = row["RECEIVED"] != "Y" and row["CANCELED"] != "Y"
+        if sql.startswith("SELECT"):
+            if "AS RCVDNO" in sql or is_open:
+                return _Res([dict(row)])
+            return _Res([])
+        if "SET RECEIVED = 'N'" in sql:
+            if row["RECEIVED"] != "Y" or row["RCVDNO"] != params["bn"]:
+                return _Res([], rowcount=0)
+            row.update(RECEIVED="N", RCVDNO="")
+        elif not is_open:
+            return _Res([], rowcount=0)
+        elif "SET RECEIVED = 'Y'" in sql:
+            row.update(RECEIVED="Y", RCVDNO=params["rcvdno"])
+        elif "SET QTY" in sql:
+            row["QTY"] = params["qty"]
+        return _Res([], rowcount=1)
 
     def execute(self, stmt, params=None):
         sql = " ".join(str(stmt).split())
         params = dict(params or {})
         self.log.append((sql, params))
+        if "dbo.ICLOW" in sql and "iclow_id" in params:
+            return self._iclow(sql, params)
         if "FROM dbo.PIMAS" in sql and "AS PAID" in sql:
             return _Res([self.pimas] if self.pimas else [])
         if "FROM dbo.PIDET" in sql:
@@ -274,7 +299,7 @@ def _wire_writer(monkeypatch, conn):
     monkeypatch.setattr(receive_amend, "_fetch_icmas_row", lambda c, b: {"PCODE": "P", "MCODE": "M", "UI1": "pc"})
 
 
-def _conn_for(old, **pimas_over):
+def _conn_for(old, iclow=None, **pimas_over):
     plan = plan_receive(old)
     pimas = {"BILLNO": BILLNO, "BILLDATE": None, "ACCTNO": "V1", "NOTENO": "INV-1",
              "AFTERTAX": plan["aftertax"], "PAID": "N", "VOUCNO2": "",
@@ -287,7 +312,88 @@ def _conn_for(old, **pimas_over):
     icmas = {"A1": {"QTYOH2": 10.0, "COSTLAST": plan["lines"][0]["cost"]},
              "B2": {"QTYOH2": 50.0, "COSTLAST": plan["lines"][1]["cost"]},
              "C3": {"QTYOH2": 1.0, "COSTLAST": 0.0}}
-    return FakeConn(pimas=pimas, pidet=pidet, icmas=icmas)
+    # Default: the confirm fully received PO line 55 (open 5) and stamped it with this BN.
+    if iclow is None:
+        iclow = {55: {"ID": 55, "QTY": 5.0, "RECEIVED": "Y", "CANCELED": "N", "RCVDNO": BILLNO}}
+    return FakeConn(pimas=pimas, pidet=pidet, icmas=icmas, iclow=iclow)
+
+
+def _amended(old, lines_payload):
+    payload = _edit_payload(old)
+    payload["lines"] = lines_payload(payload["lines"])
+    payload["bill_net"] = round(sum(float(l["line_total"]) for l in payload["lines"]), 2)
+    lines = service._normalize_lines(payload["lines"], "inclusive")
+    head = service._header_body(payload, actor="t")
+    totals = service._totals(lines, {**payload, **head})
+    return {**old, **head, "lines": lines,
+            **{k: totals[k] for k in ("subtotal", "discount", "vat", "net", "rounding_adj", "net_adjust")}}
+
+
+def test_amend_removing_stamped_po_line_reopens_po_and_returns_stock(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    conn = _conn_for(old)
+    _wire_writer(monkeypatch, conn)
+    new = _amended(old, lambda ls: ls[:1])
+    out = receive_amend.amend_vendor_receive(old, new, operator="t")
+
+    assert conn.iclow[55]["RECEIVED"] == "N" and not conn.iclow[55]["RCVDNO"]
+    assert conn.iclow[55]["QTY"] == 5.0  # whole PO line is ค้างรับ again
+    assert {c["bcode"]: c["delta"] for c in out["stock_changes"]} == {"B2": -5.0}
+    assert out["aftertax"] == pytest.approx(214.0)
+    ((_, p),) = conn.sql("UPDATE dbo.PIMAS SET JOURMODE")
+    assert p["lines"] == 1
+    ((_, c),) = conn.sql("UPDATE dbo.PIDET SET CANCELED = 'Y'")
+    assert c["line"] == 20
+    assert [x["iclow_id"] for x in out["po_changes"]] == [55]
+
+
+def test_amend_reducing_partially_received_po_line_returns_open_qty(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    # The confirm only reduced ICLOW (open was 8 → 3 left, not stamped).
+    conn = _conn_for(old, iclow={55: {"ID": 55, "QTY": 3.0, "RECEIVED": "N", "CANCELED": "N", "RCVDNO": ""}})
+    _wire_writer(monkeypatch, conn)
+
+    def fewer(ls):
+        ls[1].update(bill_qty=2, received_qty=2, line_total=21.4)
+        return ls
+
+    out = receive_amend.amend_vendor_receive(old, _amended(old, fewer), operator="t")
+    # 3 + 5 back = 8 open, then 2 consumed again = 6 ค้างรับ
+    assert conn.iclow[55]["QTY"] == pytest.approx(6.0)
+    assert conn.iclow[55]["RECEIVED"] == "N"
+    assert {c["bcode"]: c["delta"] for c in out["stock_changes"]} == {"B2": -3.0}
+
+
+def test_amend_swap_po_line_for_correct_product(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    conn = _conn_for(old)
+    conn.iclow[77] = {"ID": 77, "QTY": 5.0, "RECEIVED": "N", "CANCELED": "N", "RCVDNO": ""}
+    _wire_writer(monkeypatch, conn)
+
+    def swap(ls):
+        ls[1] = {"iclow_id": 77, "po_docno": "PO2", "bcode": "C3", "descr": "gamma", "bill_qty": 5,
+                 "received_qty": 5, "entry_mode": "total", "line_total": 53.5}
+        return ls
+
+    out = receive_amend.amend_vendor_receive(old, _amended(old, swap), operator="t")
+    assert conn.iclow[55]["RECEIVED"] == "N"  # wrong product's PO is ค้างรับ again
+    assert conn.iclow[77]["RECEIVED"] == "Y" and conn.iclow[77]["RCVDNO"] == BILLNO
+    assert {c["bcode"]: c["delta"] for c in out["stock_changes"]} == {"B2": -5.0, "C3": 5.0}
+
+
+def test_amend_refuses_po_line_closed_by_another_bill(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    for row in ({"ID": 55, "QTY": 3.0, "RECEIVED": "Y", "CANCELED": "N", "RCVDNO": "BN691200099"},
+                {"ID": 55, "QTY": 3.0, "RECEIVED": "N", "CANCELED": "Y", "RCVDNO": ""}):
+        conn = _conn_for(old, iclow={55: row})
+        _wire_writer(monkeypatch, conn)
+        with pytest.raises(HqReceiveError) as e:
+            receive_amend.amend_vendor_receive(old, _amended(old, lambda ls: ls[:1]), operator="t")
+        assert e.value.code == "iclow_conflict"
 
 
 def test_amend_writes_difference_only(memory, monkeypatch):
@@ -439,16 +545,23 @@ def test_service_rejects_unconfirmed_missing_reason_vendor_change_and_noop(memor
     assert e.value.code == "no_changes"
 
 
-def test_service_blocks_po_qty_change_credit_note_tax_doc_and_putaway(memory, monkeypatch):
+def test_service_allows_removing_po_line_in_dry_run(memory):
+    old = _confirmed(memory)
+    payload = _edit_payload(old)
+    payload["lines"] = payload["lines"][:1]  # B2 (PO line) keyed by mistake
+    payload["bill_net"] = 214.0
+    out = service.amend_receipt(old["receipt_id"], payload, actor="t")
+    assert out["dry_run"] is True
+    assert out["write"]["po_changes"] == [
+        {"iclow_id": 55, "bcode": "B2", "po_docno": "PO1", "old_qty": 5.0, "new_qty": 0.0,
+         "removed": True, "added": False}
+    ]
+    assert ("line", "removed") in {(c["scope"], c.get("action")) for c in out["changes"]}
+
+
+def test_service_blocks_credit_note_tax_doc_and_putaway(memory, monkeypatch):
     old = _confirmed(memory)
     rid = old["receipt_id"]
-    payload = _edit_payload(old)
-    payload["lines"][1].update(bill_qty=6, received_qty=6, line_total=64.2)
-    payload["bill_net"] = 214.0 + 64.2
-    with pytest.raises(HqReceiveError) as e:
-        service.amend_receipt(rid, payload, actor="t")
-    assert e.value.code == "amend_po_changed"
-
     ok = _edit_payload(old)
     ok["lines"][0]["line_total"] = 250.0
     ok["bill_net"] = 303.5
