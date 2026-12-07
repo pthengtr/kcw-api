@@ -21,12 +21,13 @@ def low_stock_reorder_qty(*, qtyget: Any, qtymin: Any, qtyoh: Any) -> float | No
     """Order qty for a new waiting row, or None when this on-hand is not below qtylo.
 
     PARTS9 calls this field qtylo. On ICMAS it is QTYMIN.
-    qtylo -1 (any QTYMIN < 0) means do not order. qtylo 0 is not a reorder point.
-    A waiting row is opened when on-hand reaches or falls under a positive qtylo.
+    qtylo -1 (any QTYMIN < 0) means do not order. qtylo 0 is a reorder point:
+    PARTS9 desktop opens รอสั่ง for it once on-hand reaches 0 or goes negative.
+    A waiting row is opened when on-hand reaches or falls under qtylo.
     The row qty is QTYGET when that lot is set, otherwise the gap up to qtylo.
     """
     minimum = _num(qtymin)
-    if minimum is None or minimum <= 0:
+    if minimum is None or minimum < 0:
         return None
     on_hand = _num(qtyoh) or 0.0
     if on_hand > minimum:
@@ -45,7 +46,7 @@ def ensure_hq_low_stock_iclow(
 ) -> int | None:
     """Insert one ORDERED='N' ICLOW row when this branch's on-hand has reached qtylo and nothing is open.
 
-    Returns the new ICLOW.ID, or None when qtylo is 0 or -1, on-hand is still above
+    Returns the new ICLOW.ID, or None when qtylo is -1, on-hand is still above
     it, or an unreceived ICLOW row already exists.
     """
     code = (bcode or "").strip()
