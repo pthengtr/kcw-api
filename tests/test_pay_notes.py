@@ -1399,6 +1399,22 @@ def test_list_note_bills_with_lines_unvouchered_only(monkeypatch):
     assert [b["BILLNO"] for b in all_bills] == ["PAID-1", "OPEN-1"]
 
 
+def test_note_bills_sql_orders_oldest_first():
+    from unittest.mock import MagicMock
+    from src.pay_notes import parts9 as p9
+
+    eng = MagicMock()
+    conn = eng.connect.return_value.__enter__.return_value
+    conn.execute.return_value.mappings.return_value.all.return_value = []
+
+    p9.list_note_bills("HQ", "THL", "BI6908147", engine=eng)
+    p9.list_attached_bills("HQ", "THL", "BI6908147", engine=eng)
+
+    for call in conn.execute.call_args_list:
+        sql = str(call.args[0])
+        assert "ORDER BY BILLDATE ASC, BILLNO ASC" in sql
+
+
 def test_note_detail_uses_unvouchered_bills_for_open_note(monkeypatch):
     from unittest.mock import MagicMock, patch
     from fastapi.testclient import TestClient
