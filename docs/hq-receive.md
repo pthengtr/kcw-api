@@ -57,7 +57,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 | Write flag | `HQ_RECEIVE_PIMAS_WRITE_ENABLED` (software default false; enable on HQ after grants). `HQ_RECEIVE_REQUIRE_SUPABASE=true` fails loudly instead of RAM fallback. |
 | Stickers | From **received qty** (+free once, quarantine excluded) on confirmed lines / history reprint; 0 → 0 |
 | Site | HQ `KSS` only — never SYP |
-| Amend confirmed bill | History → bill detail → **แก้ไขบิล** reloads the bill into the key-in page; save = `POST /api/receipts/{id}/amend` (reason required). Same `BILLNO`, PIMAS/PIDET updated in place, **stock and cost move by the difference only** (never re-added), AP follows `AFTERTAX`/`DUEAMT` of the same bill (never a second payable), **ICLOW is untouched** (PO consumption frozen). See *Amend confirmed bill* below. |
+| Amend confirmed bill | History → bill detail → **แก้ไขบิล** reloads the bill into the key-in page; save = `POST /api/receipts/{id}/amend` (reason required). Same `BILLNO`, PIMAS/PIDET updated in place, **stock and cost move by the difference only** (never re-added), AP follows `AFTERTAX`/`DUEAMT` of the same bill (never a second payable), lines may be removed / swapped / re-quantified and PO ค้างรับ follows. See *Amend confirmed bill* below. |
 
 ## API
 
@@ -84,6 +84,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 - `POST|PUT|GET /api/receipts[/{id}]` (body now accepts `doc_type`, `vat_mode`, `calc_mode`, `free_qty`, `entry_total_*`, `line_discount_*`, `quarantine_qty`, `po_close_remaining`)
 - `POST /api/receipts/{id}/confirm` (idempotent claim + duplicate vendor-bill guard)
 - `POST /api/receipts/{id}/amend` — edit a **confirmed** bill (body = receipt body + `reason`); `GET /api/history/{id}` also returns `amendments` and `can_amend`
+- `POST /api/receipts/{id}/putaway/undo` — `{line_nos, reason}`: undo the stored qty of those lines (soft, audited) so the bill can be amended; putaway logs only
 - `GET /api/history` (alias `/api/receipts/history`)
 - `GET /api/stickers/config`
 - `POST /api/stickers/preview`
@@ -122,7 +123,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 - `vendor_prefs` / `sticker_prefs`
 - `tax_invoice_docs` / `tax_invoice_allocations` — DO → Tax Invoice (N:1, 1:N), variance → รอจัดการ, never double stock/AP
 - `follow_ups` — unified รอจัดการ queue
-- `putaway_logs` — partial/batch storing audit (never writes KSS)
+- `putaway_logs` — partial/batch storing audit (never writes KSS); undone rows keep `undone_at` / `undone_by` / `undo_reason` and are skipped by every reader (migration `20261212090000_hq_putaway_undo.sql`, apply **before** deploying the code)
 - `transport_rounds` / `transport_round_photos` / `transport_round_events` — Service 1 standalone rounds, photo metadata (blob in `hq-receive-proofs`) and edit/cancel history (migrations `20261207100000_hq_transport_receive_flow.sql`, `20261210090000_hq_transport_multi_unit.sql` — `quantities` jsonb; legacy `box_count` rows read as กล่อง, `box_count` mirrors the กล่อง quantity)
 
 Migrations:
@@ -133,6 +134,7 @@ Migrations:
 - `20261109010000_hq_receive_credit_notes.sql`
 - `20261203010000_hq_receive_v04.sql` (v0.4 tables + columns)
 - `20261211090000_hq_receipt_amendments.sql` (amend audit table)
+- `20261212090000_hq_putaway_undo.sql` (undo putaway columns)
 
 Until migrations are applied, the service keeps drafts / extractions / jobs in process memory. Set `HQ_RECEIVE_REQUIRE_SUPABASE=true` in production to fail loudly instead.
 
@@ -154,9 +156,9 @@ Legacy parity: editing a posted PI changes the **same** `PIMAS`/`PIDET` bill and
 2. Lock + read `PIMAS`/`PIDET`; refuse if the PARTS9 bill diverged from our record (`pimas_out_of_sync`, `pidet_out_of_sync`).
 3. `UPDATE PIMAS` header (dates, vendor invoice no, VAT/discount/AFTERTAX/DUEAMT), `UPDATE`/`INSERT` `PIDET` by `LINE`; removed lines are soft-canceled (`CANCELED='Y'`, the writer has no DELETE).
 4. `ICMAS.QTYOH2 += new stock − old stock` per product (`stock_insufficient` if it would go negative). `COSTLAST` is changed only when this bill set it; otherwise a warning is returned.
-5. `ICLOW.RCVDDATE` follows a changed receive date; nothing else on ICLOW.
+5. ICLOW: a removed / reduced PO line is reopened as ค้างรับ (`RECEIVED='N'` or `QTY` returned) and a new / increased PO line is consumed; `ICLOW.RCVDDATE` follows a changed receive date.
 
-Refused (error code → reason): `amend_credit_note` (shortfall CN lines — create a new CN instead), `amend_po_changed` (bill's PO-consuming qty / PO link changes — would double-consume or release ค้างรับ), `amend_tax_matched` (tax-invoice allocated), `amend_putaway` (putaway already started), `vendor_locked`, `payable_paid` / `payable_noted` (AP already paid or on a pay note — cancel the note first), `period_closed` (bill month ≤ `HQ_RECEIVE_PERIOD_LOCK_THROUGH`, format `YYYY-MM`), `pimas_canceled`, `no_changes`, `missing_reason`.
+Refused (error code → reason): `amend_credit_note` (shortfall CN lines — create a new CN instead), `amend_po_duplicate` (same PO line twice), `iclow_conflict` (PO line closed by another bill or canceled), `amend_tax_matched` (tax-invoice allocated), `amend_putaway` (a stored line is removed, swapped to another bcode or reduced below its stored qty — the error lists `putaway_lines`; the edit page offers **ยกเลิกการจัดเก็บ** for them, then saves again; the corrected line is stored again afterwards), `vendor_locked`, `payable_paid` / `payable_noted` (AP already paid or on a pay note — cancel the note first), `period_closed` (bill month ≤ `HQ_RECEIVE_PERIOD_LOCK_THROUGH`, format `YYYY-MM`), `pimas_canceled`, `no_changes`, `missing_reason`.
 
 Stickers: if an edit **raises** a line's sticker quantity the bill returns to the *รอพิมพ์* queue for the extra labels; lower/same quantities do not.
 

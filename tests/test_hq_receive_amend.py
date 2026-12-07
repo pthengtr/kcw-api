@@ -714,3 +714,113 @@ def test_router_exposes_amend_endpoint():
 
     paths = {(r.path, tuple(sorted(r.methods))) for r in router.router.routes if hasattr(r, "methods")}
     assert ("/hq-receive/api/receipts/{receipt_id}/amend", ("POST",)) in paths
+    assert ("/hq-receive/api/receipts/{receipt_id}/putaway/undo", ("POST",)) in paths
+
+
+# ---------------------------------------------------------------- undo putaway before amend
+
+
+@pytest.fixture
+def putaway_memory(memory):
+    db_v2._MEMORY_PUTAWAY.clear()
+    yield memory
+    db_v2._MEMORY_PUTAWAY.clear()
+
+
+def _store(rid: str, line_no: int, bcode: str, qty: float) -> None:
+    db_v2.save_putaway({"receipt_id": rid, "line_no": line_no, "bcode": bcode,
+                        "qty_stored": qty, "location1": "ป-3-22", "stored_by": "staff"})
+
+
+def _swap_b2_for_c3(old: dict[str, Any]) -> dict[str, Any]:
+    payload = _edit_payload(old, reason="รับผิดรหัส")
+    payload["lines"][1] = {"bcode": "C3", "descr": "gamma", "ui": "ชิ้น", "bill_qty": 5,
+                           "received_qty": 5, "entry_mode": "total", "line_total": 53.5,
+                           "line_discount_type": "baht", "line_discount_value": 0}
+    return payload
+
+
+def test_wrong_code_on_stored_line_is_blocked_with_line_details(putaway_memory):
+    old = _confirmed(putaway_memory)
+    _store(old["receipt_id"], 20, "B2", 5)
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(old["receipt_id"], _swap_b2_for_c3(old), actor="t")
+    assert e.value.code == "amend_putaway"
+    assert e.value.extra["putaway_lines"] == [{"line_no": 20, "bcode": "B2", "stored_qty": 5.0}]
+
+
+def test_keeping_line_no_but_changing_bcode_counts_as_removing_the_stored_line(putaway_memory):
+    old = _confirmed(putaway_memory)
+    _store(old["receipt_id"], 20, "B2", 5)
+    payload = _edit_payload(old, reason="รับผิดรหัส")
+    payload["lines"][1].update(bcode="C3", descr="gamma", iclow_id=None, po_docno=None)
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(old["receipt_id"], payload, actor="t")
+    assert e.value.code == "amend_putaway"
+
+
+def test_undo_putaway_unblocks_amend_and_keeps_audit(putaway_memory):
+    from src.hq_receive import putaway
+
+    old = _confirmed(putaway_memory)
+    rid = old["receipt_id"]
+    _store(rid, 10, "A1", 2)
+    _store(rid, 20, "B2", 5)
+    out = putaway.undo_putaway(receipt_id=rid, line_nos=[20], reason="แก้ไขบิล: รับผิดรหัส", undone_by="sup")
+    assert out["undone"] == [{"line_no": 20, "bcode": "B2", "qty": 5.0}]
+    assert [lg["line_no"] for lg in db_v2.list_putaway(receipt_id=rid)] == [10]
+    undone = [lg for lg in db_v2.list_putaway(receipt_id=rid, include_undone=True) if lg.get("undone_at")]
+    assert [(lg["line_no"], lg["undone_by"], lg["undo_reason"]) for lg in undone] == [
+        (20, "sup", "แก้ไขบิล: รับผิดรหัส")
+    ]
+    res = service.amend_receipt(rid, _swap_b2_for_c3(old), actor="t")  # dry run: guards passed
+    assert res["dry_run"] is True
+    assert {c["bcode"]: c["delta"] for c in res["write"]["stock_changes"]} == {"B2": -5.0, "C3": 5.0}
+    detail = service.history_detail_payload(rid)
+    assert {ln["line_no"]: ln["store_status"] for ln in detail["lines"]} == {10: "done", 20: "waiting"}
+
+
+def test_undo_putaway_guards(putaway_memory):
+    from src.hq_receive import putaway
+
+    old = _confirmed(putaway_memory)
+    rid = old["receipt_id"]
+    _store(rid, 10, "A1", 2)
+    for kwargs, code in (
+        ({"line_nos": [10], "reason": " "}, "reason_required"),
+        ({"line_nos": [], "reason": "x"}, "bad_line"),
+        ({"line_nos": [99], "reason": "x"}, "not_found"),
+        ({"line_nos": [20], "reason": "x"}, "not_stored"),
+    ):
+        with pytest.raises(HqReceiveError) as e:
+            putaway.undo_putaway(receipt_id=rid, **kwargs)
+        assert e.value.code == code
+    putaway_memory._MEMORY[rid]["status"] = "confirming"
+    with pytest.raises(HqReceiveError) as e:
+        putaway.undo_putaway(receipt_id=rid, line_nos=[10], reason="x")
+    assert e.value.code == "not_confirmed"
+
+
+def test_undone_request_id_is_not_written_twice(putaway_memory, monkeypatch):
+    from src.hq_receive import putaway
+
+    old = _confirmed(putaway_memory)
+    rid = old["receipt_id"]
+    monkeypatch.setattr(putaway, "_current_locations", lambda codes: {})
+    req = "6f1c2f0e-8d7a-4c1b-9f55-0d6a1e2b3c4d"
+    first = putaway.confirm_store_batch(receipt_id=rid, items=[{"line_no": 20, "qty_stored": 5, "request_id": req}])
+    assert first[0]["ok"] is True
+    putaway.undo_putaway(receipt_id=rid, line_nos=[20], reason="x")
+    retry = putaway.confirm_store_batch(receipt_id=rid, items=[{"line_no": 20, "qty_stored": 5, "request_id": req}])
+    assert retry[0].get("duplicate") is True
+    assert db_v2.list_putaway(receipt_id=rid) == []
+
+
+def test_amend_putaway_error_carries_lines_to_the_ui(putaway_memory):
+    from app.routers.hq_receive import _err
+
+    exc = HqReceiveError("amend_putaway", "msg", extra={"putaway_lines": [{"line_no": 30}]})
+    body = _err(exc).body.decode()
+    assert '"putaway_lines":[{"line_no":30}]' in body and '"error":"amend_putaway"' in body
+    html = page(user_name="x", write_enabled=False)
+    assert "undoPutawayForAmend" in html and "/putaway/undo" in html

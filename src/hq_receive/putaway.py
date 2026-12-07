@@ -241,6 +241,44 @@ def close_without_putaway(*, receipt_ids: list[str], reason: str, closed_by: str
     return out
 
 
+def undo_putaway(*, receipt_id: str, line_nos: list[int], reason: str, undone_by: str = "") -> dict[str, Any]:
+    """Undo the stored qty of some lines of a confirmed receipt (soft; logs kept for audit).
+
+    Used before amending a bill whose stored line must be removed or reduced. Only the
+    putaway logs change: stock, AP, PO and ICMAS.LOCATION1 are left as they are.
+    """
+    why = str(reason or "").strip()
+    if not why:
+        raise HqReceiveError("reason_required", "ต้องระบุเหตุผลการยกเลิกการจัดเก็บ")
+    try:
+        nos = sorted({int(n) for n in line_nos or [] if int(n) > 0})
+    except (TypeError, ValueError):
+        raise HqReceiveError("bad_line", "ข้อมูลรายการไม่ถูกต้อง") from None
+    if not nos:
+        raise HqReceiveError("bad_line", "ไม่ได้เลือกรายการที่จะยกเลิกการจัดเก็บ")
+    rid = str(receipt_id or "").strip()
+    receipt = db.get_receipt(rid)
+    if str(receipt.get("status") or "") != "confirmed":
+        raise HqReceiveError(
+            "not_confirmed", "ยกเลิกการจัดเก็บได้เฉพาะบิลที่รับเข้าแล้ว (และไม่อยู่ระหว่างบันทึกการแก้ไข)"
+        )
+    bill_nos = {int(ln.get("line_no") or 0) for ln in receipt.get("lines") or []}
+    missing = [n for n in nos if n not in bill_nos]
+    if missing:
+        raise HqReceiveError("not_found", f"ไม่พบรายการที่ {', '.join(map(str, missing))} ในบิลนี้")
+    marked = db_v2.undo_putaway_logs(
+        receipt_id=rid, line_nos=nos, undone_by=(undone_by or "")[:80], reason=why[:500]
+    )
+    if not marked:
+        raise HqReceiveError("not_stored", "รายการที่เลือกยังไม่ได้จัดเก็บ — ไม่มีอะไรให้ยกเลิก")
+    undone: dict[int, dict[str, Any]] = {}
+    for row in marked:
+        no = int(row.get("line_no") or 0)
+        item = undone.setdefault(no, {"line_no": no, "bcode": row.get("bcode"), "qty": 0.0})
+        item["qty"] += float(row.get("qty_stored") or 0)
+    return {"receipt_id": rid, "undone": [undone[n] for n in sorted(undone)]}
+
+
 def confirm_store(*, receipt_id: str, line_no: int, qty_stored: float,
                   location1: str | None = None, stored_by: str = "") -> dict[str, Any]:
     receipt = db.get_receipt(receipt_id)
@@ -303,7 +341,7 @@ def confirm_store_batch(*, receipt_id: str, items: list[dict[str, Any]], stored_
     if str(receipt_id) in db_v2.list_putaway_closures():
         raise HqReceiveError("putaway_closed", "ปิดงานจัดเก็บบิลนี้แล้ว")
     lines = {int(ln.get("line_no") or 0): ln for ln in receipt.get("lines") or []}
-    logs = db_v2.list_putaway(receipt_id=receipt_id)
+    logs = db_v2.list_putaway(receipt_id=receipt_id, include_undone=True)
     logged_ids = {str(lg.get("log_id")) for lg in logs if lg.get("log_id")}
     stored = _stored_for_receipt(receipt_id)
 

@@ -518,10 +518,13 @@ def save_putaway(payload: dict[str, Any]) -> dict[str, Any]:
     return dict(row)
 
 
-def list_putaway(*, receipt_id: str = "") -> list[dict[str, Any]]:
+def list_putaway(*, receipt_id: str = "", include_undone: bool = False) -> list[dict[str, Any]]:
+    """Putaway logs, newest first; undone logs are skipped unless ``include_undone``."""
     rows = list(_MEMORY_PUTAWAY)
     if receipt_id:
         rows = [r for r in rows if str(r.get("receipt_id") or "") == receipt_id]
+    if not include_undone:
+        rows = [r for r in rows if not r.get("undone_at")]
     if _use_memory():
         return [dict(r) for r in rows]
     try:
@@ -529,9 +532,44 @@ def list_putaway(*, receipt_id: str = "") -> list[dict[str, Any]]:
         q = _table(client, "putaway_logs").select("*").order("stored_at", desc=True).limit(500)
         if receipt_id:
             q = q.eq("receipt_id", receipt_id)
+        if not include_undone:
+            q = q.is_("undone_at", "null")
         return _rows(q.execute())
     except Exception:
         return [dict(r) for r in rows]
+
+
+def undo_putaway_logs(
+    *, receipt_id: str, line_nos: list[int], undone_by: str, reason: str
+) -> list[dict[str, Any]]:
+    """Mark the active putaway logs of these lines as undone; returns the rows it marked.
+
+    Fails loudly (no memory fallback) so a confirmed bill never looks un-stored by accident.
+    """
+    rid = str(receipt_id or "").strip()
+    nos = sorted({int(n) for n in line_nos})
+    patch = {"undone_at": _now(), "undone_by": undone_by or None, "undo_reason": reason}
+    if _use_memory():
+        marked: list[dict[str, Any]] = []
+        for row in _MEMORY_PUTAWAY:
+            if (
+                str(row.get("receipt_id") or "") == rid
+                and int(row.get("line_no") or 0) in nos
+                and not row.get("undone_at")
+            ):
+                row.update(patch)
+                marked.append(dict(row))
+        return marked
+    client = get_hq_receive_supabase_client()
+    res = (
+        _table(client, "putaway_logs")
+        .update(patch)
+        .eq("receipt_id", rid)
+        .in_("line_no", nos)
+        .is_("undone_at", "null")
+        .execute()
+    )
+    return _rows(res)
 
 
 # ---- Putaway closures: close the print/store backlog of a receipt without logs ----

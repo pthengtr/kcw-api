@@ -101,6 +101,11 @@ class AmendBody(ReceiptBody):
     reason: str = ""
 
 
+class UndoPutawayBody(BaseModel):
+    line_nos: list[int] = Field(default_factory=list)
+    reason: str = ""
+
+
 class MatchBody(BaseModel):
     vendor_acctno: str = ""
 
@@ -329,7 +334,7 @@ def _require_api(request: Request):
 def _err(exc: Exception) -> JSONResponse:
     if isinstance(exc, HqReceiveError):
         return JSONResponse(
-            {"error": exc.code, "message": exc.message, "detail": exc.message},
+            {**exc.extra, "error": exc.code, "message": exc.message, "detail": exc.message},
             status_code=400,
         )
     return JSONResponse(
@@ -633,6 +638,22 @@ def api_amend(request: Request, receipt_id: str, body: AmendBody):
         return err
     try:
         return amend_receipt(receipt_id, body.model_dump(), actor=_actor(ident))
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/receipts/{receipt_id}/putaway/undo")
+def api_undo_putaway(request: Request, receipt_id: str, body: UndoPutawayBody):
+    """Undo stored lines of a confirmed bill so it can be amended (putaway logs only)."""
+    from src.hq_receive.putaway import undo_putaway
+
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return undo_putaway(
+            receipt_id=receipt_id, line_nos=body.line_nos, reason=body.reason, undone_by=_actor(ident)
+        )
     except Exception as exc:
         return _err(exc)
 
