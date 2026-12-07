@@ -12,11 +12,17 @@ from src.transfer.writers.iclow_low import (
 from src.transfer.writers.ship_simas import post_transfer_ship
 
 
-def test_reorder_qty_skips_qtylo_zero_minus_one_and_not_below():
+def test_reorder_qty_skips_qtylo_minus_one_and_not_below():
     assert low_stock_reorder_qty(qtyget=4, qtymin=-1, qtyoh=0) is None
-    assert low_stock_reorder_qty(qtyget=2, qtymin=0, qtyoh=0) is None
     assert low_stock_reorder_qty(qtyget=4, qtymin=None, qtyoh=0) is None
     assert low_stock_reorder_qty(qtyget=4, qtymin=2, qtyoh=3) is None
+    assert low_stock_reorder_qty(qtyget=2, qtymin=0, qtyoh=1) is None
+
+
+def test_reorder_qty_opens_qtylo_zero_when_out_of_stock():
+    assert low_stock_reorder_qty(qtyget=2, qtymin=0, qtyoh=0) == 2
+    assert low_stock_reorder_qty(qtyget=1, qtymin=0, qtyoh=-1) == 1
+    assert low_stock_reorder_qty(qtyget=0, qtymin=0, qtyoh=0) == 1
 
 
 def test_reorder_qty_uses_lot_when_on_hand_reaches_qtylo():
@@ -100,8 +106,16 @@ def test_ensure_skips_when_still_above_qtylo():
     conn = _Conn({"QTYMIN": 2, "QTYGET": 4})
     assert ensure_hq_low_stock_iclow(conn, bcode="03010575", qtyoh=3) is None
     assert conn.inserted is None
-    assert ensure_hq_low_stock_iclow(_Conn({"QTYMIN": 0, "QTYGET": 4}), bcode="03010575", qtyoh=0) is None
+    assert ensure_hq_low_stock_iclow(_Conn({"QTYMIN": 0, "QTYGET": 4}), bcode="03010575", qtyoh=1) is None
     assert ensure_hq_low_stock_iclow(_Conn({"QTYMIN": -1, "QTYGET": 4}), bcode="03010575", qtyoh=0) is None
+
+
+def test_ensure_inserts_qtylo_zero_when_sale_empties_stock():
+    conn = _Conn({"QTYMIN": 0, "QTYGET": 1, "COSTLAST": 620, "BCODE": "30050452"})
+    iclow_id = ensure_hq_low_stock_iclow(conn, bcode="30050452", qtyoh=0, on=date(2026, 12, 4))
+    assert iclow_id == 501
+    assert conn.inserted["qty"] == 1
+    assert conn.inserted["qtyoh"] == 0
 
 
 def test_force_insert_waiting_ignores_on_hand_vs_qtylo():
