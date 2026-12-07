@@ -568,7 +568,10 @@ async function api(path, opts={}){
   const data = await res.json().catch(()=>({}));
   if(!res.ok){
     const msg = data.detail || data.message || data.error || res.statusText;
-    throw new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    const err = new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    err.code = data.error || '';
+    err.data = data;
+    throw err;
   }
   return data;
 }
@@ -1846,14 +1849,23 @@ async function startAmend(receiptId){
   syncAmendMode();
   showBanner('แก้ไขบิล ' + (histBillNo(r) || '') + ' — แก้แล้วกด "บันทึกการแก้ไขบิล" (ระบบปรับสต็อก/ยอดเจ้าหนี้เฉพาะส่วนต่าง)');
 }
-async function submitAmend(){
+async function undoPutawayForAmend(lines, reason){
+  const names = lines.map(b => '• รายการที่ ' + b.line_no + ' ' + (b.bcode||'') + ' จัดเก็บแล้ว ' + money(b.stored_qty)).join('\n');
+  if(!window.confirm('รายการต่อไปนี้จัดเก็บเข้าที่แล้ว จึงแก้ไขบิลไม่ได้:\n' + names
+    + '\n\nยกเลิกการจัดเก็บรายการเหล่านี้แล้วบันทึกการแก้ไขบิลต่อ?\n(ไม่กระทบสต็อก — หลังแก้บิลให้ไปจัดเก็บรายการที่ถูกต้องใหม่)')) return false;
+  await api('/receipts/' + encodeURIComponent(state.amendId) + '/putaway/undo', {
+    method:'POST', body: JSON.stringify({line_nos: lines.map(b => b.line_no), reason: 'แก้ไขบิล: ' + reason}),
+  });
+  return true;
+}
+async function submitAmend(confirmed=false){
   el('draftErr').hidden = true;
   if(!state.amendId) return;
   const reason = el('amendReason').value.trim();
   if(!reason){ draftError('ระบุเหตุผลการแก้ไขบิล'); el('amendReason').focus(); return; }
   const calc = await validateBillForPost();
   if(!calc) return;
-  if(!window.confirm('ยืนยันบันทึกการแก้ไขบิล ' + (state.pimasBillno || '') + '?\nระบบจะแก้บิลเดิมในระบบเก่า (เลขที่เดิม) ปรับสต็อก/ยอดเจ้าหนี้เฉพาะส่วนต่าง และบันทึกประวัติผู้แก้ไข')) return;
+  if(!confirmed && !window.confirm('ยืนยันบันทึกการแก้ไขบิล ' + (state.pimasBillno || '') + '?\nระบบจะแก้บิลเดิมในระบบเก่า (เลขที่เดิม) ปรับสต็อก/ยอดเจ้าหนี้เฉพาะส่วนต่าง และบันทึกประวัติผู้แก้ไข')) return;
   try{
     const body = {...draftPayload(), reason};
     const data = await api('/receipts/' + encodeURIComponent(state.amendId) + '/amend', {method:'POST', body: JSON.stringify(body)});
@@ -1877,7 +1889,15 @@ async function submitAmend(){
     syncAmendMode();
     el('btnToStickers').hidden = state.stickerSource.length === 0;
     loadStatusBar();
-  }catch(e){ draftError(e.message||String(e)); }
+  }catch(e){
+    const blocked = e.code === 'amend_putaway' ? ((e.data||{}).putaway_lines || []) : [];
+    if(blocked.length && !confirmed){
+      try{
+        if(await undoPutawayForAmend(blocked, reason)) return submitAmend(true);
+      }catch(e2){ draftError(e2.message||String(e2)); return; }
+    }
+    draftError(e.message||String(e));
+  }
 }
 function cancelAmend(){
   if(!window.confirm('ยกเลิกการแก้ไขบิล? ข้อมูลที่แก้ไว้จะไม่ถูกบันทึก')) return;

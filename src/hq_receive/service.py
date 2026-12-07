@@ -704,19 +704,32 @@ def _assert_amend_links(receipt_id: str, old: dict[str, Any], new_lines: list[di
             "บิลนี้จับคู่กับใบกำกับภาษีแล้ว — แก้ไขไม่ได้ (จะทำให้ยอดใบกำกับไม่ตรง)",
         )
     stored: dict[int, float] = {}
+    stored_bcode: dict[int, str] = {}
     for log in db_v2.list_putaway(receipt_id=receipt_id):
         no = int(log.get("line_no") or 0)
         stored[no] = stored.get(no, 0.0) + float(log.get("qty_stored") or 0)
+        stored_bcode.setdefault(no, str(log.get("bcode") or "").strip())
     by_no = {int(ln["line_no"]): ln for ln in new_lines if ln.get("line_no")}
-    for no, done in stored.items():
+    blocked: list[dict[str, Any]] = []
+    for no, done in sorted(stored.items()):
         if done <= 0:
             continue
         ln = by_no.get(no)
-        if ln is None or done > _storable(ln) + 1e-9:
-            raise HqReceiveError(
-                "amend_putaway",
-                f"รายการที่ {no} จัดเก็บเข้าที่แล้ว {done:,.2f} — ลบรายการหรือลดจำนวนรับต่ำกว่าที่จัดเก็บแล้วไม่ได้",
-            )
+        swapped = ln is not None and stored_bcode.get(no) and (
+            str(ln.get("bcode") or "").strip() != stored_bcode[no]
+        )
+        if ln is None or swapped or done > _storable(ln) + 1e-9:
+            blocked.append({"line_no": no, "bcode": stored_bcode.get(no) or "", "stored_qty": done})
+    if blocked:
+        names = ", ".join(
+            f"รายการที่ {b['line_no']} ({b['bcode']}) {b['stored_qty']:,.2f}" for b in blocked
+        )
+        raise HqReceiveError(
+            "amend_putaway",
+            f"จัดเก็บเข้าที่แล้ว: {names} — ลบรายการหรือลดจำนวนรับต่ำกว่าที่จัดเก็บแล้วไม่ได้ "
+            "(ยกเลิกการจัดเก็บรายการนั้นก่อน)",
+            extra={"putaway_lines": blocked},
+        )
 
 
 def _sticker_totals(lines: list[dict[str, Any]]) -> dict[str, float]:
