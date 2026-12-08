@@ -5,6 +5,7 @@
 # ---------------------------------------------------------------------------
 from __future__ import annotations
 
+import re
 import uuid as _uuid
 from typing import Any
 
@@ -1001,6 +1002,107 @@ def release_amend_claim(receipt_id: str, *, actor: str) -> None:
         pass
 
 
+def _missing_column_name(exc: BaseException) -> str | None:
+    """Parse PostgREST PGRST204 'Could not find the X column' (schema not migrated yet)."""
+    msg = ""
+    code = ""
+    if isinstance(exc, dict):
+        msg = str(exc.get("message") or "")
+        code = str(exc.get("code") or "")
+    else:
+        msg = str(getattr(exc, "message", "") or exc)
+        code = str(getattr(exc, "code", "") or "")
+        # postgrest.APIError often stringifies as dict repr
+        if "PGRST204" in msg and not code:
+            code = "PGRST204"
+    if code and code != "PGRST204" and "PGRST204" not in msg:
+        return None
+    # Could not find the 'mtp' column of 'lines' in the schema cache
+    m = re.search(r"Could not find the '([^']+)' column", msg)
+    return m.group(1) if m else None
+
+
+def _strip_line_column(rows: list[dict[str, Any]], column: str) -> list[dict[str, Any]]:
+    return [{k: v for k, v in row.items() if k != column} for row in rows]
+
+
+def write_line_rows_tolerating_missing_columns(mutate_rows, do_write) -> None:
+    """Retry ``do_write(rows)`` after stripping columns PostgREST says are missing."""
+    rows = mutate_rows()
+    dropped: set[str] = set()
+    while True:
+        try:
+            do_write(rows)
+            return
+        except Exception as exc:  # noqa: BLE001 - schema drift before migration
+            col = _missing_column_name(exc)
+            if not col or col in dropped:
+                raise
+            dropped.add(col)
+            rows = _strip_line_column(rows, col)
+
+
+def replace_receipt_lines(client: Any, receipt_id: str, line_rows: list[dict[str, Any]]) -> None:
+    """Replace overlay lines without wipe-then-insert.
+
+    Updates matching ``line_no`` in place, inserts new numbers, then deletes orphans.
+    If a write fails mid-way, previously kept lines remain — the bill never goes empty
+    just because an optional column (e.g. ``mtp``) is missing from the schema cache.
+    """
+    rid = str(receipt_id or "").strip()
+    existing = _rows(
+        _table(client, "lines")
+        .select("line_id,line_no")
+        .eq("receipt_id", rid)
+        .order("line_no", desc=False)
+        .execute()
+    )
+    by_no: dict[int, dict[str, Any]] = {}
+    for row in existing:
+        try:
+            by_no[int(row.get("line_no"))] = row
+        except (TypeError, ValueError):
+            continue
+
+    keep_ids: set[str] = set()
+    to_insert: list[dict[str, Any]] = []
+    for row in line_rows:
+        try:
+            no = int(row.get("line_no"))
+        except (TypeError, ValueError):
+            continue
+        old = by_no.get(no)
+        if old and old.get("line_id"):
+            line_id = str(old["line_id"])
+            patch = {
+                k: v
+                for k, v in row.items()
+                if k not in {"receipt_id", "line_id", "line_no", "created_at"}
+            }
+
+            def _update(rows: list[dict[str, Any]], *, _lid=line_id) -> None:
+                body = rows[0] if rows else {}
+                _table(client, "lines").update(body).eq("line_id", _lid).execute()
+
+            write_line_rows_tolerating_missing_columns(lambda p=patch: [dict(p)], _update)
+            keep_ids.add(line_id)
+        else:
+            to_insert.append(dict(row))
+
+    if to_insert:
+
+        def _insert(rows: list[dict[str, Any]]) -> None:
+            if rows:
+                _table(client, "lines").insert(rows).execute()
+
+        write_line_rows_tolerating_missing_columns(lambda: [dict(r) for r in to_insert], _insert)
+
+    for row in existing:
+        lid = str(row.get("line_id") or "")
+        if lid and lid not in keep_ids:
+            _table(client, "lines").delete().eq("line_id", lid).execute()
+
+
 def amend_receipt(
     receipt_id: str,
     *,
@@ -1015,6 +1117,9 @@ def amend_receipt(
     later step fails. ``amendment_id`` must be stable across retries of the same edit so
     Supabase/memory does not grow duplicate ประวัติการแก้ไข rows. Existing ``line_no``
     values are kept so putaway logs stay attached.
+
+    Line rows are updated in place (not delete-all then insert) so a PostgREST schema
+    error cannot wipe the product list after PARTS9 already committed.
     """
     from src.hq_receive.db import _line_row
 
@@ -1082,9 +1187,7 @@ def amend_receipt(
         updated = _first(_table(client, "receipts").update(patch).eq("receipt_id", rid).execute())
         if not updated:
             raise HqReceiveError("supabase_write_failed", "ไม่พบใบรับสินค้าในฐานข้อมูลใหม่ระหว่างบันทึกการแก้ไข")
-        _table(client, "lines").delete().eq("receipt_id", rid).execute()
-        if line_rows:
-            _table(client, "lines").insert(line_rows).execute()
+        replace_receipt_lines(client, rid, line_rows)
     except HqReceiveError:
         raise
     except Exception as exc:

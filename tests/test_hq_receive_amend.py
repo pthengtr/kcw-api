@@ -948,3 +948,191 @@ def test_amend_putaway_error_carries_lines_to_the_ui(putaway_memory):
     assert '"putaway_lines":[{"line_no":30}]' in body and '"error":"amend_putaway"' in body
     html = page(user_name="x", write_enabled=False)
     assert "undoPutawayForAmend" in html and "/putaway/undo" in html
+
+
+def test_missing_column_name_parses_pgrst204():
+    msg = "Could not find the 'mtp' column of 'lines' in the schema cache"
+    assert db_v2._missing_column_name({"message": msg, "code": "PGRST204"}) == "mtp"
+    assert db_v2._missing_column_name(RuntimeError(msg)) == "mtp"
+    assert db_v2._missing_column_name(RuntimeError("other")) is None
+
+
+def test_write_line_rows_strips_missing_column_and_retries():
+    calls: list[list[str]] = []
+
+    def write(rows):
+        keys = sorted(rows[0])
+        calls.append(keys)
+        if "mtp" in rows[0]:
+            raise RuntimeError(
+                "{'message': \"Could not find the 'mtp' column of 'lines' in the schema cache\", "
+                "'code': 'PGRST204'}"
+            )
+
+    db_v2.write_line_rows_tolerating_missing_columns(
+        lambda: [{"bcode": "A1", "mtp": 10, "qty": 1}],
+        write,
+    )
+    assert calls[0] == ["bcode", "mtp", "qty"]
+    assert calls[1] == ["bcode", "qty"]
+
+
+def test_replace_receipt_lines_updates_in_place_without_wipe(monkeypatch):
+    """Regression: wipe-then-insert emptied BN691200321 when mtp insert failed."""
+    existing = [{"line_id": "L10", "line_no": 10}, {"line_id": "L20", "line_no": 20}]
+    ops: list[tuple] = []
+
+    class _Chain:
+        def __init__(self):
+            self._mode = "select"
+            self._eq: dict[str, Any] = {}
+            self._payload: Any = None
+
+        def select(self, *_a, **_k):
+            self._mode = "select"
+            return self
+
+        def eq(self, k, v):
+            self._eq[k] = v
+            return self
+
+        def order(self, *_a, **_k):
+            return self
+
+        def update(self, payload):
+            self._mode = "update"
+            self._payload = dict(payload)
+            return self
+
+        def insert(self, rows):
+            self._mode = "insert"
+            self._payload = rows
+            return self
+
+        def delete(self):
+            self._mode = "delete"
+            return self
+
+        def execute(self):
+            if self._mode == "select":
+                ops.append(("select", None))
+                return SimpleNamespace(data=existing)
+            if self._mode == "update":
+                ops.append(("update", self._eq.get("line_id"), self._payload))
+            elif self._mode == "insert":
+                ops.append(("insert", self._payload))
+            elif self._mode == "delete":
+                ops.append(("delete", dict(self._eq)))
+            return SimpleNamespace(data=[{"ok": True}])
+
+    monkeypatch.setattr(db_v2, "_table", lambda _client, _name: _Chain())
+    monkeypatch.setattr(db_v2, "_rows", lambda res: list(getattr(res, "data", None) or []))
+
+    db_v2.replace_receipt_lines(
+        object(),
+        "r1",
+        [
+            {"receipt_id": "r1", "line_no": 10, "bcode": "A1", "qty": 1, "mtp": 10},
+            {"receipt_id": "r1", "line_no": 30, "bcode": "B2", "qty": 2},
+        ],
+    )
+    assert ops[0][0] == "select"
+    assert ("update", "L10", {"bcode": "A1", "qty": 1, "mtp": 10}) in ops
+    assert any(o[0] == "insert" and o[1][0]["line_no"] == 30 for o in ops)
+    assert ("delete", {"line_id": "L20"}) in ops
+    assert not any(o[0] == "delete" and "receipt_id" in (o[1] or {}) for o in ops)
+
+
+def test_replace_receipt_lines_keeps_existing_when_new_insert_fails(monkeypatch):
+    existing = [{"line_id": "L10", "line_no": 10}]
+    updated: list[dict[str, Any]] = []
+
+    class _Chain:
+        def __init__(self):
+            self._mode = "select"
+            self._eq: dict[str, Any] = {}
+            self._payload: Any = None
+
+        def select(self, *_a, **_k):
+            self._mode = "select"
+            return self
+
+        def eq(self, k, v):
+            self._eq[k] = v
+            return self
+
+        def order(self, *_a, **_k):
+            return self
+
+        def update(self, payload):
+            self._mode = "update"
+            self._payload = dict(payload)
+            return self
+
+        def insert(self, rows):
+            self._mode = "insert"
+            self._payload = rows
+            return self
+
+        def delete(self):
+            self._mode = "delete"
+            return self
+
+        def execute(self):
+            if self._mode == "select":
+                return SimpleNamespace(data=existing)
+            if self._mode == "update":
+                updated.append(self._payload)
+                return SimpleNamespace(data=[{"ok": True}])
+            if self._mode == "insert":
+                raise RuntimeError("insert boom")
+            raise AssertionError(f"unexpected delete after insert failure: {self._eq}")
+
+    monkeypatch.setattr(db_v2, "_table", lambda _client, _name: _Chain())
+    monkeypatch.setattr(db_v2, "_rows", lambda res: list(getattr(res, "data", None) or []))
+
+    with pytest.raises(RuntimeError, match="insert boom"):
+        db_v2.replace_receipt_lines(
+            object(),
+            "r1",
+            [
+                {"receipt_id": "r1", "line_no": 10, "bcode": "A1", "qty": 9},
+                {"receipt_id": "r1", "line_no": 30, "bcode": "B2", "qty": 1},
+            ],
+        )
+    assert updated == [{"bcode": "A1", "qty": 9}]  # line 10 kept/updated; never wiped
+
+
+def test_amend_receipt_reuses_amendment_id_from_audit(memory):
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    aid = "11111111-1111-1111-1111-111111111111"
+    body = {
+        "vendor_billno": "INV-2",
+        "vendor_bill_date": "2026-12-01",
+        "receive_date": "2026-12-01",
+        "pay_method": "credit",
+        "vat_mode": "inclusive",
+        "doc_type": "tax_invoice",
+        "subtotal": 250.0,
+        "discount": 0.0,
+        "vat": 17.5,
+        "net": 267.5,
+        "bill_net": 267.5,
+    }
+    lines = list(old["lines"])
+    audit = {
+        "amendment_id": aid,
+        "reason": "x",
+        "pimas_billno": BILLNO,
+        "changes": [],
+        "before": {},
+        "after": {},
+    }
+    db_v2.claim_amend(rid, actor="t")
+    db_v2.amend_receipt(rid, body=body, lines=lines, audit=audit, actor="t")
+    db_v2.claim_amend(rid, actor="t")
+    db_v2.amend_receipt(rid, body=body, lines=lines, audit=audit, actor="t")
+    audits = [a for a in db_v2._MEMORY_AMENDMENTS if a.get("receipt_id") == rid]
+    assert len(audits) == 1
+    assert audits[0]["amendment_id"] == aid
