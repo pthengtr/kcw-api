@@ -13,7 +13,21 @@ from src.repos.product_image_events import (
 )
 
 
-SUPABASE_URL = os.getenv("SUPABASE_DB_URL", "").rstrip("/")
+def _supabase_api_url() -> str:
+    """HTTPS project API URL for storage (not a Postgres DSN).
+
+    Prefer ``SUPABASE_URL``. Older SYP envs sometimes only set ``SUPABASE_DB_URL`` to the
+    same https host, or to a postgres:// DSN — skip non-http values so list/upload/delete
+    do not fail with ``Invalid URL`` while public photo links still work.
+    """
+    for key in ("SUPABASE_URL", "SUPABASE_DB_URL"):
+        raw = (os.getenv(key) or "").strip().rstrip("/")
+        if raw.startswith("http://") or raw.startswith("https://"):
+            return raw
+    return ""
+
+
+SUPABASE_URL = _supabase_api_url()
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
 SUPABASE_IMAGE_BUCKET = os.getenv("SUPABASE_IMAGE_BUCKET", "pictures")
 SUPABASE_IMAGE_BASE_FOLDER = os.getenv("SUPABASE_IMAGE_BASE_FOLDER", "product").strip("/")
