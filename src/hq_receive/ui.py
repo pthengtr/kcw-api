@@ -615,13 +615,20 @@ function setTab(name){
 document.querySelectorAll('.tabs button').forEach(btn=> btn.addEventListener('click', ()=> setTab(btn.dataset.tab)));
 
 async function loadStatusBar(){
+  const bar = el('statusBar');
+  bar.textContent = 'กำลังโหลดสรุปงาน…';
+  bar.setAttribute('aria-busy', 'true');
   try{
-    const r = await fetch('/hq-putaway/api/queue', {credentials:'same-origin'});
-    if(!r.ok) return;
+    const r = await fetch('/hq-putaway/api/counts', {credentials:'same-origin'});
+    if(!r.ok){ bar.textContent = 'โหลดสรุปงานไม่สำเร็จ'; return; }
     const d = await r.json();
     const c = d.counts || {};
-    el('statusBar').textContent = `สรุปงาน: รอพิมพ์ ${c.waiting_print||0} · รอเก็บ ${c.waiting_store||0} · เก็บบางส่วน ${c.partial||0} · เสร็จแล้ว ${c.done||0}`;
-  }catch(e){ /* status bar is advisory */ }
+    bar.textContent = `สรุปงาน: รอพิมพ์ ${c.waiting_print||0} · รอเก็บ ${c.waiting_store||0} · เก็บบางส่วน ${c.partial||0} · เสร็จแล้ว ${c.done||0}`;
+  }catch(e){
+    bar.textContent = 'โหลดสรุปงานไม่สำเร็จ';
+  }finally{
+    bar.removeAttribute('aria-busy');
+  }
 }
 const KIND_LABEL = {
   credit_note: 'ใบลดหนี้รอเอกสาร', pending_tax_inv: 'รอใบกำกับภาษี',
@@ -697,11 +704,12 @@ function queueSummary(it, kind){
   return esc(JSON.stringify(p));
 }
 async function loadQueue(){
+  const kind = el('queueKind').value;
+  const box = el('queueList');
+  box.innerHTML = '<div class="meta" aria-busy="true">กำลังโหลดงานค้าง…</div>';
   try{
-    const kind = el('queueKind').value;
-    const box = el('queueList');
-    box.innerHTML = '';
     let n = 0;
+    box.innerHTML = '';
     if(kind === 'credit_note_done'){
       const data = await api('/credit-notes?status=completed');
       (data.credit_notes||[]).forEach(cn=>{
@@ -733,7 +741,10 @@ async function loadQueue(){
       });
     }
     if(!n) box.innerHTML = '<div class="meta">ไม่มีงานค้างตามตัวกรองนี้</div>';
-  }catch(e){ showBanner(e.message||String(e), true); }
+  }catch(e){
+    box.innerHTML = '<div class="meta">โหลดงานค้างไม่สำเร็จ</div>';
+    showBanner(e.message||String(e), true);
+  }
 }
 
 async function loadVendors(){

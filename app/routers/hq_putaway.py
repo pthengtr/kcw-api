@@ -378,6 +378,18 @@ def ui_home(request: Request):
     return resp
 
 
+@router.get("/api/counts")
+def api_counts(request: Request):
+    """Status-bar rollup: stage counts only (no receipt list / line details)."""
+    ident, err = _hr._require_api(request)
+    if err is not None:
+        return err
+    try:
+        return putaway.counts_payload()
+    except Exception as exc:
+        return _err(exc)
+
+
 @router.get("/api/queue")
 def api_queue(request: Request):
     ident, err = _hr._require_api(request)
