@@ -143,7 +143,7 @@ def _pidet_ui_mtp_price(
     line: dict[str, Any], product: dict[str, Any]
 ) -> tuple[str, float, float]:
     """PIDET UI/MTP and PRICE for the chosen pack. COSTLAST stays per primary unit."""
-    ui = (line.get("ui") or product.get("UI1") or "unit")[:10]
+    ui = (line.get("ui") or product.get("UI1") or "")[:10]
     mtp = resolve_line_mtp(line, product)
     unit_cost = float(line.get("cost") or 0)
     # PRICE is per the line UI (pack price when MTP>1); ICMAS.COSTLAST uses unit_cost.

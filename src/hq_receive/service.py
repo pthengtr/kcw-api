@@ -428,8 +428,52 @@ def save_draft(receipt_id: str, payload: dict[str, Any], *, actor: str) -> dict[
     return db.update_receipt(receipt_id, body)
 
 
+def _enrich_lines_with_packs(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Attach live PARTS9 UI1/UI2/MTP2 so the draft can show / switch packs.
+
+    Chosen line ``ui`` / ``mtp`` stay as keyed. Never invents unit names.
+    """
+    if not lines:
+        return lines
+    bcodes = [str(ln.get("bcode") or "").strip() for ln in lines if ln.get("bcode")]
+    products: dict[str, dict[str, Any]] = {}
+    if bcodes:
+        try:
+            from src.hq_po.iclow_read import fetch_sheet_products
+
+            products = fetch_sheet_products(bcodes) or {}
+        except Exception:  # noqa: BLE001 - pack labels are display-only
+            products = {}
+    out: list[dict[str, Any]] = []
+    for ln in lines:
+        bcode = str(ln.get("bcode") or "").strip()
+        product = products.get(bcode) or {}
+        ui1 = str(product.get("ui") or ln.get("ui1") or "").strip()
+        ui2 = str(product.get("ui2") or ln.get("ui2") or "").strip()
+        try:
+            mtp2 = float(product.get("mtp2") or ln.get("mtp2") or 0) or None
+        except (TypeError, ValueError):
+            mtp2 = None
+        if mtp2 is not None and mtp2 <= 1:
+            mtp2 = None
+        row = dict(ln)
+        if ui1:
+            row["ui1"] = ui1
+        if ui2:
+            row["ui2"] = ui2
+        if mtp2 is not None:
+            row["mtp2"] = mtp2
+        # Blank chosen ui → show primary from PARTS9 (not a guessed ชิ้น/unit).
+        if not str(row.get("ui") or "").strip() and ui1:
+            row["ui"] = ui1
+        out.append(row)
+    return out
+
+
 def get_draft(receipt_id: str) -> dict[str, Any]:
-    return db.get_receipt(receipt_id)
+    receipt = db.get_receipt(receipt_id)
+    lines = _enrich_lines_with_packs(list(receipt.get("lines") or []))
+    return {**receipt, "lines": lines}
 
 
 def cancel_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
@@ -466,7 +510,7 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
         if str(cn.get("status") or "") != "canceled"
     ]
     lines: list[dict[str, Any]] = []
-    for ln in receipt.get("lines") or []:
+    for ln in _enrich_lines_with_packs(list(receipt.get("lines") or [])):
         hold = str(ln.get("status") or "ok").lower() == "hold"
         storable = 0.0 if hold else max(
             0.0, line_stock_qty(ln) - float(ln.get("quarantine_qty") or 0)
