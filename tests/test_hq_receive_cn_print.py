@@ -10,8 +10,10 @@ from src.hq_receive import db, db_v2, service
 from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.sheets.credit_note import (
     credit_note_summary,
+    document_issuer_name,
     document_title,
     is_internal_document,
+    is_system_document_actor,
     render_credit_note_sheet,
 )
 from src.hq_receive.ui import page
@@ -73,6 +75,17 @@ def test_document_titles_by_kind():
     assert document_title({}) == "ใบแจ้งลดหนี้"
 
 
+def test_document_issuer_hides_system_actors_prefers_sale():
+    assert is_system_document_actor("support-backfill")
+    assert is_system_document_actor("support-remediate")
+    assert not is_system_document_actor("เมย์")
+    assert document_issuer_name({"created_by": "support-backfill"}) == ""
+    assert document_issuer_name({"created_by": "support-backfill", "sale": "เมย์"}) == "เมย์"
+    assert document_issuer_name({"created_by": "อุ๋มอิ๋ม💕"}) == "อุ๋มอิ๋ม💕"
+    # Real overlay actor wins over SALE (SALE is backfill fallback only).
+    assert document_issuer_name({"created_by": "tester", "sale": "เมย์"}) == "tester"
+
+
 def test_internal_document_only_for_awaiting_7kccn():
     assert is_internal_document(_cn()) is True
     assert is_internal_document(_cn(status="completed")) is False
@@ -117,7 +130,21 @@ def test_render_sheet_return_internal_and_creditor_fields():
     assert "BN691200001" in html
     assert "สินค้าชำรุด" in html
     assert "ABC" in html
+    assert "tester" in html  # ผู้ออกเอกสาร from created_by
     assert "window.print" in html
+
+
+def test_render_sheet_blanks_support_backfill_unless_sale():
+    blank = render_credit_note_sheet(_cn(created_by="support-backfill"))
+    assert "support-backfill" not in blank
+    # First signature (ผู้ออกเอกสาร) has an empty name line.
+    assert '<span>ชื่อ</span><span class="line"></span>' in blank
+
+    with_sale = render_credit_note_sheet(
+        _cn(created_by="support-backfill", sale="เมย์")
+    )
+    assert "support-backfill" not in with_sale
+    assert '<span>ชื่อ</span><span class="line">เมย์</span>' in with_sale
 
 
 def test_render_sheet_shortfall_title_no_internal_when_completed():
@@ -158,6 +185,22 @@ def test_detail_and_print_are_read_only(memory, monkeypatch):
     # Status unchanged after print.
     again = db.get_credit_note(cid)
     assert again["status"] == "awaiting_vendor_doc"
+
+
+def test_print_uses_pimas_sale_when_created_by_is_support_backfill(memory, monkeypatch):
+    saved = db.save_credit_note(
+        _cn(credit_note_id="cn-bf-1", cn_billno="7KCCN6912-002", created_by="support-backfill")
+    )
+    monkeypatch.setattr(
+        "src.hq_receive.writers.credit_note_pimas.fetch_pimas_sale",
+        lambda billno: "เมย์" if billno == "7KCCN6912-002" else "",
+    )
+    html = service.print_credit_note_html(saved["credit_note_id"])
+    assert "support-backfill" not in html
+    assert "เมย์" in html
+    # Audit history on the overlay row stays unchanged.
+    again = db.get_credit_note(saved["credit_note_id"])
+    assert again["created_by"] == "support-backfill"
 
 
 def test_ui_queue_has_cn_view_and_print_controls():

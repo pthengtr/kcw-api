@@ -1086,11 +1086,24 @@ def credit_note_detail_payload(credit_note_id: str) -> dict[str, Any]:
 
 def print_credit_note_html(credit_note_id: str) -> str:
     """Render KCCN/7KCCN print HTML. Read-only — does not create bills or change status."""
-    from src.hq_receive.sheets.credit_note import render_credit_note_sheet
+    from src.hq_receive.sheets.credit_note import (
+        document_issuer_name,
+        is_system_document_actor,
+        render_credit_note_sheet,
+    )
+    from src.hq_receive.writers.credit_note_pimas import fetch_pimas_sale
 
-    cn = db.get_credit_note(credit_note_id)
+    cn = dict(db.get_credit_note(credit_note_id))
     if str(cn.get("status") or "") == "canceled":
         raise HqReceiveError("cn_canceled", "ใบลดหนี้นี้ยกเลิกแล้ว พิมพ์ไม่ได้")
+    # Overlay may keep support-backfill in created_by for audit; print prefers
+    # the real PARTS9 operator (PIMAS.SALE) and blanks when still unknown.
+    if is_system_document_actor(str(cn.get("created_by") or "")) and not document_issuer_name(
+        cn
+    ):
+        sale = fetch_pimas_sale(str(cn.get("cn_billno") or ""))
+        if sale and not is_system_document_actor(sale):
+            cn["sale"] = sale
     return render_credit_note_sheet(cn, source_receipt=_source_receipt_for_cn(cn))
 
 
