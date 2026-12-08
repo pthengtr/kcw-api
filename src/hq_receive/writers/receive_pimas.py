@@ -509,12 +509,15 @@ def post_vendor_receive(
                 )
                 """
             )
+            # COSTLAST = last blended unit cost; VENDOR = last purchase creditor (AP acctno).
             qtyoh2_update = text(
                 """
-                UPDATE dbo.ICMAS SET QTYOH2 = :qty, COSTLAST = :cost
+                UPDATE dbo.ICMAS
+                SET QTYOH2 = :qty, COSTLAST = :cost, VENDOR = :vendor
                 WHERE LTRIM(RTRIM(BCODE)) = :bcode
                 """
             )
+            vendor_acct = (acctno or "")[:10] or None
             for i, line in enumerate(plan["lines"], start=1):
                 bcode = str(line.get("bcode") or "").strip()
                 qty, cost, amount = _money(line)
@@ -551,16 +554,40 @@ def post_vendor_receive(
                 )
                 new_qty = float(product.get("QTYOH2") or 0) + stock_qty
                 # COSTLAST tracks the last blended unit cost (primary UI); never 0.
+                # VENDOR tracks the same last-purchase bill's creditor.
                 new_cost = cost if cost > 0 else None
                 try:
-                    conn.execute(qtyoh2_update, {"qty": new_qty, "bcode": bcode, "cost": new_cost})
+                    conn.execute(
+                        qtyoh2_update,
+                        {
+                            "qty": new_qty,
+                            "bcode": bcode,
+                            "cost": new_cost,
+                            "vendor": vendor_acct,
+                        },
+                    )
                 except Exception:
                     # COSTLAST column precision/name varies across KSS builds.
                     try:
-                        fallback = text("UPDATE dbo.ICMAS SET QTYOH2 = :qty WHERE LTRIM(RTRIM(BCODE)) = :bcode")
-                        conn.execute(fallback, {"qty": new_qty, "bcode": bcode})
+                        fallback = text(
+                            """
+                            UPDATE dbo.ICMAS
+                            SET QTYOH2 = :qty, VENDOR = :vendor
+                            WHERE LTRIM(RTRIM(BCODE)) = :bcode
+                            """
+                        )
+                        conn.execute(
+                            fallback,
+                            {"qty": new_qty, "bcode": bcode, "vendor": vendor_acct},
+                        )
                     except Exception:
-                        raise
+                        try:
+                            fallback_qty = text(
+                                "UPDATE dbo.ICMAS SET QTYOH2 = :qty WHERE LTRIM(RTRIM(BCODE)) = :bcode"
+                            )
+                            conn.execute(fallback_qty, {"qty": new_qty, "bcode": bcode})
+                        except Exception:
+                            raise
                 iclow_id = line.get("iclow_id")
                 if iclow_id:
                     _apply_iclow_receive(

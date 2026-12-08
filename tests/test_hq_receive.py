@@ -673,3 +673,110 @@ def test_confirm_retries_mark_confirmed_and_guards_if_supabase_still_fails(monke
     assert "BN691200217" in exc.value.message
     assert "ห้าม" in exc.value.message
     assert released == []
+
+
+def test_post_vendor_receive_updates_icmas_vendor_with_costlast(monkeypatch):
+    """Confirm stamps ICMAS.VENDOR from the bill creditor, same as COSTLAST."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from src.hq_receive.writers import receive_pimas
+
+    class _Res:
+        def __init__(self, rows=None, rowcount=1):
+            self._rows = rows or []
+            self.rowcount = rowcount
+
+        def mappings(self):
+            return self
+
+        def first(self):
+            return self._rows[0] if self._rows else None
+
+    class _Conn:
+        def __init__(self):
+            self.log = []
+            self.icmas = {
+                "30050833": {
+                    "MCODE": "",
+                    "PCODE": "",
+                    "DESCR": "part",
+                    "UI1": "ชิ้น",
+                    "UI2": "",
+                    "MTP2": 1,
+                    "LOCATION1": "A1",
+                    "QTYOH2": 3.0,
+                    "VENDOR": "7PB",
+                }
+            }
+
+        def execute(self, stmt, params=None):
+            sql = " ".join(str(stmt).split())
+            params = dict(params or {})
+            self.log.append((sql, params))
+            if "FROM dbo.APMAS" in sql:
+                return _Res([{"ACCTNAME": "CRRK Co"}])
+            if "FROM dbo.ICMAS" in sql and "SELECT" in sql:
+                row = self.icmas.get(params.get("bcode"))
+                return _Res([dict(row)] if row else [])
+            if "FROM dbo.PIMAS" in sql and "NOTENO" in sql:
+                return _Res([])
+            if "MAX(" in sql and "FROM dbo.PIMAS" in sql:
+                return _Res([{"BILLNO": "BN691200000"}])
+            if "UPDATE dbo.ICMAS" in sql and params.get("bcode") in self.icmas:
+                row = self.icmas[params["bcode"]]
+                row["QTYOH2"] = params.get("qty", row["QTYOH2"])
+                if "cost" in params:
+                    row["COSTLAST"] = params["cost"]
+                if "vendor" in params:
+                    row["VENDOR"] = params["vendor"]
+            return _Res([], rowcount=1)
+
+    conn = _Conn()
+
+    @contextmanager
+    def begin():
+        yield conn
+
+    monkeypatch.setattr(
+        receive_pimas,
+        "get_hq_receive_settings",
+        lambda: SimpleNamespace(write_enabled=True),
+    )
+    monkeypatch.setattr(
+        receive_pimas,
+        "writer_engine_for_branch",
+        lambda branch: SimpleNamespace(begin=begin),
+    )
+
+    receipt = {
+        "vendor_acctno": "CRRK",
+        "vendor_name": "CRRK Co",
+        "vendor_billno": "INV-CRRK-1",
+        "vendor_bill_date": "2026-12-01",
+        "receive_date": "2026-12-01",
+        "vat_mode": "non_vat",
+        "doc_type": "delivery_note",
+        "bill_net": 100.0,
+        "lines": [
+            {
+                "bcode": "30050833",
+                "descr": "part",
+                "ui": "ชิ้น",
+                "qty": 1,
+                "bill_qty": 1,
+                "received_qty": 1,
+                "cost": 100.0,
+                "amount": 100.0,
+                "status": "ok",
+            }
+        ],
+    }
+    out = receive_pimas.post_vendor_receive(receipt, operator="tester")
+    assert out["status"] == "confirmed"
+    icmas_updates = [p for s, p in conn.log if "UPDATE dbo.ICMAS" in s and "VENDOR" in s]
+    assert icmas_updates
+    assert icmas_updates[0]["vendor"] == "CRRK"
+    assert icmas_updates[0]["bcode"] == "30050833"
+    assert conn.icmas["30050833"]["VENDOR"] == "CRRK"
+    assert conn.icmas["30050833"]["COSTLAST"] == 100.0
