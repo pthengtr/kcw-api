@@ -1758,10 +1758,13 @@ def test_manage_form_uses_central_product_form():
     assert 'productFormHtml("np", {mode: "new"})' in html
     # Edit: copy-to-new button on top of the form, before the field grid.
     assert html.index("CopyToNew") < html.index("<div class='edit-grid'>")
-    # Edit shows current values (no create defaults) and keeps unit/vendor/category/L read-only.
+    # Edit shows current values (no create defaults) and keeps unit/vendor/category read-only.
+    # L is editable (per HQ/SYP) with ไม่สั่งเพิ่ม; saved via /qtymin for the selected site.
     assert "function pfValuesForEdit" in html and 'ui: p.ui1 || ""' in html
-    assert 'PF_EDIT_LOCKED = ["Ui", "Vendor", "L"]' in html
+    assert 'PF_EDIT_LOCKED = ["Ui", "Vendor"]' in html
     assert "pfSetBcode" in html and "BcodeCopy" in html
+    assert "ไม่สั่งเพิ่ม (L = -1)" in html and "pfReadL(\"mp\")" in html
+    assert 'body: JSON.stringify({site: site, qtymin: Number(newL)})' in html
     # Save logic unchanged: price slots, remarks, extra numbers.
     assert 'body["price"+n] = null' in html
     assert "body.extra_numbers" in html and "body.remarks" in html
@@ -1780,7 +1783,7 @@ def test_new_product_form_layout_copy_and_collapsed_extras():
         'หมวดสินค้า"+star', '"Bcode", "รหัสสินค้า"', '"Ui", "หน่วย"', '"Descr", "ชื่อสินค้า"',
         '"Model", "รุ่น"', '"Brand", "ยี่ห้อ"', '"Pcode", "เบอร์แท้"', '"Mcode", "เบอร์โรงงาน"',
         '"Vendor", "เจ้าหนี้"', '"Code1", "กลุ่มสินค้า (CODE1)"', '"Cost", "ทุน"', '"Price1", "ราคาขาย 1"',
-        '"Loc", "ที่เก็บ"', '"L", "จุดสั่ง L"',
+        '"Loc", "ที่เก็บ"', "+pfLFieldHtml(px)",
     ]
     pos = [html.index(o) for o in order]
     assert pos == sorted(pos)
@@ -1793,6 +1796,11 @@ def test_new_product_form_layout_copy_and_collapsed_extras():
     assert "/parts9/api/categories" in html
     assert 'category: (String(p.bcode || "").match(' in html
     assert "pfBcodeExists" not in html  # code is generated + checked on the backend
+    # L is editable on create/manage with ไม่สั่งเพิ่ม (L = -1); shared by every host of the form.
+    assert "function pfLFieldHtml" in html and "ไม่สั่งเพิ่ม (L = -1)" in html
+    assert "function pfReadL" in html and "function pfSetL" in html
+    assert 'PF_EDIT_LOCKED = ["Ui", "Vendor"]' in html
+    assert "pfReadL(\"mp\")" in html
 
 
 def test_create_product_from_explorer_saves_extra_numbers(monkeypatch):
@@ -2141,12 +2149,15 @@ def test_manage_dialog_shows_and_sends_selected_site():
     # Every write the manage dialog / order panel makes carries the branch.
     for needle in (
         "body: JSON.stringify({site: site, qtymin: Number(L)})",
+        "body: JSON.stringify({site: site, qtymin: Number(newL)})",
         "body: JSON.stringify({site: site, qtyget: Number(G)})",
         "const body = {site: site};",
         "body: JSON.stringify({site: site, qty: Number(($(\"waitQty\")||{}).value)})",
         "const orig = pfValuesForEdit(p);",
         "if (!same(v, orig[k])) body[k] = v;",
         "/parts9/api/product/\"+encodeURIComponent(p.bcode)+\"?site=hq\"",
+        "let siteL = p.qtymin;",
+        "editNoReorder",
     ):
         assert needle in html, needle
 
