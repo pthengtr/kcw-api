@@ -46,6 +46,14 @@ def _enrich_costs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         cost = costlast if costlast > 0 else costnet
         if bcode and bcode not in photo_cache:
             photo_cache[bcode] = thumb_url(bcode)
+        ui1 = str(product.get("ui") or "").strip()
+        ui2 = str(product.get("ui2") or "").strip()
+        try:
+            mtp2 = float(product.get("mtp2") or 0) or None
+        except (TypeError, ValueError):
+            mtp2 = None
+        # Keep the ICLOW stamp unit when present so pack POs stay in ลัง/กล่อง.
+        stamped_ui = str(row.get("ui") or "").strip()
         out.append(
             {
                 **row,
@@ -56,7 +64,10 @@ def _enrich_costs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "mcode": str(product.get("mcode") or row.get("mcode") or "").strip(),
                 "location1": str(product.get("location1") or row.get("location1") or "").strip(),
                 "code1": str(product.get("code1") or row.get("code1") or "").strip(),
-                "ui": str(product.get("ui") or row.get("ui") or "").strip(),
+                "ui": stamped_ui or ui1,
+                "ui1": ui1,
+                "ui2": ui2,
+                "mtp2": mtp2 if mtp2 and mtp2 > 0 else None,
                 "photo": photo_cache.get(bcode) or "",
                 "costlast": costlast if costlast > 0 else None,
                 "costnet": costnet if costnet > 0 else None,

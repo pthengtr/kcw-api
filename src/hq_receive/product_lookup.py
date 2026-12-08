@@ -39,6 +39,12 @@ def _open_lines_by_bcode(acctno: str) -> dict[str, list[dict[str, Any]]]:
 def decorate_hit(product: dict[str, Any], open_lines: list[dict[str, Any]]) -> dict[str, Any]:
     prices = product.get("prices") or {}
     cost = product.get("costlast")
+    ui1 = str(product.get("ui1") or "").strip()
+    ui2 = str(product.get("ui2") or "").strip()
+    try:
+        mtp2 = float(product.get("mtp2") or 0) or None
+    except (TypeError, ValueError):
+        mtp2 = None
     return {
         "bcode": product.get("bcode") or "",
         "descr": product.get("descr") or "",
@@ -48,7 +54,10 @@ def decorate_hit(product: dict[str, Any], open_lines: list[dict[str, Any]]) -> d
         "mcode": product.get("mcode") or "",
         "location1": product.get("location1") or "",
         "code1": product.get("code1") or "",
-        "ui": product.get("ui1") or "",
+        "ui": ui1,
+        "ui1": ui1,
+        "ui2": ui2,
+        "mtp2": mtp2 if mtp2 and mtp2 > 0 else None,
         "price1": prices.get("PRICE1"),
         "qtyoh2": product.get("qtyoh2"),
         # Latest cost (COSTLAST, falling back to COSTNET) — prefilled as the cost hint.

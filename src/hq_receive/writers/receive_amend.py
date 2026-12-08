@@ -48,8 +48,10 @@ from src.hq_receive.writers.receive_pimas import (
     BOOKNO_CASH,
     BOOKNO_CREDIT,
     _apply_iclow_receive,
+    _apply_resolved_mtp,
     _is_vat,
     _money,
+    _pidet_ui_mtp_price,
     plan_receive,
     sql_error_reason,
 )
@@ -563,26 +565,30 @@ def amend_vendor_receive(
 
             # ---- PIDET rows by LINE (update / insert / soft-cancel surplus) ----
             by_line = {int(r["LINE"]): r for r in rows}
-            pidet_values = lambda i, line, product: {  # noqa: E731
-                "jourmode": jourmode,
-                "billdate": billdate,
-                "billtype": BILLTYPE,
-                "billno": billno,
-                "line": i * 10,
-                "bcode": str(line.get("bcode") or "").strip(),
-                "pcode": product.get("PCODE") or None,
-                "mcode": product.get("MCODE") or None,
-                "detail": (line.get("descr") or "")[:60],
-                "location1": str(product.get("LOCATION1") or "")[:10] or None,
-                "isvat": "Y" if is_vat_bill else "N",
-                "qty": _money(line)[0],
-                "ui": (line.get("ui") or product.get("UI1") or "unit")[:10],
-                "mtp": 1.0,
-                "price": _money(line)[1],
-                "xprice": _money(line)[1],
-                "vat": 7.0 if is_vat_bill else 0.0,
-                "amount": _money(line)[2],
-            }
+            def pidet_values(i, line, product):
+                working = _apply_resolved_mtp(line, product)
+                qty, _cost, amount = _money(working)
+                ui, mtp, price = _pidet_ui_mtp_price(working, product)
+                return {
+                    "jourmode": jourmode,
+                    "billdate": billdate,
+                    "billtype": BILLTYPE,
+                    "billno": billno,
+                    "line": i * 10,
+                    "bcode": str(working.get("bcode") or "").strip(),
+                    "pcode": product.get("PCODE") or None,
+                    "mcode": product.get("MCODE") or None,
+                    "detail": (working.get("descr") or "")[:60],
+                    "location1": str(product.get("LOCATION1") or "")[:10] or None,
+                    "isvat": "Y" if is_vat_bill else "N",
+                    "qty": qty,
+                    "ui": ui,
+                    "mtp": mtp,
+                    "price": price,
+                    "xprice": price,
+                    "vat": 7.0 if is_vat_bill else 0.0,
+                    "amount": amount,
+                }
             pidet_update = text(
                 """
                 UPDATE dbo.PIDET
