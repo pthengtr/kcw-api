@@ -24,7 +24,7 @@
       "bounds": { "x": 1667, "y": 240, "width": 833, "height": 723 },
       "action": {
         "type": "message",
-        "label": "ค้นหา PARTS9",
+        "label": "ค้นหา",
         "text": "ค้นหา"
       }
     },
