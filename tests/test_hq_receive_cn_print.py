@@ -207,19 +207,21 @@ def test_ui_queue_has_cn_view_and_print_controls():
     html = page(user_name="tester", write_enabled=True)
     for needle in (
         "data-cn-view",
-        "data-cn-print",
         "ดูรายละเอียด",
-        "พิมพ์เอกสาร",
         "/print/credit-note/",
         "openCnDocModal",
         "cnDocDlg",
+        "cnDocPrint",
         "autoprint=0",
         "renderReturnHistory",
     ):
         assert needle in html
-    # History returns also wire the same view/print controls.
+    # Queue (รอจัดการ): view only — print is only on the detail modal.
+    assert 'id="cnDocPrint"' in html
     assert html.count("data-cn-view") >= 3
-    assert html.count("data-cn-print") >= 3
+    queue_js = html.split("function queueActionRow", 1)[1].split("async function loadHistory", 1)[0]
+    assert "data-cn-print" not in queue_js
+    assert "พิมพ์เอกสาร" not in queue_js
     # Inline/side detail helpers were replaced by the full-sheet modal.
     assert "toggleCnDetail" not in html
     assert "renderCnDetailHtml" not in html

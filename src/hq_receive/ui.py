@@ -682,7 +682,6 @@ function queueActionRow(row, it, kind){
   if(kind === 'credit_note'){
     row.querySelector('.act').innerHTML = `<div class="bar" style="margin-top:8px">
         <button type="button" data-cn-view>ดูรายละเอียด</button>
-        <button type="button" data-cn-print>พิมพ์เอกสาร</button>
       </div>
       <div class="bar">
         <input data-cnno placeholder="เลขที่ใบลดหนี้เจ้าหนี้" style="flex:1"/>
@@ -804,7 +803,6 @@ async function loadQueue(){
           <div class="meta">${meta}</div>
           <div class="act"><div class="bar">
             <button type="button" data-cn-view>ดูรายละเอียด</button>
-            <button type="button" data-cn-print>พิมพ์เอกสาร</button>
           </div></div></div>`;
         wireCnViewPrint(row, cn.credit_note_id);
         box.appendChild(row);
