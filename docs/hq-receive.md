@@ -58,6 +58,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 | Stickers | From **received qty** (+free once, quarantine excluded) on confirmed lines / history reprint; 0 → 0 |
 | Site | HQ `KSS` only — never SYP |
 | Amend confirmed bill | History → bill detail → **แก้ไขบิล** reloads the bill into the key-in page; save = `POST /api/receipts/{id}/amend` (reason required). Same `BILLNO`, PIMAS/PIDET updated in place, **stock and cost move by the difference only** (never re-added), AP follows `AFTERTAX`/`DUEAMT` of the same bill (never a second payable), lines may be removed / swapped / re-quantified and PO ค้างรับ follows. See *Amend confirmed bill* below. |
+| Return after confirm | History → bill detail → **คืนสินค้า**: pick lines/qty + reason; creates a new `KCCN`/`7KCCN` referencing the original BN (bill unchanged), cuts `QTYOH2`, and surfaces VAT docs in **รอจัดการ**. Optional **เปิดยอดค้างรับ PO** (default off). Multiple returns per BN are allowed; qty cannot exceed received − already returned. |
 
 ## API
 
@@ -84,6 +85,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 - `POST|PUT|GET /api/receipts[/{id}]` (body now accepts `doc_type`, `vat_mode`, `calc_mode`, `free_qty`, `entry_total_*`, `line_discount_*`, `quarantine_qty`, `po_close_remaining`)
 - `POST /api/receipts/{id}/confirm` (idempotent claim + duplicate vendor-bill guard)
 - `POST /api/receipts/{id}/amend` — edit a **confirmed** bill (body = receipt body + `reason`); `GET /api/history/{id}` also returns `amendments` and `can_amend`
+- `POST /api/receipts/{id}/return` — post-confirm goods return (`lines[{line_no,qty}]`, `reason`, `reopen_po` default false); detail also returns `returns`, `can_return`, per-line `returned_qty` / `returnable_qty`
 - `POST /api/receipts/{id}/putaway/undo` — `{line_nos, reason}`: undo the stored qty of those lines (soft, audited) so the bill can be amended; putaway logs only
 - `GET /api/history` (alias `/api/receipts/history`)
 - `GET /api/stickers/config`
@@ -115,7 +117,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 
 - `receipts` / `lines` — drafts and confirmed GR (`bill_qty`, `free_qty`, `received_qty`, `variance_action`, `entry_total_*`, `unit_cost_4dp`, `quarantine_qty`, `po_close_remaining`, `doc_type`, `vat_mode`, `calc_mode`, `rounding_adj`, `bill_net`, `net_adjust`, `confirming` state; migration `20261208090000_hq_receive_bill_net.sql`)
 - `receipt_amendments` — audit of every amend (who / when / reason, before + after header & lines, stock/cost changes, PIMAS result); migration `20261211090000_hq_receipt_amendments.sql` (apply **before** enabling amend; live amend refuses with `migration_missing` otherwise)
-- `credit_notes` — overlay for KCCN / 7KCCN created from receive; tracks VAT docs awaiting vendor number
+- `credit_notes` — overlay for KCCN / 7KCCN created from receive or post-confirm return (`kind` = `shortfall` \| `return`, optional `reason`); tracks VAT docs awaiting vendor number; many returns per source BN allowed (one active shortfall CN)
 - `invoice_extractions` / `invoice_extraction_lines` — AI bill parse
 - `discrepancies` — qty/cost/unknown-product follow-ups
 - `barcode_print_jobs` — sticker print/download history

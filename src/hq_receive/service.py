@@ -32,10 +32,15 @@ from src.hq_receive.rules import (
     VARIANCE_CHANGE_PRODUCT,
     VARIANCE_ACTIONS,
     line_bill_qty,
+    line_received_qty,
     line_sticker_qty,
+    qty_tolerance,
     totals_mismatch,
 )
-from src.hq_receive.writers.credit_note_pimas import stamp_vendor_cn_doc
+from src.hq_receive.writers.credit_note_pimas import (
+    post_goods_return,
+    stamp_vendor_cn_doc,
+)
 from src.hq_receive.writers.receive_amend import amend_vendor_receive, plan_amend
 from src.hq_receive.writers.receive_pimas import post_vendor_receive
 from src.transfer.writers._engine import writer_engine_for_branch
@@ -415,13 +420,23 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
             stored[no] = stored.get(no, 0.0) + float(log.get("qty_stored") or 0)
     except Exception:  # noqa: BLE001 - putaway state is informational only
         stored = {}
+    returned = db.returned_qty_by_line(rid)
+    returns = [
+        cn
+        for cn in db.list_credit_notes(receipt_id=rid, kind="return", limit=50)
+        if str(cn.get("status") or "") != "canceled"
+    ]
     lines: list[dict[str, Any]] = []
     for ln in receipt.get("lines") or []:
         hold = str(ln.get("status") or "ok").lower() == "hold"
         storable = 0.0 if hold else max(
             0.0, line_stock_qty(ln) - float(ln.get("quarantine_qty") or 0)
         )
-        done = stored.get(int(ln.get("line_no") or 0), 0.0)
+        try:
+            line_no = int(ln.get("line_no") or 0)
+        except (TypeError, ValueError):
+            line_no = 0
+        done = stored.get(line_no, 0.0)
         if storable <= 0:
             stage = "none"
         elif done + 1e-9 >= storable:
@@ -430,19 +445,33 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
             stage = "partial"
         else:
             stage = "waiting"
+        received = line_received_qty(ln)
+        already = float(returned.get(line_no, 0.0) or 0)
+        returnable = 0.0 if hold else max(0.0, round(received - already, 4))
         lines.append(
-            {**ln, "storable_qty": storable, "stored_qty": done, "store_status": stage}
+            {
+                **ln,
+                "storable_qty": storable,
+                "stored_qty": done,
+                "store_status": stage,
+                "returned_qty": already,
+                "returnable_qty": returnable,
+            }
         )
     receipt = {k: v for k, v in receipt.items() if k != "lines"}
     try:
         amendments = db_v2.list_amendments(rid)
     except Exception:  # noqa: BLE001 - history display only
         amendments = []
+    confirmed = str(receipt.get("status") or "") == "confirmed"
+    can_return = confirmed and any(float(ln.get("returnable_qty") or 0) > qty_tolerance() for ln in lines)
     return {
         "receipt": receipt,
         "lines": lines,
         "amendments": amendments,
-        "can_amend": str(receipt.get("status") or "") == "confirmed",
+        "returns": returns,
+        "can_amend": confirmed,
+        "can_return": can_return,
     }
 
 
@@ -526,6 +555,7 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
                     "tax": cn_meta.get("tax"),
                     "aftertax": cn_meta.get("aftertax"),
                     "lines": cn_meta.get("lines") or [],
+                    "kind": "shortfall",
                     "created_by": actor,
                 }
             )
@@ -537,7 +567,9 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
                 warnings.append(f"สร้างใบลดหนี้ {cn_billno}")
         except HqReceiveError as exc:
             if exc.code == "credit_note_duplicate":
-                credit_note_row = db.find_active_credit_note_for_source(str(pimas_billno))
+                credit_note_row = db.find_active_credit_note_for_source(
+                    str(pimas_billno), kind="shortfall"
+                )
                 warnings.append(exc.message)
             else:
                 raise
@@ -999,6 +1031,143 @@ def _remember_vendor_vat(receipt: dict[str, Any], *, actor: str) -> None:
 
 def credit_notes_payload(*, status: str = "", limit: int = 80) -> dict[str, Any]:
     return {"credit_notes": db.list_credit_notes(status=status, limit=limit)}
+
+
+def _build_return_lines(
+    receipt: dict[str, Any], selections: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Validate return selections against received − already-returned qty."""
+    by_no: dict[int, dict[str, Any]] = {}
+    for ln in receipt.get("lines") or []:
+        try:
+            no = int(ln.get("line_no") or 0)
+        except (TypeError, ValueError):
+            continue
+        if no > 0:
+            by_no[no] = ln
+    already = db.returned_qty_by_line(str(receipt.get("receipt_id") or ""))
+    out: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for raw in selections or []:
+        try:
+            line_no = int(raw.get("line_no") or 0)
+        except (TypeError, ValueError):
+            line_no = 0
+        if line_no <= 0 or line_no in seen:
+            continue
+        try:
+            qty = float(raw.get("qty") or 0)
+        except (TypeError, ValueError):
+            qty = 0.0
+        if qty <= qty_tolerance():
+            continue
+        ln = by_no.get(line_no)
+        if not ln:
+            raise HqReceiveError("return_line", f"ไม่พบรายการที่ {line_no} ในบิลนี้")
+        if str(ln.get("status") or "ok").lower() == "hold":
+            raise HqReceiveError("return_hold", f"รายการ {ln.get('bcode')} ถูกพัก — คืนไม่ได้")
+        received = line_received_qty(ln)
+        returnable = max(0.0, round(received - float(already.get(line_no, 0) or 0), 4))
+        if qty > returnable + qty_tolerance():
+            raise HqReceiveError(
+                "return_over",
+                f"รายการ {ln.get('bcode')} คืนได้เหลือ {returnable:g} (ขอคืน {qty:g})",
+            )
+        qty = round(min(qty, returnable), 4)
+        cost = float(
+            ln.get("unit_cost_4dp")
+            if ln.get("unit_cost_4dp") is not None
+            else (ln.get("cost") or 0)
+        )
+        bill = line_bill_qty(ln)
+        disc = float(ln.get("discount") or 0)
+        cn_disc = round(disc * (qty / bill), 2) if bill > 0 and disc else 0.0
+        if ln.get("unit_cost_4dp") is not None:
+            cn_disc = 0.0
+        amount = round(max(0.0, qty * cost - cn_disc), 2)
+        out.append(
+            {
+                **dict(ln),
+                "line_no": line_no,
+                "qty": qty,
+                "discount": cn_disc,
+                "amount": amount,
+                "cost": cost,
+            }
+        )
+        seen.add(line_no)
+    if not out:
+        raise HqReceiveError("return_empty", "เลือกรายการและจำนวนที่ต้องการคืน")
+    return out
+
+
+def return_goods(receipt_id: str, body: dict[str, Any], *, actor: str) -> dict[str, Any]:
+    """Post-confirm goods return: new KCCN/7KCCN referencing BN; original bill untouched."""
+    receipt = db.get_receipt(receipt_id)
+    if str(receipt.get("status") or "") != "confirmed":
+        raise HqReceiveError("not_confirmed", "คืนสินค้าได้เฉพาะบิลที่ยืนยันรับเข้าแล้ว")
+    reason = str(body.get("reason") or "").strip()
+    reopen_po = bool(body.get("reopen_po"))
+    lines = _build_return_lines(receipt, list(body.get("lines") or []))
+    result = post_goods_return(
+        receipt,
+        lines=lines,
+        reason=reason,
+        reopen_po=reopen_po,
+        operator=actor,
+    )
+    credit_note_row = None
+    warnings: list[str] = []
+    cn_meta = result.get("credit_note") or {}
+    cn_billno = result.get("cn_billno") or cn_meta.get("cn_billno")
+    if cn_meta and cn_billno and not result.get("dry_run"):
+        credit_note_row = db.save_credit_note(
+            {
+                "receipt_id": receipt_id,
+                "source_pimas_billno": str(
+                    result.get("source_pimas_billno")
+                    or receipt.get("pimas_billno")
+                    or ""
+                ),
+                "cn_billno": str(cn_billno),
+                "vendor_acctno": receipt.get("vendor_acctno"),
+                "vendor_name": receipt.get("vendor_name"),
+                "is_vat": bool(cn_meta.get("is_vat")),
+                "status": cn_meta.get("status")
+                or ("awaiting_vendor_doc" if cn_meta.get("is_vat") else "completed"),
+                "beforetax": cn_meta.get("beforetax"),
+                "tax": cn_meta.get("tax"),
+                "aftertax": cn_meta.get("aftertax"),
+                "lines": cn_meta.get("lines") or lines,
+                "kind": "return",
+                "reason": reason,
+                "created_by": actor,
+            }
+        )
+        if credit_note_row.get("status") == "awaiting_vendor_doc":
+            warnings.append(
+                f"สร้างใบลดหนี้ชั่วคราว {cn_billno} — รายการรอเอกสารแสดงที่แท็บรอจัดการ"
+            )
+        else:
+            warnings.append(f"สร้างใบลดหนี้ {cn_billno}")
+    elif result.get("dry_run"):
+        warnings.append(
+            "Dry-run: จะสร้างใบลดหนี้ "
+            + str((cn_meta.get("prefix") or "") + "…")
+            + (" (รอเอกสาร VAT)" if cn_meta.get("is_vat") else "")
+            + (" · เปิดยอดค้างรับ PO" if reopen_po else "")
+        )
+    detail = history_detail_payload(receipt_id)
+    return {
+        "receipt": detail["receipt"],
+        "lines": detail["lines"],
+        "returns": detail["returns"],
+        "write": result,
+        "credit_note": credit_note_row or cn_meta,
+        "can_return": detail["can_return"],
+        "write_enabled": get_hq_receive_settings().write_enabled,
+        "warnings": warnings,
+    }
 
 
 def fill_vendor_credit_note(
