@@ -574,13 +574,18 @@ def api_credit_note_detail(request: Request, credit_note_id: str):
 
 
 @router.get("/print/credit-note/{credit_note_id}", response_class=HTMLResponse)
-def print_credit_note(request: Request, credit_note_id: str):
-    """Print KCCN/7KCCN HTML. Does not create bills or change CN/receipt status."""
+def print_credit_note(request: Request, credit_note_id: str, autoprint: int = 1):
+    """Print KCCN/7KCCN HTML. Does not create bills or change CN/receipt status.
+
+    Pass ``autoprint=0`` for modal preview (same sheet, no print dialog).
+    """
     ident, err = _require_api(request)
     if err is not None:
         return err
     try:
-        return HTMLResponse(print_credit_note_html(credit_note_id))
+        return HTMLResponse(
+            print_credit_note_html(credit_note_id, autoprint=bool(autoprint))
+        )
     except Exception as exc:
         if isinstance(exc, HqReceiveError):
             return HTMLResponse(f"<h1>{exc.message}</h1>", status_code=400)

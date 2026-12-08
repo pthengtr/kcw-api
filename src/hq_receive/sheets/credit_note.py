@@ -195,8 +195,12 @@ def render_credit_note_sheet(
     cn: dict[str, Any],
     *,
     source_receipt: dict[str, Any] | None = None,
+    autoprint: bool = True,
 ) -> str:
-    """CNTAD-style HTML for a purchase credit note (เจ้าหนี้ / KCCN / 7KCCN)."""
+    """CNTAD-style HTML for a purchase credit note (เจ้าหนี้ / KCCN / 7KCCN).
+
+    ``autoprint=False`` is for modal/preview viewing (same sheet, no print dialog).
+    """
     lines = _print_lines(cn)
     summary = credit_note_summary(cn, source_receipt=source_receipt)
     title = document_title(cn)
@@ -295,6 +299,15 @@ def render_credit_note_sheet(
             _signature("ผู้รับเอกสาร"),
         )
     )
+    if autoprint:
+        boot = (
+            "<script>window.onload=function(){"
+            "document.title='';"
+            "setTimeout(function(){window.print();},200);"
+            "};</script>"
+        )
+    else:
+        boot = "<script>window.onload=function(){document.title='';};</script>"
     return f"""<!doctype html>
 <html lang="th"><head><meta charset="utf-8">
 <title></title>
@@ -316,10 +329,5 @@ def render_credit_note_sheet(
   {cn_box}
   <div class="sign">{signs}</div>
 </div>
-<script>
-window.onload=function(){{
-  document.title="";
-  setTimeout(function(){{ window.print(); }}, 200);
-}};
-</script>
+{boot}
 </body></html>"""
