@@ -191,6 +191,54 @@ def _signature(title: str, *, name: str = "", signed_on: str = "") -> str:
     </section>"""
 
 
+_RETURN_FOOTER_CSS = """
+.rcp .cn-foot { margin-top:16px; font-size:14px; break-inside:avoid; page-break-inside:avoid; }
+.rcp .cn-foot .method { display:grid; gap:6px; margin-bottom:10px; }
+.rcp .cn-foot .method .row { display:flex; flex-wrap:wrap; align-items:baseline; gap:10px 18px; }
+.rcp .cn-foot .method .opt { display:inline-flex; align-items:baseline; gap:6px; white-space:nowrap; }
+.rcp .cn-foot .method .blank {
+  display:inline-block; min-width:10rem; border-bottom:1px solid #111; min-height:1.15rem;
+  padding:0 4px; vertical-align:baseline;
+}
+.rcp .cn-foot .cert {
+  margin:10px 0 4px; padding:8px 10px; border:1px solid #333; font-size:14px; line-height:1.45;
+}
+"""
+
+
+def _mark(checked: bool) -> str:
+    return "☑" if checked else "☐"
+
+
+def _return_method_footer(cn: dict[str, Any]) -> str:
+    """Wet-sign footer for ใบส่งคืนสินค้า: return method, date, and receipt cert."""
+    method = str(cn.get("return_method") or "").strip().lower()
+    carrier = str(cn.get("carrier_name") or cn.get("transport_name") or "").strip()
+    sale_pickup = method in {"sale", "sale_pickup", "salesperson", "self"}
+    by_carrier = method in {"carrier", "transport", "shipping"} or (
+        bool(carrier) and not sale_pickup
+    )
+    return_date = thai_date(
+        cn.get("return_date") or cn.get("returned_at") or cn.get("ship_date") or ""
+    )
+    return f"""
+  <div class="cn-foot">
+    <div class="method">
+      <div class="row">
+        <strong>วิธีส่งคืนสินค้า:</strong>
+        <span class="opt">{_mark(by_carrier)} ขนส่ง (ระบุชื่อขนส่ง)
+          <span class="blank">{esc(carrier) if by_carrier else ""}</span></span>
+        <span class="opt">{_mark(sale_pickup)} เซลล์มารับเอง</span>
+      </div>
+      <div class="row">
+        <strong>วันที่ส่งคืน:</strong>
+        <span class="blank" style="min-width:8rem">{return_date}</span>
+      </div>
+    </div>
+    <div class="cert">ขอรับรองว่าได้รับสินค้าคืนถูกต้องและครบถ้วนตามรายการข้างต้นแล้ว</div>
+  </div>"""
+
+
 def render_credit_note_sheet(
     cn: dict[str, Any],
     *,
@@ -206,6 +254,8 @@ def render_credit_note_sheet(
     title = document_title(cn)
     internal = is_internal_document(cn)
     reason = reason_text(cn)
+    kind = str(cn.get("kind") or "shortfall").strip().lower()
+    is_return = kind == "return"
     signed_on = thai_date(
         cn.get("vendor_cn_date")
         or cn.get("completed_at")
@@ -292,13 +342,23 @@ def render_credit_note_sheet(
         f"<span>{fmt_money(summary['credit_after'])}</span></div>"
         "</div>"
     )
-    signs = "".join(
-        (
-            _signature("ผู้ออกเอกสาร", name=issuer, signed_on=signed_on),
-            _signature("ผู้อนุมัติเอกสาร", signed_on=signed_on),
-            _signature("ผู้รับเอกสาร"),
+    foot = _return_method_footer(cn) if is_return else ""
+    if is_return:
+        signs = "".join(
+            (
+                _signature("ผู้ออกเอกสาร", name=issuer, signed_on=signed_on),
+                _signature("ผู้ส่งคืนสินค้า"),
+                _signature("ผู้รับคืนสินค้า"),
+            )
         )
-    )
+    else:
+        signs = "".join(
+            (
+                _signature("ผู้ออกเอกสาร", name=issuer, signed_on=signed_on),
+                _signature("ผู้อนุมัติเอกสาร", signed_on=signed_on),
+                _signature("ผู้รับเอกสาร"),
+            )
+        )
     if autoprint:
         boot = (
             "<script>window.onload=function(){"
@@ -308,10 +368,11 @@ def render_credit_note_sheet(
         )
     else:
         boot = "<script>window.onload=function(){document.title='';};</script>"
+    extra_css = _RETURN_FOOTER_CSS if is_return else ""
     return f"""<!doctype html>
 <html lang="th"><head><meta charset="utf-8">
 <title></title>
-<style>{CSS}</style></head><body>
+<style>{CSS}{extra_css}</style></head><body>
 <div class="rcp">
   <div class="co">{esc(COMPANY['name'])}</div>
   <div class="addr">{esc(COMPANY['address'])}<br>{esc(COMPANY['phone'])}<br>{esc(COMPANY['tax'])}</div>
@@ -327,6 +388,7 @@ def render_credit_note_sheet(
     <tbody>{line_rows_html(lines)}</tbody>
   </table>
   {cn_box}
+  {foot}
   <div class="sign">{signs}</div>
 </div>
 {boot}
