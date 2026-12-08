@@ -3027,13 +3027,15 @@ function loadSubPanels(bcode) {
     fetch("/parts9/api/substitutes/by-bcode/"+encodeURIComponent(bcode)).then(r=>r.json()).catch(()=>({peers:[]})),
   ]).then(([sug, cat]) => {
     let html = "";
-    const suggestions = sug.suggestions || [];
+    const peers = cat.peers || [];
+    const confirmed = new Set(peers.map(p => String(p.bcode || "").trim()).filter(Boolean));
+    // Confirmed group members belong only under กลุ่มสินค้าทดแทน — drop from แนะนำ.
+    const suggestions = (sug.suggestions || []).filter(p => !confirmed.has(String(p.bcode || "").trim()));
     if (suggestions.length) {
       html += "<h3>แนะนำทดแทน (ยังไม่ยืนยัน)</h3>"
         + suggestions.map(p => peerLine(p)).join("")
         + "<p class='meta'><a href='/parts9/substitutes?bcode="+encodeURIComponent(bcode)+"'>ยืนยันเข้ากลุ่มทดแทน…</a></p>";
     }
-    const peers = cat.peers || [];
     if (peers.length) {
       html += "<h3>กลุ่มสินค้าทดแทน</h3>"
         + peers.map(p => peerLine(p, "กลุ่ม")).join("")
@@ -3396,10 +3398,16 @@ function render(data, suggestions){
   const bcode = ($("bcode").value||"").trim();
   const group = data.group;
   const peers = data.peers || [];
+  const members = (group && group.members) || [];
+  const confirmed = new Set(
+    [...peers, ...members].map(m => String(m.bcode || "").trim()).filter(Boolean)
+  );
+  // Hide already-confirmed peers from แนะนำทดแทน (ยังไม่ยืนยัน).
+  const pending = (suggestions || []).filter(s => !confirmed.has(String(s.bcode || "").trim()));
   let html = "";
-  if(suggestions && suggestions.length){
+  if(pending.length){
     html += "<div class='card'><h3 style='margin:.2rem 0'>แนะนำทดแทน (ยังไม่ยืนยัน)</h3>"
-      + suggestions.map(s => {
+      + pending.map(s => {
           const evid = (s.evidence||"").trim()
             .replace(/PCODE↔PCODE=/gi, "แท้=แท้ ")
             .replace(/PCODE↔MCODE=/gi, "แท้=โรงงาน ")
@@ -3424,7 +3432,6 @@ function render(data, suggestions){
       +"<input id='newMembers' value='"+esc(bcode)+"'/></div></div>"
       +"<button class='primary' type='button' id='createBtn'>สร้างกลุ่ม</button></div>";
   } else {
-    const members = group.members || [];
     html += "<div class='card'><div class='meta'>group "+esc(group.group_id)+"</div>"
       +"<div class='row'><div><label>ชื่อ</label><input id='gName' value='"+esc(group.name||"")+"'/></div>"
       +"<div><label>หมายเหตุ</label><input id='gNote' value='"+esc(group.note||"")+"'/></div>"

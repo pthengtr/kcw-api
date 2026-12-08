@@ -1481,6 +1481,29 @@ def test_explorer_page_has_photo_lightbox():
     assert "ขยายรูปสินค้า" in html
 
 
+def test_explorer_page_filters_confirmed_substitutes_from_suggestions():
+    """Confirmed group peers must not reappear under แนะนำทดแทน (ยังไม่ยืนยัน)."""
+    html = _explorer_html()
+    sub_fn = html.split("function loadSubPanels", 1)[1].split("$(\"modes\")", 1)[0]
+    assert "confirmed" in sub_fn
+    assert ".filter(p => !confirmed.has" in sub_fn
+    assert "แนะนำทดแทน (ยังไม่ยืนยัน)" in sub_fn
+    assert "if (suggestions.length)" in sub_fn
+
+
+def test_substitutes_manage_page_filters_confirmed_from_suggestions():
+    from src.parts9_explorer.ui import substitutes_manage_page
+
+    html = substitutes_manage_page(user_name="t", bcode="30053286")
+    render_fn = html.split("function render(data, suggestions)", 1)[1].split(
+        "async function refresh()", 1
+    )[0]
+    assert "pending" in render_fn
+    assert ".filter(s => !confirmed.has" in render_fn
+    assert "if(pending.length)" in render_fn
+    assert "แนะนำทดแทน (ยังไม่ยืนยัน)" in render_fn
+
+
 # --- จัดการสินค้า: PRICE2–5, หมายเหตุ, เบอร์เพิ่มเติม -----------------------------------
 
 
