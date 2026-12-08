@@ -780,8 +780,57 @@ def test_barcode_queue_asks_for_reprint_after_qty_increase(monkeypatch):
 
 def test_ui_has_edit_bill_flow():
     html = page(user_name="x", write_enabled=False)
-    for needle in ('id="hdAmend"', 'id="btnAmend"', 'id="amendReason"', "/amend", "startAmend", 'id="hdAmendLog"'):
+    for needle in (
+        'id="hdAmend"', 'id="btnAmend"', 'id="amendReason"', "/amend", "startAmend",
+        'id="hdAmendLog"', "amendSaving", "amend-log", "<details>",
+    ):
         assert needle in html
+
+
+def test_save_amendment_retry_keeps_single_history_row(memory, monkeypatch):
+    """Partial Supabase failure + retry must not create duplicate ประวัติ rows."""
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    payload = _edit_payload(old)
+    payload["lines"][0]["line_total"] = 250.0
+    payload["bill_net"] = 303.5
+    monkeypatch.setattr(service, "amend_vendor_receive", lambda o, n, *, operator: {
+        "dry_run": False, "pimas_billno": BILLNO, "aftertax": 303.5, "old_aftertax": 267.5,
+        "beforetax": 280.0, "tax": 23.5, "warnings": [], "stock_changes": [], "cost_changes": [],
+        "po_changes": [],
+    })
+    calls = {"n": 0}
+    real = db_v2.amend_receipt
+
+    def flaky(receipt_id, *, body, lines, audit, actor):
+        calls["n"] += 1
+        out = real(receipt_id, body=body, lines=lines, audit=audit, actor=actor)
+        if calls["n"] < 3:
+            raise RuntimeError("transient")
+        return out
+
+    monkeypatch.setattr(db_v2, "amend_receipt", flaky)
+    out = service.amend_receipt(rid, payload, actor="t")
+    assert out["dry_run"] is False
+    assert calls["n"] == 3
+    assert len(db_v2.list_amendments(rid)) == 1
+
+
+def test_po_consumption_converts_pack_ui_to_primary_units():
+    """1 ลัง × MTP 10 must consume 10 of ICLOW.QTY (หน่วย), not leave 9 open."""
+    line = {
+        "iclow_id": 265539, "bcode": "21050343", "ui": "ลัง", "mtp": 10,
+        "bill_qty": 1, "received_qty": 1, "free_qty": 0, "po_docno": "HP6912-0462",
+    }
+    consumed = receive_amend.po_consumption([line])
+    assert consumed[265539][0] == 10.0
+    old = [dict(line, ui="หน่วย", mtp=1, bill_qty=10, received_qty=10)]
+    # Same primary qty after unit switch → no PO delta (avoids under-cutting ค้างรับ).
+    assert receive_amend.po_changes(old, [line]) == []
+    fewer = [dict(line, bill_qty=1, received_qty=1, mtp=5, ui="ลัง")]
+    ((c,),) = [receive_amend.po_changes(old, fewer)]
+    assert (c["old_qty"], c["new_qty"]) == (10.0, 5.0)
 
 
 def test_router_exposes_amend_endpoint():

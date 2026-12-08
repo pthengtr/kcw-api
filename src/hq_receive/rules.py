@@ -173,6 +173,17 @@ def line_stock_qty(line: dict[str, Any]) -> float:
     return line_ui_qty(line) * line_mtp(line)
 
 
+def line_po_consumed_qty(line: dict[str, Any]) -> float:
+    """Qty deducted from ICLOW open balance (primary / UI1 units).
+
+    ICLOW.QTY is stored in the PO line's primary unit. Pack bill qty (ลัง)
+    must be converted via MTP so 1 ลัง × 10 does not leave 9 ค้างรับ.
+    Same-SKU free qty never consumes PO.
+    """
+    paid = max(0.0, line_received_qty(line) - line_free_qty(line))
+    return round(paid * line_mtp(line), 4)
+
+
 def line_has_qty_variance(line: dict[str, Any]) -> bool:
     expected = line_bill_qty(line) + line_free_qty(line)
     return qty_mismatch(expected, line_received_qty(line))

@@ -1018,14 +1018,27 @@ def _save_amendment_with_retry(
     actor: str,
     billno: str,
 ) -> dict[str, Any]:
-    """Persist the amendment in Supabase after PARTS9 committed (retry; never release the claim)."""
+    """Persist the amendment in Supabase after PARTS9 committed (retry; never release the claim).
+
+    One logical edit keeps one ``amendment_id`` across retries so partial failures after
+    the audit insert do not create duplicate ประวัติการแก้ไข rows.
+    """
+    import uuid
+
     from src.hq_receive import db_v2
 
+    stable_audit = {
+        **audit,
+        "amendment_id": str(audit.get("amendment_id") or uuid.uuid4()),
+        "amended_at": audit.get("amended_at") or db_v2._now(),
+    }
     delays = _MARK_CONFIRMED_RETRY_DELAYS
     last_exc: Exception | None = None
     for attempt in range(len(delays) + 1):
         try:
-            return db_v2.amend_receipt(receipt_id, body=body, lines=lines, audit=audit, actor=actor)
+            return db_v2.amend_receipt(
+                receipt_id, body=body, lines=lines, audit=stable_audit, actor=actor
+            )
         except Exception as exc:
             last_exc = exc
             if attempt < len(delays):

@@ -28,7 +28,7 @@ from src.hq_receive.rules import (
     VARIANCE_CREDIT_NOTE,
     VARIANCE_WAIT_REST,
     assert_confirmable,
-    line_free_qty,
+    line_po_consumed_qty,
     line_received_qty,
     line_stock_qty,
     qty_tolerance,
@@ -195,8 +195,8 @@ def _apply_iclow_receive(
         )
 
     open_qty = float(row.get("QTY") or 0)
-    received = line_received_qty(line)
-    po_consumed = max(0.0, received - line_free_qty(line))
+    # ICLOW.QTY is primary/UI1 units; pack bill qty must be converted via MTP.
+    po_consumed = line_po_consumed_qty(line)
     action = str(line.get("variance_action") or "").strip().lower()
     # v0.4: any partial receive (bill == received < open) must reduce ICLOW.QTY,
     # not stamp RECEIVED. Same-SKU free qty does not consume PO open qty.
