@@ -33,6 +33,9 @@ Search / detail UI on `:8788` (`kcw-parts9-explorer`). Product discovery is read
 | Put in รอสั่ง | `POST /parts9/api/products/{bcode}/waiting` | `force_insert_waiting_iclow` → ICLOW `ORDERED='N'` | stamp |
 | Edit waiting qty | `PATCH /parts9/api/waiting/{iclow_id}` | ICLOW.QTY (รอสั่ง only) | stamp |
 | Upload / delete photos | `POST` / `DELETE .../images` | LINE image helpers (Supabase `pictures`) | Supabase creds |
+| Delete wrong BCODE | `DELETE /parts9/api/products/{bcode}` (+ `GET .../delete-check`) | Explorer writer: HQ+SYP ICMAS | `HQ_RECEIVE_PIMAS_WRITE_ENABLED` + `GRANT DELETE` (admin only) |
+
+**ลบรหัสสินค้าที่สร้างผิด** (admin `access_group` only, not exec): จัดการสินค้า shows **ลบรหัสสินค้า**. The API probes HQ and SYP first — `QTYOH2` must be 0 and there must be no rows in `SIDET` / `PIDET` / `PODET` / `ICLOW` on either site. On success it deletes ICMAS on every site that has the code and best-effort clears Supabase extra numbers, photos, and substitute membership. Run `scripts/sql/grant_parts9_explorer_delete.sql` on KSS and kss-pc before first use.
 
 **จัดการสินค้า form** (compact, 2 columns): ยี่ห้อ|รุ่น, เบอร์แท้|เบอร์โรงงาน, ทุน|ราคา 1. Extras:
 

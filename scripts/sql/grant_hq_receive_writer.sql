@@ -6,6 +6,8 @@
 GRANT SELECT, INSERT, UPDATE ON dbo.PIMAS TO [python_writer];
 GRANT SELECT, INSERT, UPDATE ON dbo.PIDET TO [python_writer];
 -- INSERT needed to create new product codes from the receive screen.
-GRANT SELECT, INSERT, UPDATE ON dbo.ICMAS TO [python_writer];
+-- DELETE needed for PARTS9 explorer admin-only removal of a wrong unused BCODE
+-- (also run on SYP kss-pc — see grant_parts9_explorer_delete.sql).
+GRANT SELECT, INSERT, UPDATE, DELETE ON dbo.ICMAS TO [python_writer];
 GRANT SELECT, UPDATE ON dbo.ICLOW TO [python_writer];
 GRANT SELECT ON dbo.APMAS TO [python_writer];

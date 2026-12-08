@@ -718,6 +718,9 @@ h3 { font-size:.95rem; margin:1rem 0 .35rem; color:var(--heading); }
   min-height:2.4rem; padding:.45rem .6rem; border-radius:.5rem; border:1px solid var(--line);
   background:var(--card); color:var(--text); }
 .edit-actions { display:flex; flex-wrap:wrap; gap:.4rem; margin-top:.55rem; }
+.edit-actions .danger {
+  margin-left:auto; background:#7f1d1d; border-color:#991b1b; color:#fecaca;
+}
 .edit-msg { font-size:.8rem; margin:.35rem 0 0; min-height:1.1em; }
 .edit-msg.ok { color:var(--ok); } .edit-msg.err { color:var(--down); }
 .order-row { display:flex; flex-wrap:wrap; gap:.45rem; align-items:end; margin:.5rem 0 .15rem; }
@@ -835,6 +838,7 @@ h3 { font-size:.95rem; margin:1rem 0 .35rem; color:var(--heading); }
 <script>
 const $ = (id) => document.getElementById(id);
 const CAN_SEE_COST = __CAN_SEE_COST__;
+const CAN_DELETE_PRODUCT = __CAN_DELETE_PRODUCT__;
 const PF_CATEGORIES_URL = "/parts9/api/categories";
 const PF_PRODUCT_URL = "/parts9/api/product/";
 const MODES = [
@@ -2079,7 +2083,11 @@ async function openManageDlg(p, idx) {
     +"<div class='pf-hint' style='margin:-.2rem 0 .4rem'>รหัส "+esc(p.bcode)+" · ที่เก็บบันทึกลงสาขา "+esc(site.toUpperCase())+" · ข้อมูลอื่นดึง/บันทึกที่ HQ (เฉพาะช่องที่แก้)</div>"
     +productFormHtml("mp", {mode: "edit", photosHtml: renderPhotoManage(p)})
     +"<div class='edit-actions'><button type='button' class='primary' id='saveEdit'>บันทึกข้อมูล</button>"
-    +"<button type='button' id='cancelEdit'>ปิด</button></div>"
+    +"<button type='button' id='cancelEdit'>ปิด</button>"
+    +(CAN_DELETE_PRODUCT
+      ? "<button type='button' class='danger' id='deleteProductBtn' title='ลบรหัสที่สร้างผิด (ตรวจสต็อก/ประวัติ HQ+SYP)'>ลบรหัสสินค้า</button>"
+      : "")
+    +"</div>"
     +"<div class='edit-msg' id='editMsg'></div>"
     +"</div>";
   document.body.appendChild(dlg);
@@ -2160,6 +2168,45 @@ function wireManageDlg(p, idx) {
   if (cancel) cancel.onclick = closeManageDlg;
   const copyNew = $("mpCopyToNew");
   if (copyNew) copyNew.onclick = () => openNewProductDlg({copyFrom: bcode});
+  const delBtn = $("deleteProductBtn");
+  if (delBtn) delBtn.onclick = async () => {
+    setEditMsg("editMsg", "กำลังตรวจสต็อกและประวัติ HQ/SYP…", true);
+    try {
+      const check = await apiJson("/parts9/api/products/"+encodeURIComponent(bcode)+"/delete-check");
+      if (!check.can_delete) {
+        setEditMsg("editMsg", (check.blockers || []).join("; ") || "ลบไม่ได้", false);
+        return;
+      }
+      if (!confirm("ลบรหัส "+bcode+" จาก ICMAS (HQ และ SYP)?\\nใช้ได้เฉพาะเมื่อไม่มีสต็อกและไม่มีประวัติธุรกรรม")) return;
+      const typed = prompt("พิมพ์รหัสสินค้า "+bcode+" เพื่อยืนยันการลบ");
+      if (typed == null) return;
+      if (String(typed).trim().toUpperCase() !== String(bcode).trim().toUpperCase()) {
+        setEditMsg("editMsg", "รหัสไม่ตรง — ยกเลิกการลบ", false);
+        return;
+      }
+      setEditMsg("editMsg", "กำลังลบ…", true);
+      await apiJson("/parts9/api/products/"+encodeURIComponent(bcode), {method: "DELETE"});
+      closeManageDlg();
+      if (idx != null && ITEMS[idx] && String(ITEMS[idx].bcode) === String(bcode)) ITEMS.splice(idx, 1);
+      else {
+        const at = ITEMS.findIndex(it => String(it.bcode) === String(bcode));
+        if (at >= 0) ITEMS.splice(at, 1);
+      }
+      detailCtx = {idx: null, product: null, movement: null, fifo: null};
+      histBcode = "";
+      const detail = $("detail");
+      if (detail) detail.innerHTML = "<div class='empty'>ลบรหัส "+esc(bcode)+" แล้ว</div>";
+      const list = $("list");
+      if (list) {
+        list.innerHTML = (ITEMS.length ? listToolbarHtml(ITEMS.length) : "")
+          + productResultsHtml(ITEMS)
+          || "<div class='empty'>ลบรหัส "+esc(bcode)+" แล้ว</div>";
+      }
+      alert("ลบรหัส "+bcode+" แล้ว");
+    } catch (e) {
+      setEditMsg("editMsg", e.message || "ลบไม่สำเร็จ", false);
+    }
+  };
   const saveEdit = $("saveEdit");
   if (saveEdit) saveEdit.onclick = async () => {
     setEditMsg("editMsg", "กำลังบันทึก…", true);
@@ -3205,7 +3252,14 @@ def _sql_badge_text(probe: dict) -> str:
     return "down"
 
 
-def page(*, user_name: str, site: str, probes: dict, can_see_cost: bool = False) -> str:
+def page(
+    *,
+    user_name: str,
+    site: str,
+    probes: dict,
+    can_see_cost: bool = False,
+    can_delete_product: bool = False,
+) -> str:
     hq = probes.get("hq") or {}
     syp = probes.get("syp") or {}
     return (
@@ -3222,6 +3276,7 @@ def page(*, user_name: str, site: str, probes: dict, can_see_cost: bool = False)
         .replace("__HQSQL__", _sql_badge_text(hq))
         .replace("__SYPSQL__", _sql_badge_text(syp))
         .replace("__CAN_SEE_COST__", "true" if can_see_cost else "false")
+        .replace("__CAN_DELETE_PRODUCT__", "true" if can_delete_product else "false")
     )
 
 

@@ -1,9 +1,11 @@
-"""Write helpers for PARTS9 Explorer product edit / waiting / images.
+"""Write helpers for PARTS9 Explorer product edit / waiting / images / delete.
 
 ICMAS/ICLOW edits target the branch the operator picked (``site`` = HQ or SYP); there is no
-silent HQ default, so an SYP edit can never land on HQ. Creating a product is HQ only. Extra
-numbers and photos are shared by BCODE (Supabase), not per branch. Reuses hq-receive
-create/update, hq-po QTYMIN, transfer ICLOW insert, and LINE image storage helpers.
+silent HQ default, so an SYP edit can never land on HQ. Creating a product is HQ only.
+Deleting a wrong BCODE is admin-only and requires zero stock and zero SIDET/PIDET/PODET/ICLOW
+rows on both HQ and SYP. Extra numbers and photos are shared by BCODE (Supabase), not per
+branch. Reuses hq-receive create/update, hq-po QTYMIN, transfer ICLOW insert, and LINE image
+storage helpers.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from datetime import date
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, ProgrammingError
 
 from src.hq_po.config import get_hq_po_settings
 from src.hq_po.guards import HqPoError
@@ -629,3 +632,231 @@ def delete_product_image(bcode: str, *, path: str | None = None, slot: int | Non
         for p in paths
     ]
     return {"bcode": code, "deleted": target, "photos": photos, "paths": paths}
+
+
+_TX_TABLES = ("SIDET", "PIDET", "PODET", "ICLOW")
+_STOCK_EPS = 1e-9
+
+
+def _count_bcode_rows(conn, table: str, bcode: str) -> int:
+    row = conn.execute(
+        text(
+            f"""
+            SELECT COUNT_BIG(*) AS N
+            FROM dbo.{table}
+            WHERE LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) = :bcode
+            """
+        ),
+        {"bcode": bcode},
+    ).mappings().first()
+    return int((row or {}).get("N") or 0)
+
+
+def probe_product_delete(bcode: str) -> dict[str, Any]:
+    """Read-only HQ+SYP check: exists, stock, and transaction history for a BCODE."""
+    from src.parts9_explorer.db import get_site_engine
+
+    code = str(bcode or "").strip().upper()
+    if not code:
+        raise ExplorerWriteError("missing_bcode", "ไม่มีรหัสสินค้า")
+
+    sites: dict[str, Any] = {}
+    blockers: list[str] = []
+    for site_key in ("hq", "syp"):
+        label = site_key.upper()
+        try:
+            with get_site_engine(site_key).connect() as conn:
+                row = conn.execute(
+                    text(
+                        """
+                        SELECT TOP 1
+                          LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) AS BCODE,
+                          CONVERT(float, COALESCE(QTYOH2, 0)) AS QTYOH2,
+                          LTRIM(RTRIM(CONVERT(nvarchar(120), COALESCE(DESCR, '')))) AS DESCR
+                        FROM dbo.ICMAS
+                        WHERE LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) = :bcode
+                        """
+                    ),
+                    {"bcode": code},
+                ).mappings().first()
+                exists = row is not None
+                qtyoh2 = float((row or {}).get("QTYOH2") or 0) if exists else 0.0
+                descr = str((row or {}).get("DESCR") or "") if exists else ""
+                tx: dict[str, int] = {}
+                for table in _TX_TABLES:
+                    try:
+                        tx[table.lower()] = _count_bcode_rows(conn, table, code)
+                    except Exception as exc:
+                        raise ExplorerWriteError(
+                            "check_failed",
+                            f"ตรวจประวัติ {table} ที่ {label} ไม่สำเร็จ: {exc}",
+                        ) from exc
+        except ExplorerWriteError:
+            raise
+        except Exception as exc:
+            raise ExplorerWriteError(
+                "check_failed",
+                f"ตรวจสาขา {label} ไม่สำเร็จ — ยังไม่ลบ: {exc}",
+            ) from exc
+
+        has_stock = abs(qtyoh2) > _STOCK_EPS
+        has_tx = any(n > 0 for n in tx.values())
+        site_info = {
+            "exists": exists,
+            "descr": descr,
+            "qtyoh2": qtyoh2,
+            "has_stock": has_stock,
+            "transactions": tx,
+            "has_transactions": has_tx,
+        }
+        sites[site_key] = site_info
+        if has_stock:
+            blockers.append(f"{label} มีสต็อก {qtyoh2:g}")
+        if has_tx:
+            parts = [f"{name.upper()}={n}" for name, n in tx.items() if n > 0]
+            blockers.append(f"{label} มีประวัติธุรกรรม ({', '.join(parts)})")
+
+    exists_any = any(sites[s]["exists"] for s in ("hq", "syp"))
+    if not exists_any:
+        blockers.append(f"ไม่พบรหัส {code} ใน ICMAS ของ HQ และ SYP")
+    can_delete = exists_any and not blockers
+    return {
+        "bcode": code,
+        "sites": sites,
+        "blockers": blockers,
+        "can_delete": can_delete,
+    }
+
+
+def _require_product_write(*, action: str) -> None:
+    from src.hq_receive.config import get_hq_receive_settings
+
+    if not get_hq_receive_settings().write_enabled:
+        raise ExplorerWriteError(
+            "write_disabled",
+            f"ยังไม่เปิด HQ_RECEIVE_PIMAS_WRITE_ENABLED จึงยังไม่{action}",
+        )
+
+
+def _delete_icmas_row(site_key: str, bcode: str) -> bool:
+    """Delete one ICMAS row on ``site_key``. Returns True when a row was removed."""
+    engine = writer_engine_for_branch(site_key)
+    try:
+        with engine.begin() as conn:
+            result = conn.execute(
+                text(
+                    """
+                    DELETE FROM dbo.ICMAS
+                    WHERE LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) = :bcode
+                    """
+                ),
+                {"bcode": bcode},
+            )
+            return int(result.rowcount or 0) > 0
+    except (ProgrammingError, DBAPIError) as exc:
+        hint = transfer_write_permission_hint(exc, branch=site_key, tables="ICMAS")
+        if hint:
+            raise ExplorerWriteError(
+                "permission_denied",
+                hint + " — ต้อง GRANT DELETE ON dbo.ICMAS ให้ python_writer (HQ และ SYP)",
+            ) from exc
+        raise ExplorerWriteError("sql_error", f"{site_key.upper()}: {exc}") from exc
+
+
+def _cleanup_shared_product_data(bcode: str, *, actor: str) -> dict[str, Any]:
+    """Best-effort Supabase cleanup after ICMAS rows are gone."""
+    from src.parts9_explorer import extra_numbers as extras
+
+    cleaned: dict[str, Any] = {"extra_numbers": False, "photos": [], "substitute": False}
+    try:
+        extras.replace_extra_numbers(bcode, [], actor=actor)
+        cleaned["extra_numbers"] = True
+    except Exception as exc:
+        logger.warning("delete product %s: extra_numbers cleanup failed: %s", bcode, exc)
+
+    try:
+        from src.handlers.image import (
+            SUPABASE_IMAGE_BUCKET,
+            expected_product_image_paths,
+            list_product_images,
+            supabase,
+        )
+
+        paths = list_product_images(bcode) or []
+        allowed = set(expected_product_image_paths(bcode))
+        targets = [p for p in paths if p in allowed]
+        if targets:
+            supabase.storage.from_(SUPABASE_IMAGE_BUCKET).remove(targets)
+            cleaned["photos"] = targets
+    except Exception as exc:
+        logger.warning("delete product %s: photo cleanup failed: %s", bcode, exc)
+
+    try:
+        from src.substitutes import db as sub_db
+
+        client = sub_db.get_substitutes_supabase_client()
+        group = sub_db.get_by_bcode(client, bcode)
+        if group and group.get("group_id"):
+            sub_db.remove_member(client, str(group["group_id"]), bcode)
+            cleaned["substitute"] = True
+    except Exception as exc:
+        logger.warning("delete product %s: substitute cleanup failed: %s", bcode, exc)
+
+    return cleaned
+
+
+def delete_product_from_explorer(bcode: str, *, actor: str = "") -> dict[str, Any]:
+    """Delete a wrong BCODE from HQ and SYP ICMAS after stock/history checks pass."""
+    _require_product_write(action="ลบรหัสสินค้า")
+    probe = probe_product_delete(bcode)
+    code = probe["bcode"]
+    if not probe["can_delete"]:
+        raise ExplorerWriteError(
+            "delete_blocked",
+            "ลบรหัสไม่ได้: " + "; ".join(probe["blockers"]),
+            extra={"bcode": code, "blockers": probe["blockers"], "sites": probe["sites"]},
+        )
+
+    deleted_sites: list[str] = []
+    failed: list[str] = []
+    last_err: ExplorerWriteError | None = None
+    for site_key in ("hq", "syp"):
+        if not probe["sites"][site_key]["exists"]:
+            continue
+        try:
+            if _delete_icmas_row(site_key, code):
+                deleted_sites.append(site_key)
+        except ExplorerWriteError as exc:
+            failed.append(site_key.upper())
+            last_err = exc
+            break
+
+    if failed and deleted_sites:
+        raise ExplorerWriteError(
+            "partial_delete",
+            f"ลบสำเร็จบางส่วน — ลบแล้ว: {', '.join(s.upper() for s in deleted_sites)}; "
+            f"ยังไม่ได้ลบ: {', '.join(failed)} ({last_err.message if last_err else ''})",
+            extra={
+                "partial": True,
+                "deleted_sites": deleted_sites,
+                "failed": failed,
+                "bcode": code,
+            },
+        )
+    if failed and last_err:
+        raise last_err
+    if not deleted_sites:
+        raise ExplorerWriteError("not_found", f"ไม่พบรหัส {code} ให้ลบ")
+
+    cleaned = _cleanup_shared_product_data(code, actor=actor)
+    logger.info(
+        "parts9 explorer delete bcode=%s actor=%s sites=%s",
+        code, actor, deleted_sites,
+    )
+    return {
+        "bcode": code,
+        "deleted_sites": deleted_sites,
+        "cleanup": cleaned,
+        "ok": True,
+    }
+
