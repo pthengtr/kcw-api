@@ -132,6 +132,34 @@ def test_render_sheet_return_internal_and_creditor_fields():
     assert "ABC" in html
     assert "tester" in html  # ผู้ออกเอกสาร from created_by
     assert "window.print" in html
+    # Return footer: method + cert + three wet-sign roles.
+    assert "วิธีส่งคืนสินค้า" in html
+    assert "ขนส่ง (ระบุชื่อขนส่ง)" in html
+    assert "เซลล์มารับเอง" in html
+    assert "วันที่ส่งคืน" in html
+    assert "ได้รับสินค้าคืนถูกต้องและครบถ้วน" in html
+    assert "ผู้ออกเอกสาร" in html
+    assert "ผู้ส่งคืนสินค้า" in html
+    assert "ผู้รับคืนสินค้า" in html
+    assert "ผู้อนุมัติเอกสาร" not in html
+    assert "ผู้รับเอกสาร" not in html
+    # Issuer name + document date auto-filled on first signature.
+    assert '<span>ชื่อ</span><span class="line">tester</span>' in html
+    assert "8 ธ.ค. 2569" in html  # created_at → thai date on ผู้ออกเอกสาร
+
+
+def test_render_sheet_return_method_marks_carrier_when_set():
+    html = render_credit_note_sheet(
+        _cn(
+            return_method="carrier",
+            carrier_name="Kerry",
+            return_date="2026-12-09",
+        )
+    )
+    assert "☑ ขนส่ง (ระบุชื่อขนส่ง)" in html
+    assert "Kerry" in html
+    assert "☐ เซลล์มารับเอง" in html
+    assert "9 ธ.ค. 2569" in html
 
 
 def test_render_sheet_blanks_support_backfill_unless_sale():
@@ -163,6 +191,11 @@ def test_render_sheet_shortfall_title_no_internal_when_completed():
     assert "ใบแจ้งลดหนี้" in html
     assert "เอกสารภายใน" not in html
     assert "สินค้ามาไม่ครบตามบิล" in html
+    # Shortfall keeps the older approval/recipient labels (no return method footer).
+    assert "วิธีส่งคืนสินค้า" not in html
+    assert "ผู้อนุมัติเอกสาร" in html
+    assert "ผู้รับเอกสาร" in html
+    assert "ผู้ส่งคืนสินค้า" not in html
 
 
 def test_detail_and_print_are_read_only(memory, monkeypatch):
