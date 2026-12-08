@@ -117,6 +117,13 @@ dialog h3{margin:0 0 10px;font-size:16px}
 .hist-wrap td .acts button{padding:5px 10px;font-size:12px}
 .hist-dlg{max-width:min(78rem,calc(100% - 24px))}
 .hist-dlg table{font-size:12px}
+.amend-log details{margin-top:8px;padding:8px 10px;border:1px solid var(--line,#ddd);border-radius:8px;background:#fff}
+.amend-log summary{cursor:pointer;list-style:none}
+.amend-log summary::-webkit-details-marker{display:none}
+.amend-log summary .amend-sum{display:flex;gap:8px;align-items:flex-start}
+.amend-log summary .amend-sum::before{content:'▸';color:var(--muted);flex:none;line-height:1.4}
+.amend-log details[open] summary .amend-sum::before{content:'▾'}
+.amend-log .amend-detail{margin-top:8px}
 .cn-doc-dlg{max-width:min(220mm,calc(100% - 16px));width:100%;height:min(92vh,1100px);padding:0;border-radius:14px;border:1px solid var(--line)}
 .cn-doc-dlg[open]{display:flex;flex-direction:column}
 .cn-doc-dlg .cn-doc-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 12px;border-bottom:1px solid var(--line);background:#fff}
@@ -487,6 +494,7 @@ const state = {
   draftLines: [],
   receiptId: null,
   amendId: null,
+  amendSaving: false,
   extractionId: null,
   pimasBillno: null,
   stickerSource: [],
@@ -2100,11 +2108,15 @@ async function undoPutawayForAmend(lines, reason){
 async function submitAmend(confirmed=false){
   el('draftErr').hidden = true;
   if(!state.amendId) return;
+  if(state.amendSaving) return; /* block double-click / overlapping save */
   const reason = el('amendReason').value.trim();
   if(!reason){ draftError('ระบุเหตุผลการแก้ไขบิล'); el('amendReason').focus(); return; }
   const calc = await validateBillForPost();
   if(!calc) return;
   if(!confirmed && !window.confirm('ยืนยันบันทึกการแก้ไขบิล ' + (state.pimasBillno || '') + '?\nระบบจะแก้บิลเดิมในระบบเก่า (เลขที่เดิม) ปรับสต็อก/ยอดเจ้าหนี้เฉพาะส่วนต่าง และบันทึกประวัติผู้แก้ไข')) return;
+  state.amendSaving = true;
+  el('btnAmend').disabled = true;
+  el('btnCancelAmend').disabled = true;
   try{
     const body = {...draftPayload(), reason};
     const data = await api('/receipts/' + encodeURIComponent(state.amendId) + '/amend', {method:'POST', body: JSON.stringify(body)});
@@ -2132,10 +2144,19 @@ async function submitAmend(confirmed=false){
     const blocked = e.code === 'amend_putaway' ? ((e.data||{}).putaway_lines || []) : [];
     if(blocked.length && !confirmed){
       try{
-        if(await undoPutawayForAmend(blocked, reason)) return submitAmend(true);
+        if(await undoPutawayForAmend(blocked, reason)){
+          state.amendSaving = false;
+          return submitAmend(true);
+        }
       }catch(e2){ draftError(e2.message||String(e2)); return; }
     }
     draftError(e.message||String(e));
+  }finally{
+    state.amendSaving = false;
+    if(state.amendId){
+      el('btnAmend').disabled = false;
+      el('btnCancelAmend').disabled = false;
+    }
   }
 }
 function cancelAmend(){
@@ -2162,15 +2183,26 @@ function amendChangeText(c){
 function renderAmendLog(list){
   const box = el('hdAmendLog');
   if(!list || !list.length){ box.innerHTML = ''; return; }
+  box.className = 'amend-log';
   box.innerHTML = '<strong>ประวัติการแก้ไข</strong>' + list.map(a => {
-    const ch = (a.changes||[]).map(c => `<li>${esc(amendChangeText(c))}</li>`).join('');
+    const changes = a.changes || [];
+    const preview = changes.slice(0, 2).map(c => amendChangeText(c));
+    if(changes.length > 2) preview.push('+' + (changes.length - 2) + ' รายการ');
+    const ch = changes.map(c => `<li>${esc(amendChangeText(c))}</li>`).join('');
     const stock = ((a.parts9||{}).stock_changes||[]).map(s => `${esc(s.bcode)} ${Number(s.delta)>0?'+':''}${histQty(s.delta)}`).join(', ');
     const po = ((a.parts9||{}).po_changes||[]).map(p => `${esc(p.po_docno||'')} ${esc(p.bcode)} ${histQty(p.old_qty)} → ${histQty(p.new_qty)}`).join(', ');
-    return `<div style="margin-top:8px;padding:8px;border:1px solid var(--line,#ddd);border-radius:8px">
-      <div class="meta">${esc(fmtDt(a.amended_at))} · ผู้แก้ไข ${esc(a.amended_by||'-')}${a.reason ? ' · เหตุผล: ' + esc(a.reason) : ''}</div>
-      <ul style="margin:4px 0 0 18px;padding:0">${ch}</ul>
-      ${stock ? `<div class="meta">ปรับสต็อก: ${stock}</div>` : ''}
-      ${po ? `<div class="meta">ปรับค้างรับ PO: ${po}</div>` : ''}</div>`;
+    const head = `${esc(fmtDt(a.amended_at))} · ผู้แก้ไข ${esc(a.amended_by||'-')}${a.reason ? ' · เหตุผล: ' + esc(a.reason) : ''}`;
+    return `<details>
+      <summary><div class="amend-sum"><div>
+        <div class="meta">${head}</div>
+        <div class="meta" style="margin-top:2px">${esc(preview.join(' · ') || 'ดูรายละเอียด')}</div>
+      </div></div></summary>
+      <div class="amend-detail">
+        <ul style="margin:0 0 0 18px;padding:0">${ch || '<li class="meta">ไม่มีการเปลี่ยนแปลงที่บันทึก</li>'}</ul>
+        ${stock ? `<div class="meta">ปรับสต็อก: ${stock}</div>` : ''}
+        ${po ? `<div class="meta">ปรับค้างรับ PO: ${po}</div>` : ''}
+      </div>
+    </details>`;
   }).join('');
 }
 

@@ -38,7 +38,7 @@ from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.legacy_text import NOTENO_COL_LEN, clean_text, clean_vendor_billno
 from src.hq_receive.rules import (
     assert_confirmable,
-    line_free_qty,
+    line_po_consumed_qty,
     line_received_qty,
     line_stock_qty,
     qty_tolerance,
@@ -119,14 +119,17 @@ def _cost_by_bcode(lines: list[dict[str, Any]]) -> dict[str, float]:
 
 
 def po_consumption(lines: list[dict[str, Any]]) -> dict[int, tuple[float, bool, str]]:
-    """ICLOW id → (PO qty consumed, close remaining, variance action) for posted lines."""
+    """ICLOW id → (PO qty consumed, close remaining, variance action) for posted lines.
+
+    Consumed qty is in primary / UI1 units (same as ICLOW.QTY), so pack bill
+    lines (ลัง × MTP) close the matching open balance instead of under-cutting.
+    """
     out: dict[int, tuple[float, bool, str]] = {}
     for ln in lines:
         if not ln.get("iclow_id"):
             continue
-        consumed = max(0.0, line_received_qty(ln) - line_free_qty(ln))
         out[int(ln["iclow_id"])] = (
-            round(consumed, 4),
+            line_po_consumed_qty(ln),
             bool(ln.get("po_close_remaining")),
             str(ln.get("variance_action") or "").strip().lower(),
         )

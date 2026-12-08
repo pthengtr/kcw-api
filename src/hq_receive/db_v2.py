@@ -1012,17 +1012,20 @@ def amend_receipt(
     """Persist an amendment on a receipt held in the amend claim (status confirming).
 
     The audit row (before/after snapshot) is written first so the history exists even if a
-    later step fails. Existing ``line_no`` values are kept so putaway logs stay attached.
+    later step fails. ``amendment_id`` must be stable across retries of the same edit so
+    Supabase/memory does not grow duplicate ประวัติการแก้ไข rows. Existing ``line_no``
+    values are kept so putaway logs stay attached.
     """
     from src.hq_receive.db import _line_row
 
     rid = str(receipt_id or "").strip()
+    amendment_id = str(audit.get("amendment_id") or "").strip() or str(_uuid.uuid4())
     row_audit = {
-        "amendment_id": str(_uuid.uuid4()),
+        "amendment_id": amendment_id,
         "receipt_id": rid,
         "pimas_billno": audit.get("pimas_billno"),
         "amended_by": (actor or "")[:80],
-        "amended_at": _now(),
+        "amended_at": audit.get("amended_at") or _now(),
         "reason": audit.get("reason"),
         "changes": audit.get("changes") or [],
         "before": audit.get("before") or {},
@@ -1049,7 +1052,12 @@ def amend_receipt(
         row = _MEMORY.get(rid)
         if not row:
             raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
-        _MEMORY_AMENDMENTS.insert(0, row_audit)
+        for i, prev in enumerate(_MEMORY_AMENDMENTS):
+            if str(prev.get("amendment_id") or "") == amendment_id:
+                _MEMORY_AMENDMENTS[i] = row_audit
+                break
+        else:
+            _MEMORY_AMENDMENTS.insert(0, row_audit)
         row.update(patch)
         if body.get("header_discounts") or row.get("header_discounts"):
             row["header_discounts"] = body.get("header_discounts")
@@ -1061,7 +1069,11 @@ def amend_receipt(
 
     client = get_hq_receive_supabase_client()
     try:
-        _table(client, "receipt_amendments").insert(row_audit).execute()
+        # Upsert by amendment_id: retries after a partial failure must not insert a
+        # second ประวัติ row for the same logical edit.
+        _table(client, "receipt_amendments").upsert(
+            row_audit, on_conflict="amendment_id"
+        ).execute()
         existing = _first(
             _table(client, "receipts").select("*").eq("receipt_id", rid).limit(1).execute()
         )
