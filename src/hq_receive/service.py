@@ -1084,7 +1084,7 @@ def credit_note_detail_payload(credit_note_id: str) -> dict[str, Any]:
     }
 
 
-def print_credit_note_html(credit_note_id: str) -> str:
+def print_credit_note_html(credit_note_id: str, *, autoprint: bool = True) -> str:
     """Render KCCN/7KCCN print HTML. Read-only — does not create bills or change status."""
     from src.hq_receive.sheets.credit_note import (
         document_issuer_name,
@@ -1104,7 +1104,9 @@ def print_credit_note_html(credit_note_id: str) -> str:
         sale = fetch_pimas_sale(str(cn.get("cn_billno") or ""))
         if sale and not is_system_document_actor(sale):
             cn["sale"] = sale
-    return render_credit_note_sheet(cn, source_receipt=_source_receipt_for_cn(cn))
+    return render_credit_note_sheet(
+        cn, source_receipt=_source_receipt_for_cn(cn), autoprint=autoprint
+    )
 
 
 def _build_return_lines(

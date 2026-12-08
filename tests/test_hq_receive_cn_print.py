@@ -211,14 +211,26 @@ def test_ui_queue_has_cn_view_and_print_controls():
         "ดูรายละเอียด",
         "พิมพ์เอกสาร",
         "/print/credit-note/",
-        "toggleCnDetail",
-        "renderCnDetailHtml",
+        "openCnDocModal",
+        "cnDocDlg",
+        "autoprint=0",
         "renderReturnHistory",
     ):
         assert needle in html
     # History returns also wire the same view/print controls.
     assert html.count("data-cn-view") >= 3
     assert html.count("data-cn-print") >= 3
+    # Inline/side detail helpers were replaced by the full-sheet modal.
+    assert "toggleCnDetail" not in html
+    assert "renderCnDetailHtml" not in html
+
+
+def test_render_sheet_autoprint_optional():
+    with_print = render_credit_note_sheet(_cn(), autoprint=True)
+    preview = render_credit_note_sheet(_cn(), autoprint=False)
+    assert "window.print" in with_print
+    assert "window.print" not in preview
+    assert "ใบส่งคืนสินค้า / ใบลดหนี้" in preview
 
 
 def test_save_credit_note_raises_when_supabase_insert_fails(memory, monkeypatch):
