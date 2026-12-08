@@ -16,7 +16,8 @@ applies only the **difference** to everything that the first post already touche
   ``QTY``) and the new one applied with the confirm rule, so a PO line is never
   consumed twice. Refused when another bill / manual close took the line since.
 - ``ICMAS.COSTLAST`` follows the new cost only while this bill is still the one
-  that set it.
+  that set it. When COSTLAST moves, ``ICMAS.VENDOR`` is set to this bill's
+  account (same last-purchase rule as confirm).
 - AP (``AFTERTAX``/``DUEAMT``) is rewritten on the same invoice, never added.
 
 Refused (nothing written): paid / pay-noted bill, posted or closed period,
@@ -650,8 +651,9 @@ def amend_vendor_receive(
                     {"billno": billno, "billtype": BILLTYPE, "line": line_no},
                 )
 
-            # ---- ICMAS: stock by DELTA only; COSTLAST only while this bill set it ----
+            # ---- ICMAS: stock by DELTA only; COSTLAST/VENDOR only while this bill set cost ----
             new_cost = _cost_by_bcode(new_lines)
+            vendor_acct = (acctno or "")[:10] or None
             for bcode in sorted(set(old_stock) | set(new_stock)):
                 delta = round(new_stock.get(bcode, 0.0) - old_stock.get(bcode, 0.0), 4)
                 cost_moved = abs((old_cost.get(bcode) or 0.0) - (new_cost.get(bcode) or 0.0)) > 0.00005
@@ -701,6 +703,9 @@ def amend_vendor_receive(
                     if old_c is None or abs(last - old_c) <= 0.0051:
                         sets.append("COSTLAST = :cost")
                         params["cost"] = new_c
+                        if vendor_acct:
+                            sets.append("VENDOR = :vendor")
+                            params["vendor"] = vendor_acct
                         applied_cost.append({"bcode": bcode, "old_cost": last, "new_cost": new_c})
                     else:
                         warnings.append(

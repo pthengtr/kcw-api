@@ -315,6 +315,10 @@ class FakeConn:
             return self._pidet_write(sql, params)
         if sql.startswith("UPDATE dbo.ICMAS SET QTYOH2") and params.get("bcode") in self.icmas:
             self.icmas[params["bcode"]]["QTYOH2"] = params["qty"]
+            if "cost" in params:
+                self.icmas[params["bcode"]]["COSTLAST"] = params["cost"]
+            if "vendor" in params:
+                self.icmas[params["bcode"]]["VENDOR"] = params["vendor"]
         return _Res([], rowcount=1)
 
     def sql(self, needle):
@@ -503,15 +507,23 @@ def test_amend_cost_only_follows_when_bill_set_costlast(memory, monkeypatch):
     old = _confirmed(memory)
     conn = _conn_for(old)
     conn.icmas["A1"]["COSTLAST"] = 999.0  # another bill updated the cost since
+    conn.icmas["A1"]["VENDOR"] = "OTHER"
     _wire_writer(monkeypatch, conn)
     out = receive_amend.amend_vendor_receive(old, _new_receipt(old, line_total=250.0), operator="tester")
     assert any("A1" in w and "ถูกอัปเดตโดยบิลอื่น" in w for w in out["warnings"])
     assert not [x for x in conn.sql("UPDATE dbo.ICMAS SET") if "COSTLAST" in x[0]]
+    assert not [x for x in conn.sql("UPDATE dbo.ICMAS SET") if "VENDOR" in x[0]]
+    assert conn.icmas["A1"]["VENDOR"] == "OTHER"
 
     conn2 = _conn_for(old)
+    conn2.icmas["A1"]["VENDOR"] = "OTHER"
     _wire_writer(monkeypatch, conn2)
     receive_amend.amend_vendor_receive(old, _new_receipt(old, line_total=250.0), operator="tester")
-    assert [x for x in conn2.sql("UPDATE dbo.ICMAS SET") if "COSTLAST" in x[0]]
+    cost_updates = [x for x in conn2.sql("UPDATE dbo.ICMAS SET") if "COSTLAST" in x[0]]
+    assert cost_updates
+    assert all("VENDOR" in sql for sql, _ in cost_updates)
+    assert all(p.get("vendor") == "V1" for _, p in cost_updates)
+    assert conn2.icmas["A1"]["VENDOR"] == "V1"
 
 
 def test_amend_replaces_line_without_delete(memory, monkeypatch):
