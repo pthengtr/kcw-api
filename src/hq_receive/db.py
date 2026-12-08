@@ -659,28 +659,37 @@ def list_print_jobs(*, receipt_id: str | None = None, limit: int = 40) -> list[d
     return rows[:limit]
 
 
-def find_active_credit_note_for_source(source_pimas_billno: str) -> dict[str, Any] | None:
+def find_active_credit_note_for_source(
+    source_pimas_billno: str, *, kind: str | None = None
+) -> dict[str, Any] | None:
     source = str(source_pimas_billno or "").strip()
     if not source:
         return None
+    want_kind = (kind or "").strip().lower() or None
     for row in _MEMORY_CREDIT_NOTES.values():
         if (
             str(row.get("source_pimas_billno") or "").strip() == source
             and str(row.get("status") or "") != "canceled"
+            and (
+                want_kind is None
+                or str(row.get("kind") or "shortfall").strip().lower() == want_kind
+            )
         ):
             return dict(row)
     if _use_memory():
         return None
     try:
         client = get_hq_receive_supabase_client()
-        row = _first(
+        q = (
             _table(client, "credit_notes")
             .select("*")
             .eq("source_pimas_billno", source)
             .neq("status", "canceled")
             .limit(1)
-            .execute()
         )
+        if want_kind:
+            q = q.eq("kind", want_kind)
+        row = _first(q.execute())
         return row or None
     except Exception:
         return None
@@ -688,12 +697,17 @@ def find_active_credit_note_for_source(source_pimas_billno: str) -> dict[str, An
 
 def save_credit_note(row: dict[str, Any]) -> dict[str, Any]:
     source = str(row.get("source_pimas_billno") or "").strip()
-    existing = find_active_credit_note_for_source(source)
-    if existing:
-        raise HqReceiveError(
-            "credit_note_duplicate",
-            f"มีใบลดหนี้ {existing.get('cn_billno')} สำหรับบิล {source} อยู่แล้ว",
-        )
+    kind = str(row.get("kind") or "shortfall").strip().lower() or "shortfall"
+    if kind not in {"shortfall", "return"}:
+        kind = "shortfall"
+    # One active shortfall CN per source BN; returns may stack.
+    if kind == "shortfall":
+        existing = find_active_credit_note_for_source(source, kind="shortfall")
+        if existing:
+            raise HqReceiveError(
+                "credit_note_duplicate",
+                f"มีใบลดหนี้ {existing.get('cn_billno')} สำหรับบิล {source} อยู่แล้ว",
+            )
     cid = str(row.get("credit_note_id") or uuid.uuid4())
     payload = {
         "credit_note_id": cid,
@@ -710,6 +724,8 @@ def save_credit_note(row: dict[str, Any]) -> dict[str, Any]:
         "tax": float(row.get("tax") or 0),
         "aftertax": float(row.get("aftertax") or 0),
         "lines": row.get("lines") or [],
+        "kind": kind,
+        "reason": (str(row.get("reason") or "").strip() or None),
         "created_by": row.get("created_by"),
         "updated_by": row.get("updated_by") or row.get("created_by"),
         "created_at": row.get("created_at") or _now(),
@@ -741,8 +757,12 @@ def save_credit_note(row: dict[str, Any]) -> dict[str, Any]:
         return payload
 
 
-def list_credit_notes(*, status: str = "", limit: int = 80) -> list[dict[str, Any]]:
+def list_credit_notes(
+    *, status: str = "", kind: str = "", receipt_id: str = "", limit: int = 80
+) -> list[dict[str, Any]]:
     st = (status or "").strip().lower()
+    want_kind = (kind or "").strip().lower()
+    rid = str(receipt_id or "").strip()
     rows = sorted(
         _MEMORY_CREDIT_NOTES.values(),
         key=lambda r: r.get("updated_at") or "",
@@ -750,6 +770,14 @@ def list_credit_notes(*, status: str = "", limit: int = 80) -> list[dict[str, An
     )
     if st:
         rows = [r for r in rows if str(r.get("status") or "").lower() == st]
+    if want_kind:
+        rows = [
+            r
+            for r in rows
+            if str(r.get("kind") or "shortfall").strip().lower() == want_kind
+        ]
+    if rid:
+        rows = [r for r in rows if str(r.get("receipt_id") or "") == rid]
     if _use_memory():
         return [{**r, "_storage": "memory"} for r in rows[:limit]]
     try:
@@ -762,12 +790,33 @@ def list_credit_notes(*, status: str = "", limit: int = 80) -> list[dict[str, An
         )
         if st:
             q = q.eq("status", st)
+        if want_kind:
+            q = q.eq("kind", want_kind)
+        if rid:
+            q = q.eq("receipt_id", rid)
         db_rows = _rows(q.execute())
         if db_rows:
             return db_rows
     except Exception:
         pass
     return [{**r, "_storage": "memory"} for r in rows[:limit]]
+
+
+def returned_qty_by_line(receipt_id: str) -> dict[int, float]:
+    """Sum post-confirm return CN qtys per receipt line_no (shortfall CNs excluded)."""
+    out: dict[int, float] = {}
+    for cn in list_credit_notes(receipt_id=str(receipt_id or ""), kind="return", limit=200):
+        if str(cn.get("status") or "") == "canceled":
+            continue
+        for ln in cn.get("lines") or []:
+            try:
+                no = int(ln.get("line_no") or 0)
+            except (TypeError, ValueError):
+                no = 0
+            if no <= 0:
+                continue
+            out[no] = round(out.get(no, 0.0) + float(ln.get("qty") or 0), 4)
+    return out
 
 
 def get_credit_note(credit_note_id: str) -> dict[str, Any]:

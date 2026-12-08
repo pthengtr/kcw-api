@@ -423,10 +423,35 @@ dialog h3{margin:0 0 10px;font-size:16px}
       <tbody id="hdLines"></tbody>
     </table></div>
     <div id="hdTotals" class="totals"></div>
+    <div id="hdReturns" style="margin-top:12px;font-size:13px"></div>
     <div id="hdAmendLog" style="margin-top:12px;font-size:13px"></div>
     <div class="bar" style="margin-top:12px;justify-content:flex-end">
+      <button type="button" id="hdReturn" hidden>คืนสินค้า</button>
       <button type="button" id="hdAmend" hidden>แก้ไขบิล</button>
       <button type="button" class="ghost" id="hdClose">ปิด</button>
+    </div>
+  </dialog>
+  <dialog id="returnDlg" class="hist-dlg">
+    <h3 id="retTitle">คืนสินค้า</h3>
+    <div class="note" id="retNote">ตัดสต็อกและสร้างใบลดหนี้ (KCCN / 7KCCN) อ้างอิง BN เดิม — ไม่แก้ไขบิลรับเข้า</div>
+    <div class="hist-wrap"><table>
+      <thead><tr>
+        <th></th><th>สินค้า</th><th class="num">รับเข้า</th><th class="num">คืนแล้ว</th>
+        <th class="num">คืนได้</th><th class="num">จำนวนคืน</th><th class="num">ทุน/หน่วย</th>
+      </tr></thead>
+      <tbody id="retLines"></tbody>
+    </table></div>
+    <div id="retTotals" class="totals" style="margin-top:8px"></div>
+    <label class="field" style="margin-top:10px"><span>เหตุผลการคืน *</span>
+      <textarea id="retReason" maxlength="200" rows="2" placeholder="เช่น บริษัทส่งสินค้ามาซ้ำ"></textarea>
+    </label>
+    <label class="meta" style="display:flex;gap:8px;align-items:center;margin-top:10px">
+      <input type="checkbox" id="retReopenPo"/> เปิดยอดค้างรับ PO (ค่าเริ่มต้นไม่เปิด)
+    </label>
+    <div id="retErr" class="err" hidden></div>
+    <div class="bar" style="margin-top:12px;justify-content:flex-end">
+      <button type="button" class="ghost" id="retCancel">ยกเลิก</button>
+      <button type="button" id="retSubmit">ยืนยันคืนสินค้า</button>
     </div>
   </dialog>
 </main>
@@ -2372,6 +2397,127 @@ function histLineDiscount(ln){
   if(!v) return '-';
   return String(ln.line_discount_type||'').toLowerCase().startsWith('p') ? histQty(v) + '%' : money(v);
 }
+let returnState = { receiptId: null, lines: [], isVat: false };
+
+function renderReturnHistory(returns){
+  const box = el('hdReturns');
+  if(!box) return;
+  const rows = returns || [];
+  if(!rows.length){ box.innerHTML = ''; return; }
+  box.innerHTML = '<strong>ประวัติคืนสินค้า</strong><div class="list" style="margin-top:6px">' + rows.map(cn => {
+    const after = money(cn.aftertax);
+    const reason = cn.reason ? esc(cn.reason) : '-';
+    const st = cn.status === 'awaiting_vendor_doc' ? 'รอเอกสาร' : (cn.status === 'completed' ? 'ครบแล้ว' : (cn.status||''));
+    return `<div class="row" style="margin-top:4px"><div style="flex:1"><strong>${esc(cn.cn_billno||'-')}</strong>
+      <div class="meta">${esc(st)} · สุทธิ ${after} · ${reason}</div></div></div>`;
+  }).join('') + '</div>';
+}
+
+function retUnitCost(ln){
+  return ln.unit_cost_4dp != null ? Number(ln.unit_cost_4dp) : Number(ln.cost||0);
+}
+function retUpdateTotals(){
+  let before = 0;
+  (returnState.lines||[]).forEach(ln=>{
+    const q = Number(ln.return_qty||0);
+    if(q > 0) before += q * retUnitCost(ln);
+  });
+  before = Math.round(before*100)/100;
+  const tax = returnState.isVat ? Math.round(before*0.07*100)/100 : 0;
+  const after = Math.round((before+tax)*100)/100;
+  el('retTotals').innerHTML =
+    `<div><span>ยอดก่อน VAT</span><span>${money(before)}</span></div>`
+    + `<div><span>VAT</span><span>${money(tax)}</span></div>`
+    + `<div class="net"><span>ยอดคืนรวม VAT</span><span>${money(after)}</span></div>`;
+}
+function openReturnDlg(data){
+  const h = data.receipt || {};
+  returnState.receiptId = h.receipt_id;
+  returnState.isVat = Number(h.tax||0) > 0 || ['inclusive','exclusive'].includes(String(h.vat_mode||'')) || Number(h.vat||0) > 0;
+  returnState.lines = (data.lines||[]).filter(ln => Number(ln.returnable_qty||0) > 0).map(ln => ({
+    ...ln,
+    return_qty: Number(ln.returnable_qty||0) > 0 ? 0 : 0,
+    selected: false,
+  }));
+  el('retTitle').textContent = 'คืนสินค้า · ' + (histBillNo(h) || h.short_id || '');
+  el('retReason').value = '';
+  el('retReopenPo').checked = false;
+  el('retErr').hidden = true;
+  const body = el('retLines');
+  body.innerHTML = '';
+  returnState.lines.forEach((ln, idx)=>{
+    const tr = document.createElement('tr');
+    const maxQ = Number(ln.returnable_qty||0);
+    tr.innerHTML = `<td><input type="checkbox" data-ret-sel="${idx}"/></td>
+      <td><strong>${esc(ln.bcode||'')}</strong><div class="meta">${esc(ln.descr||'')}</div></td>
+      <td class="num">${histQty(ln.received_qty != null ? ln.received_qty : ln.qty)}</td>
+      <td class="num">${histQty(ln.returned_qty)}</td>
+      <td class="num">${histQty(maxQ)}</td>
+      <td class="num"><input type="number" min="0" step="any" max="${maxQ}" value="0" data-ret-qty="${idx}" style="width:5rem;text-align:right"/></td>
+      <td class="num">${retUnitCost(ln).toLocaleString('th-TH',{minimumFractionDigits:2,maximumFractionDigits:4})}</td>`;
+    body.appendChild(tr);
+    const sel = tr.querySelector('[data-ret-sel]');
+    const qtyInp = tr.querySelector('[data-ret-qty]');
+    sel.onchange = ()=>{
+      ln.selected = sel.checked;
+      if(sel.checked && !(Number(ln.return_qty)>0)){
+        ln.return_qty = maxQ;
+        qtyInp.value = String(maxQ);
+      }
+      if(!sel.checked){ ln.return_qty = 0; qtyInp.value = '0'; }
+      retUpdateTotals();
+    };
+    qtyInp.oninput = ()=>{
+      let q = Number(qtyInp.value||0);
+      if(q < 0) q = 0;
+      if(q > maxQ) q = maxQ;
+      ln.return_qty = q;
+      ln.selected = q > 0;
+      sel.checked = q > 0;
+      retUpdateTotals();
+    };
+  });
+  if(!returnState.lines.length) body.innerHTML = '<tr><td colspan="7" class="meta">ไม่มีรายการที่คืนได้</td></tr>';
+  retUpdateTotals();
+  el('returnDlg').showModal();
+}
+async function submitReturn(){
+  const err = el('retErr');
+  err.hidden = true;
+  const reason = el('retReason').value.trim();
+  if(!reason){ err.textContent = 'กรอกเหตุผลการคืนสินค้า'; err.hidden = false; return; }
+  const lines = returnState.lines
+    .filter(ln => ln.selected && Number(ln.return_qty||0) > 0)
+    .map(ln => ({ line_no: Number(ln.line_no), qty: Number(ln.return_qty) }));
+  if(!lines.length){ err.textContent = 'เลือกรายการและจำนวนที่ต้องการคืน'; err.hidden = false; return; }
+  el('retSubmit').disabled = true;
+  try{
+    const data = await api('/receipts/' + encodeURIComponent(returnState.receiptId) + '/return', {
+      method:'POST',
+      body: JSON.stringify({
+        lines,
+        reason,
+        reopen_po: !!el('retReopenPo').checked,
+      }),
+    });
+    const cn = data.credit_note || {};
+    const warn = (data.warnings||[]).join(' · ');
+    showBanner((cn.cn_billno ? ('คืนสินค้าแล้ว · ' + cn.cn_billno) : 'บันทึกการคืนสินค้าแล้ว') + (warn ? ' · ' + warn : ''));
+    el('returnDlg').close();
+    el('historyDlg').close();
+    await loadHistory();
+    if(data.can_return !== false && returnState.receiptId){
+      /* reopen detail so return history / remaining qty is visible */
+      await openHistoryDetail({ receipt_id: returnState.receiptId, pimas_billno: (data.receipt||{}).pimas_billno });
+    }
+  }catch(e){
+    err.textContent = e.message || String(e);
+    err.hidden = false;
+  }finally{
+    el('retSubmit').disabled = false;
+  }
+}
+
 async function openHistoryDetail(r){
   /* viewing is read-only: GET only; never touches stock / PO / cost / AP (editing goes through startAmend) */
   const data = await api('/receipts/' + encodeURIComponent(r.receipt_id) + '/detail');
@@ -2379,11 +2525,14 @@ async function openHistoryDetail(r){
   const confirmed = h.status === 'confirmed';
   el('hdTitle').textContent = 'รายละเอียดบิลรับสินค้า ' + (histBillNo(h) || histBillNo(r) || h.short_id || '');
   el('hdNote').textContent = confirmed
-    ? 'บิลที่ยืนยันรับเข้าแล้ว — การดูไม่เปลี่ยนแปลงสต็อก PO ทุน หรือเจ้าหนี้ · กด "แก้ไขบิล" เพื่อแก้ไข (ปรับเฉพาะส่วนต่าง ไม่ตัดซ้ำ)'
+    ? 'บิลที่ยืนยันรับเข้าแล้ว — การดูไม่เปลี่ยนแปลงสต็อก PO ทุน หรือเจ้าหนี้ · กด "แก้ไขบิล" เพื่อแก้ไข หรือ "คืนสินค้า" เพื่อตัดสต็อก+ใบลดหนี้ (ไม่แก้บิลเดิม)'
     : 'ดูอย่างเดียว — ไม่เปลี่ยนแปลงสต็อก PO ทุน หรือเจ้าหนี้';
   el('hdAmend').hidden = !data.can_amend;
   el('hdAmend').onclick = ()=> startAmend(h.receipt_id || r.receipt_id).catch(err=> showBanner(err.message||String(err), true));
+  el('hdReturn').hidden = !data.can_return;
+  el('hdReturn').onclick = ()=> openReturnDlg(data);
   renderAmendLog(data.amendments);
+  renderReturnHistory(data.returns);
   const vatMode = {inclusive:'รวม VAT', exclusive:'แยก VAT', non_vat:'ไม่มี VAT'}[h.vat_mode] || (h.vat_mode || '-');
   const fields = [
     ['เลขที่บิล', histBillNo(h) || '-'],
@@ -2408,8 +2557,11 @@ async function openHistoryDetail(r){
     const total = ln.line_total_2dp != null ? ln.line_total_2dp : (ln.entry_total_inc_vat != null ? ln.entry_total_inc_vat : ln.amount);
     const price = Number(billQty) > 0 && total != null ? Number(total) / Number(billQty) : unitCost;
     const hold = ln.status === 'hold';
+    const retMeta = Number(ln.returned_qty||0) > 0
+      ? ` · คืนแล้ว ${histQty(ln.returned_qty)} / คืนได้ ${histQty(ln.returnable_qty)}`
+      : '';
     tr.innerHTML = `<td>${esc(ln.line_no ?? '')}</td>
-      <td><strong>${esc(ln.bcode||'')}</strong><div class="meta">${esc(ln.descr||'')}${hold ? ' · <span class="chip hold">ค้างตรวจ' + (ln.hold_reason ? ': ' + esc(ln.hold_reason) : '') + '</span>' : ''}</div></td>
+      <td><strong>${esc(ln.bcode||'')}</strong><div class="meta">${esc(ln.descr||'')}${hold ? ' · <span class="chip hold">ค้างตรวจ' + (ln.hold_reason ? ': ' + esc(ln.hold_reason) : '') + '</span>' : ''}${retMeta}</div></td>
       <td class="num">${histQty(billQty)}</td>
       <td class="num">${histQty(ln.free_qty)}</td>
       <td class="num">${histQty(recvQty)}</td>
@@ -2476,6 +2628,8 @@ document.querySelectorAll('#historyTable th[data-sort]').forEach(th=>{
   th.onclick = ()=> histSetSort(th.dataset.sort);
 });
 el('hdClose').onclick = ()=> el('historyDlg').close();
+el('retCancel').onclick = ()=> el('returnDlg').close();
+el('retSubmit').onclick = ()=> submitReturn().catch(e=> showBanner(e.message||String(e), true));
 el('queueKind').onchange = ()=> loadQueue().catch(e=> showBanner(e.message, true));
 el('btnPreview').onclick = ()=> previewStickers().catch(e=> showBanner(e.message, true));
 el('btnPrintDl').onclick = ()=> printStickers('download').catch(e=> showBanner(e.message, true));

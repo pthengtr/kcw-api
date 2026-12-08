@@ -1,20 +1,30 @@
-"""HQ PARTS9 purchase credit notes (KCCN / 7KCCN) from goods receive shortfalls."""
+"""HQ PARTS9 purchase credit notes (KCCN / 7KCCN) from goods receive shortfalls / returns."""
 
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, ProgrammingError
 
+from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.docno import cn_prefix, format_cn
 from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.legacy_text import ACCTNAME_LEN, SALE_LEN, clean_text, legacy_staff_name
-from src.hq_receive.rules import credit_note_lines
-from src.transfer.writers._engine import _fetch_icmas_row
+from src.hq_receive.rules import credit_note_lines, qty_tolerance
+from src.transfer.writers._engine import (
+    _fetch_icmas_row,
+    transfer_write_permission_hint,
+    writer_engine_for_branch,
+)
+
+logger = logging.getLogger(__name__)
 
 BOOKNO = "5"  # ลดหนี้ซื้อ
 BILLTYPE = "2"  # purchase credit note
+DEFAULT_SHORTFALL_DETAIL = "ลดหนี้จากรับสินค้า — ของขาด/ไม่ครบตามบิล"
 
 
 def receipt_is_vat(receipt: dict[str, Any]) -> bool:
@@ -51,6 +61,46 @@ def plan_credit_note(receipt: dict[str, Any], *, source_billno: str) -> dict[str
         "vendor_acctno": str(receipt.get("vendor_acctno") or "").strip(),
         "vendor_name": receipt.get("vendor_name") or "",
         "status": "awaiting_vendor_doc" if is_vat else "completed",
+        "kind": "shortfall",
+        "reason": None,
+        "remark_detail": DEFAULT_SHORTFALL_DETAIL,
+    }
+
+
+def plan_return_credit_note(
+    receipt: dict[str, Any],
+    *,
+    source_billno: str,
+    lines: list[dict[str, Any]],
+    reason: str,
+) -> dict[str, Any]:
+    """Build a post-confirm goods-return CN plan (does not change the original BN)."""
+    if not lines:
+        raise HqReceiveError("return_empty", "เลือกรายการและจำนวนที่ต้องการคืน")
+    reason_txt = str(reason or "").strip()
+    if not reason_txt:
+        raise HqReceiveError("return_reason", "กรอกเหตุผลการคืนสินค้า")
+    before = round(sum(float(ln.get("amount") or 0) for ln in lines), 2)
+    if before <= 0:
+        raise HqReceiveError("return_empty", "ยอดคืนต้องมากกว่า 0")
+    is_vat = receipt_is_vat(receipt)
+    tax = round(before * 0.07, 2) if is_vat else 0.0
+    after = round(before + tax, 2)
+    remark = f"คืนสินค้า — {reason_txt}"[:60]
+    return {
+        "source_pimas_billno": source_billno,
+        "is_vat": is_vat,
+        "prefix": cn_prefix(is_vat=is_vat),
+        "beforetax": -before,
+        "tax": -tax,
+        "aftertax": -after,
+        "lines": lines,
+        "vendor_acctno": str(receipt.get("vendor_acctno") or "").strip(),
+        "vendor_name": receipt.get("vendor_name") or "",
+        "status": "awaiting_vendor_doc" if is_vat else "completed",
+        "kind": "return",
+        "reason": reason_txt,
+        "remark_detail": remark,
     }
 
 
@@ -83,6 +133,7 @@ def insert_credit_note(
     operator: str,
     billdate: datetime,
     billtime: str,
+    remark_detail: str | None = None,
 ) -> str:
     """Insert PIMAS/PIDET credit note and reduce ICMAS.QTYOH2. Returns cn billno."""
     acctno = str(plan.get("vendor_acctno") or "").strip()
@@ -91,6 +142,11 @@ def insert_credit_note(
     lines = plan.get("lines") or []
     if not lines:
         raise HqReceiveError("credit_note_empty", "ไม่มีรายการสำหรับใบลดหนี้")
+    detail_txt = str(
+        remark_detail
+        or plan.get("remark_detail")
+        or DEFAULT_SHORTFALL_DETAIL
+    ).strip()[:60] or DEFAULT_SHORTFALL_DETAIL
 
     acctname = clean_text(plan.get("vendor_name"), ACCTNAME_LEN)
     if not acctname:
@@ -235,7 +291,7 @@ def insert_credit_note(
             "bcode": None,
             "pcode": None,
             "mcode": None,
-            "detail": "ลดหนี้จากรับสินค้า — ของขาด/ไม่ครบตามบิล"[:60],
+            "detail": detail_txt,
             "location1": None,
             "isvat": "Y" if is_vat else "N",
             "qty": None,
@@ -248,6 +304,151 @@ def insert_credit_note(
         },
     )
     return billno
+
+
+def _flag(value: Any) -> str:
+    return str(value or "").strip().upper()
+
+
+def _reopen_iclow_for_return(conn, *, iclow_id: int, qty: float, billno: str) -> None:
+    """Re-open ค้างรับ for the returned qty only (default path leaves PO closed)."""
+    qty = round(float(qty or 0), 4)
+    if qty <= qty_tolerance():
+        return
+    row = conn.execute(
+        text(
+            """
+            SELECT CONVERT(bigint, ID) AS ID,
+                   CONVERT(float, COALESCE(QTY, 0)) AS QTY,
+                   LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(RECEIVED,'')))) AS RECEIVED,
+                   LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) AS CANCELED,
+                   LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(RCVDNO,'')))) AS RCVDNO
+            FROM dbo.ICLOW WITH (UPDLOCK, HOLDLOCK)
+            WHERE CONVERT(bigint, ID) = :iclow_id
+            """
+        ),
+        {"iclow_id": int(iclow_id)},
+    ).mappings().first()
+    if not row:
+        raise HqReceiveError("iclow_missing", f"ไม่พบรายการ PO (ICLOW {iclow_id}) — เปิดยอดค้างรับไม่ได้")
+    if _flag(row.get("CANCELED")) == "Y":
+        raise HqReceiveError(
+            "iclow_conflict",
+            f"รายการ PO (ICLOW {iclow_id}) ถูกปิดยอด/ยกเลิกแล้ว — เปิดยอดค้างรับไม่ได้",
+        )
+    if _flag(row.get("RECEIVED")) == "Y":
+        rcvdno = str(row.get("RCVDNO") or "").strip()
+        if rcvdno and rcvdno != billno[:40]:
+            raise HqReceiveError(
+                "iclow_conflict",
+                f"รายการ PO (ICLOW {iclow_id}) ถูกรับปิดโดยบิล {rcvdno} แล้ว — เปิดยอดค้างรับไม่ได้",
+            )
+        res = conn.execute(
+            text(
+                """
+                UPDATE dbo.ICLOW
+                SET RECEIVED = 'N', RCVDNO = NULL, RCVDDATE = NULL, QTY = :qty
+                WHERE CONVERT(bigint, ID) = :iclow_id
+                  AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(RECEIVED,'')))) = 'Y'
+                  AND (
+                    LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(RCVDNO,'')))) = :bn
+                    OR LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(RCVDNO,'')))) = ''
+                  )
+                """
+            ),
+            {"iclow_id": int(iclow_id), "bn": billno[:40], "qty": qty},
+        )
+        if res.rowcount != 1:
+            raise HqReceiveError("iclow_conflict", f"เปิดยอดค้างรับ ICLOW {iclow_id} ไม่สำเร็จ")
+        return
+    res = conn.execute(
+        text(
+            """
+            UPDATE dbo.ICLOW SET QTY = :qty
+            WHERE CONVERT(bigint, ID) = :iclow_id
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(RECEIVED,'')))) <> 'Y'
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
+            """
+        ),
+        {
+            "qty": round(float(row.get("QTY") or 0) + qty, 4),
+            "iclow_id": int(iclow_id),
+        },
+    )
+    if res.rowcount != 1:
+        raise HqReceiveError("iclow_conflict", f"เปิดยอดค้างรับ ICLOW {iclow_id} ไม่สำเร็จ")
+
+
+def post_goods_return(
+    receipt: dict[str, Any],
+    *,
+    lines: list[dict[str, Any]],
+    reason: str,
+    reopen_po: bool = False,
+    operator: str,
+) -> dict[str, Any]:
+    """Cut stock + create KCCN/7KCCN referencing the original BN (bill itself unchanged)."""
+    source = str(receipt.get("pimas_billno") or receipt.get("kcw_billno") or "").strip()
+    if not source or source.startswith("("):
+        raise HqReceiveError("missing_bn", "บิลนี้ยังไม่มีเลข BN ในระบบเก่า — คืนสินค้าไม่ได้")
+    plan = plan_return_credit_note(
+        receipt, source_billno=source, lines=lines, reason=reason
+    )
+    settings = get_hq_receive_settings()
+    if not settings.write_enabled:
+        return {
+            "status": "dry_run",
+            "dry_run": True,
+            "cn_billno": (plan.get("prefix") or "") + "…",
+            "credit_note": plan,
+            "reopen_po": bool(reopen_po),
+            "write_enabled": False,
+        }
+
+    now = datetime.now()
+    billtime = now.strftime("%H:%M")
+    engine = writer_engine_for_branch("hq")
+    try:
+        with engine.begin() as conn:
+            cn_billno = insert_credit_note(
+                conn,
+                plan,
+                operator=operator,
+                billdate=now,
+                billtime=billtime,
+            )
+            if reopen_po:
+                for ln in lines:
+                    iclow_id = ln.get("iclow_id")
+                    if not iclow_id:
+                        continue
+                    _reopen_iclow_for_return(
+                        conn,
+                        iclow_id=int(iclow_id),
+                        qty=float(ln.get("qty") or 0),
+                        billno=source,
+                    )
+    except HqReceiveError:
+        raise
+    except (ProgrammingError, DBAPIError) as exc:
+        from src.hq_receive.writers.receive_pimas import friendly_sql_error
+
+        hint = transfer_write_permission_hint(exc, branch="hq", tables="PIMAS/PIDET/ICMAS/ICLOW")
+        if hint:
+            raise HqReceiveError("permission_denied", hint) from exc
+        logger.exception("HQ goods return PIMAS write failed (rolled back)")
+        raise HqReceiveError("sql_error", friendly_sql_error(exc)) from exc
+
+    plan = {**plan, "cn_billno": cn_billno}
+    return {
+        "status": "returned",
+        "dry_run": False,
+        "cn_billno": cn_billno,
+        "credit_note": plan,
+        "reopen_po": bool(reopen_po),
+        "source_pimas_billno": source,
+        "write_enabled": True,
+    }
 
 
 def stamp_vendor_cn_doc(

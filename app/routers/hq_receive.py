@@ -35,6 +35,7 @@ from src.hq_receive.service import (
     open_lines_payload,
     open_pos_payload,
     open_vendors_payload,
+    return_goods,
     save_draft,
     sticker_config,
     sticker_jobs,
@@ -99,6 +100,19 @@ class AmendBody(ReceiptBody):
     """Edit of a confirmed receipt: the keyed bill again plus the reason for the edit."""
 
     reason: str = ""
+
+
+class ReturnLineBody(BaseModel):
+    line_no: int
+    qty: float = 0
+
+
+class ReturnBody(BaseModel):
+    """Post-confirm goods return against a confirmed BN (new KCCN/7KCCN; BN unchanged)."""
+
+    lines: list[ReturnLineBody] = Field(default_factory=list)
+    reason: str = ""
+    reopen_po: bool = False
 
 
 class UndoPutawayBody(BaseModel):
@@ -638,6 +652,18 @@ def api_amend(request: Request, receipt_id: str, body: AmendBody):
         return err
     try:
         return amend_receipt(receipt_id, body.model_dump(), actor=_actor(ident))
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/receipts/{receipt_id}/return")
+def api_return_goods(request: Request, receipt_id: str, body: ReturnBody):
+    """คืนสินค้าหลังยืนยันรับเข้า — ตัดสต็อก + KCCN/7KCCN อ้างอิง BN เดิม (ไม่แก้บิลเดิม)."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return return_goods(receipt_id, body.model_dump(), actor=_actor(ident))
     except Exception as exc:
         return _err(exc)
 
