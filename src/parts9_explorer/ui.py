@@ -1939,6 +1939,36 @@ function bustPhoto(url) {
   const sep = url.indexOf("?") >= 0 ? "&" : "?";
   return url + sep + "v=" + Date.now();
 }
+/** Slot 1..5 from a catalog photo URL; 0 when unknown. Photos are shared by BCODE (HQ+SYP). */
+function photoSlotOf(url, bcode) {
+  const code = String(bcode || "").trim();
+  const path = String(url || "").split("?")[0];
+  if (!code || !path) return 0;
+  const escCode = code.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const m = path.match(new RegExp(escCode + "(?:_([2-5]))?\\.jpg$", "i"));
+  if (!m) return 0;
+  return m[1] ? Number(m[1]) : 1;
+}
+/** Same-origin proxy so SYP LAN can display photos when supabase.co is unreachable from the browser. */
+function explorerPhotoSrc(bcode, slot, fallbackUrl) {
+  const code = String(bcode || "").trim();
+  const n = Number(slot) || 0;
+  if (code && n >= 1 && n <= 5) {
+    return "/parts9/api/products/"+encodeURIComponent(code)+"/photos/"+n+"?v="+Date.now();
+  }
+  return bustPhoto(fallbackUrl || "");
+}
+function photoSlotUrls(p) {
+  const code = String((p && p.bcode) || "").trim();
+  const slots = ["", "", "", "", ""];
+  (p && p.photos || []).forEach((url, i) => {
+    if (!url) return;
+    let slot = photoSlotOf(url, code);
+    if (!slot) slot = i + 1;
+    if (slot >= 1 && slot <= 5 && !slots[slot - 1]) slots[slot - 1] = url;
+  });
+  return slots;
+}
 function setEditMsg(id, text, ok) {
   const el = $(id);
   if (!el) return;
@@ -1958,21 +1988,24 @@ async function apiJson(url, opts) {
   return d;
 }
 function renderPhotosView(p) {
-  const photos = (p.photos || []).filter(Boolean);
-  if (!photos.length) return "";
-  return "<div class='photos-view'>"+photos.map(url => {
-    const src = bustPhoto(url);
+  const slotUrls = photoSlotUrls(p);
+  if (!slotUrls.some(Boolean)) return "";
+  const bcode = p.bcode || "";
+  return "<div class='photos-view'>"+slotUrls.map((url, i) => {
+    if (!url) return "";
+    const src = explorerPhotoSrc(bcode, i + 1, url);
     return "<button type='button' class='photo-thumb-btn' data-photo='"+esc(src)+"' aria-label='ขยายรูปสินค้า'>"
       +"<img src='"+esc(src)+"' alt='' onerror='imgErr(this)'/>"
       +"</button>";
   }).join("")+"</div>";
 }
 function renderPhotoManage(p) {
-  const photos = p.photos || [];
+  const slotUrls = photoSlotUrls(p);
+  const bcode = p.bcode || "";
   const slots = [];
   for (let i = 1; i <= 5; i++) {
-    const url = photos[i - 1] || "";
-    const src = url ? bustPhoto(url) : "";
+    const url = slotUrls[i - 1] || "";
+    const src = url ? explorerPhotoSrc(bcode, i, url) : "";
     slots.push(
       "<div class='photo-slot' data-slot='"+i+"'>"
       +(url
@@ -2058,9 +2091,19 @@ async function openManageDlg(p, idx) {
       const d = await apiJson("/parts9/api/product/"+encodeURIComponent(p.bcode)+"?site=hq");
       if (!d.product) throw new Error("ไม่พบสินค้า "+p.bcode+" ใน HQ");
       central = d.product;
+      // Photos / extra numbers / remarks are shared by BCODE — keep the open row in sync
+      // even when editing SYP location/L so the detail pane shows the same catalog photos.
+      const shared = {
+        photos: d.product.photos,
+        extra_numbers: d.product.extra_numbers,
+        remarks_text: d.product.remarks_text
+      };
       if (site === "hq") {
         p = Object.assign({}, p, d.product);
         if (idx != null && ITEMS[idx]) ITEMS[idx] = Object.assign({}, ITEMS[idx], d.product);
+      } else {
+        p = Object.assign({}, p, shared);
+        if (idx != null && ITEMS[idx]) ITEMS[idx] = Object.assign({}, ITEMS[idx], shared);
       }
     } catch (e) {
       alert("โหลดข้อมูลสินค้าไม่สำเร็จ: " + (e.message || ""));

@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, File, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
 
 from src.parts9_explorer.config import get_explorer_settings
@@ -14,6 +14,7 @@ from src.parts9_explorer.search import (
     iclow_summary,
     lookup_documents,
     probe_sites,
+    product_image_urls,
     recent_for_product,
     search_products,
 )
@@ -598,6 +599,53 @@ async def api_upload_image(
         )
     except Exception as exc:
         return _write_err(exc)
+
+
+@router.get("/api/products/{bcode}/photos/{slot}")
+def api_product_photo_slot(request: Request, bcode: str, slot: int):
+    """Same-origin photo proxy so SYP LAN browsers can show shared catalog images.
+
+    Public Supabase URLs are built the same for HQ and SYP; some SYP clients cannot
+    reach supabase.co directly, so the explorer streams the object locally.
+    """
+    ident, err = _require(request)
+    if err:
+        return JSONResponse({"detail": "unauthorized"}, status_code=401)
+    _ = ident
+    code = (bcode or "").strip()
+    try:
+        slot_n = int(slot)
+    except (TypeError, ValueError):
+        return JSONResponse({"detail": "bad_slot"}, status_code=400)
+    urls = product_image_urls(code)
+    if not code or slot_n < 1 or slot_n > len(urls):
+        return JSONResponse({"detail": "not_found"}, status_code=404)
+    public_url = urls[slot_n - 1]
+    import urllib.error
+    import urllib.request
+
+    try:
+        req = urllib.request.Request(
+            public_url,
+            headers={"User-Agent": "kcw-parts9-explorer/photo-proxy"},
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = resp.read()
+            ctype = (resp.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip()
+        if not data or "json" in ctype.lower() or "text" in ctype.lower():
+            return JSONResponse({"detail": "not_found"}, status_code=404)
+        return Response(
+            content=data,
+            media_type=ctype or "image/jpeg",
+            headers={"Cache-Control": "public, max-age=120"},
+        )
+    except urllib.error.HTTPError as exc:
+        return JSONResponse(
+            {"detail": "not_found"},
+            status_code=404 if exc.code in (400, 404) else 502,
+        )
+    except Exception:
+        return JSONResponse({"detail": "photo_proxy_failed"}, status_code=502)
 
 
 @router.delete("/api/products/{bcode}/images")

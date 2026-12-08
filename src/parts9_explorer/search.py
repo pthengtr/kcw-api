@@ -252,9 +252,30 @@ def _price_map(row: dict) -> dict[str, float]:
     return out
 
 
-def product_image_urls(bcode: str) -> list[str]:
+def _supabase_public_root() -> str:
+    """HTTPS Supabase API root for public object URLs (shared HQ/SYP photos)."""
     settings = get_explorer_settings()
-    root = (settings.supabase_url or "").rstrip("/")
+    root = (settings.supabase_url or "").strip().rstrip("/")
+    if root.startswith("http://") or root.startswith("https://"):
+        return root
+    # SYP boxes sometimes omit SUPABASE_URL but still have an https SUPABASE_DB_URL.
+    import os
+
+    for key in ("SUPABASE_URL", "SUPABASE_DB_URL"):
+        raw = (os.getenv(key) or "").strip().rstrip("/")
+        if raw.startswith("http://") or raw.startswith("https://"):
+            return raw
+    return ""
+
+
+def product_image_urls(bcode: str) -> list[str]:
+    """Candidate public photo URLs for slots 1..5 (may 404 — UI hides missing).
+
+    Cheap (no storage I/O) so search can attach thumbs for many rows. Prefer
+    :func:`existing_product_image_urls` on product detail.
+    """
+    settings = get_explorer_settings()
+    root = _supabase_public_root()
     bucket = settings.supabase_image_bucket or "pictures"
     folder = (settings.supabase_image_base_folder or "product").strip("/")
     code = (bcode or "").strip()
@@ -262,6 +283,37 @@ def product_image_urls(bcode: str) -> list[str]:
         return []
     names = [f"{code}.jpg"] + [f"{code}_{i}.jpg" for i in range(2, 6)]
     return [f"{root}/storage/v1/object/public/{bucket}/{folder}/{code}/{name}" for name in names]
+
+
+def existing_product_image_urls(bcode: str) -> list[str]:
+    """Public URLs for photos that actually exist (slot order), with cache-bust versions.
+
+    Falls back to candidate URLs when storage listing is unavailable so SYP still
+    gets the same shared catalog paths as HQ.
+    """
+    code = (bcode or "").strip()
+    if not code:
+        return []
+    try:
+        from src.handlers.image import (
+            SUPABASE_IMAGE_BUCKET,
+            _list_expected_image_items,
+            build_public_storage_url,
+        )
+
+        items = _list_expected_image_items(code)
+        if items:
+            return [
+                build_public_storage_url(
+                    SUPABASE_IMAGE_BUCKET,
+                    item["path"],
+                    version=item.get("version") or None,
+                )
+                for item in items
+            ]
+    except Exception:
+        pass
+    return product_image_urls(code)
 
 
 def product_thumb_url(bcode: str) -> str:
@@ -686,6 +738,8 @@ def get_product(bcode: str, *, site: str):
         [_serialize_product(dict(row), site=site_key)], site=site_key
     )
     product = products[0]
+    # Detail: only photos that exist (shared by BCODE across HQ/SYP), versioned for CDN.
+    product["photos"] = existing_product_image_urls(code)
     product["remarks_text"] = str(row.get("REMARKS") or "").strip()
     try:
         from src.parts9_explorer.extra_numbers import list_extra_numbers_safe

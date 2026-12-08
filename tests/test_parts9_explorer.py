@@ -28,6 +28,7 @@ from src.parts9_explorer.query import (
 from src.parts9_explorer.search import (
     _DOC_SPECS,
     _pack_doc,
+    existing_product_image_urls,
     product_image_urls,
     product_thumb_url,
 )
@@ -227,6 +228,104 @@ def test_product_image_urls(monkeypatch):
     assert urls[0].endswith("/pictures/product/ABC/ABC.jpg")
     assert product_thumb_url("ABC") == urls[0]
     assert product_thumb_url("") == ""
+    get_explorer_settings.cache_clear()
+
+
+def test_product_image_urls_falls_back_to_https_db_url(monkeypatch):
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    monkeypatch.setenv("SUPABASE_DB_URL", "https://from-db-url.supabase.co")
+    get_explorer_settings.cache_clear()
+    urls = product_image_urls("XYZ")
+    assert urls[0].startswith("https://from-db-url.supabase.co/storage/")
+    get_explorer_settings.cache_clear()
+
+
+def test_existing_product_image_urls_lists_then_falls_back(monkeypatch):
+    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    get_explorer_settings.cache_clear()
+
+    def _boom(_bcode):
+        raise RuntimeError("storage down")
+
+    monkeypatch.setattr(
+        "src.handlers.image._list_expected_image_items",
+        _boom,
+        raising=False,
+    )
+    # Import path used inside existing_product_image_urls
+    import src.handlers.image as image_mod
+
+    monkeypatch.setattr(image_mod, "_list_expected_image_items", _boom)
+    urls = existing_product_image_urls("ABC")
+    assert len(urls) == 5
+    assert urls[0].endswith("/ABC/ABC.jpg")
+
+    monkeypatch.setattr(
+        image_mod,
+        "_list_expected_image_items",
+        lambda bcode: [
+            {
+                "path": f"product/{bcode}/{bcode}.jpg",
+                "name": f"{bcode}.jpg",
+                "version": "v1",
+            },
+            {
+                "path": f"product/{bcode}/{bcode}_2.jpg",
+                "name": f"{bcode}_2.jpg",
+                "version": "v2",
+            },
+        ],
+    )
+    listed = existing_product_image_urls("ABC")
+    assert len(listed) == 2
+    assert "ABC.jpg" in listed[0] and "v=v1" in listed[0]
+    assert "ABC_2.jpg" in listed[1]
+    get_explorer_settings.cache_clear()
+
+
+def test_supabase_api_url_skips_postgres_dsn(monkeypatch):
+    from src.handlers import image as image_mod
+
+    monkeypatch.setenv("SUPABASE_URL", "")
+    monkeypatch.setenv("SUPABASE_DB_URL", "postgresql://user:pass@db.host:5432/postgres")
+    assert image_mod._supabase_api_url() == ""
+    monkeypatch.setenv("SUPABASE_URL", "https://ok.supabase.co")
+    assert image_mod._supabase_api_url() == "https://ok.supabase.co"
+
+
+def test_api_product_photo_slot_streams_image(monkeypatch):
+    from app.routers import parts9_explorer as router
+
+    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    get_explorer_settings.cache_clear()
+    monkeypatch.setattr(
+        router,
+        "_require",
+        lambda request: (type("I", (), {"display_name": "t", "line_user_id": "u"})(), None),
+    )
+
+    class _Resp:
+        def __init__(self):
+            self.headers = {"Content-Type": "image/jpeg"}
+
+        def read(self):
+            return b"\xff\xd8fakejpeg"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=20):
+        assert "15050562.jpg" in getattr(req, "full_url", str(req))
+        return _Resp()
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    out = router.api_product_photo_slot(object(), "15050562", 1)
+    assert out.status_code == 200
+    assert out.media_type == "image/jpeg"
+    assert out.body.startswith(b"\xff\xd8")
     get_explorer_settings.cache_clear()
 
 
@@ -1479,6 +1578,10 @@ def test_explorer_page_has_photo_lightbox():
     assert "photo-thumb-btn" in html
     assert "data-photo" in html
     assert "ขยายรูปสินค้า" in html
+    # Same-origin proxy so SYP can display shared catalog photos.
+    assert "function explorerPhotoSrc" in html
+    assert "/parts9/api/products/" in html and "/photos/" in html
+    assert "function photoSlotUrls" in html
 
 
 def test_explorer_page_filters_confirmed_substitutes_from_suggestions():
