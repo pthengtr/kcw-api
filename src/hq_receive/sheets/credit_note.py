@@ -19,6 +19,50 @@ from src.online_sale.sheets.common import (
 )
 from src.online_sale.vat import money
 
+# Overlay audit may store tool actors (e.g. support-backfill); never print those.
+_SYSTEM_DOCUMENT_ACTORS = frozenset(
+    {
+        "support-backfill",
+        "unknown",
+        "lan",
+        "tailscale",
+        "system",
+        "hq",
+    }
+)
+
+
+def is_system_document_actor(name: str) -> bool:
+    """True for support/tool actors that must not appear as ผู้ออกเอกสาร."""
+    raw = str(name or "").strip()
+    if not raw:
+        return True
+    key = raw.lower()
+    if key in _SYSTEM_DOCUMENT_ACTORS:
+        return True
+    return key.startswith("support-")
+
+
+def document_issuer_name(cn: dict[str, Any]) -> str:
+    """Printable ผู้ออกเอกสาร: real person only; blank when unknown/system.
+
+    Order: explicit issuer label → non-system overlay ``created_by`` →
+    PARTS9 ``sale``/operator. System history actors like ``support-backfill``
+    stay in the DB but are never shown on the sheet.
+    """
+    for key in ("issuer_label", "issuer"):
+        candidate = str(cn.get(key) or "").strip()
+        if candidate and not is_system_document_actor(candidate):
+            return candidate
+    created = str(cn.get("created_by") or "").strip()
+    if created and not is_system_document_actor(created):
+        return created
+    for key in ("sale", "operator"):
+        candidate = str(cn.get(key) or "").strip()
+        if candidate and not is_system_document_actor(candidate):
+            return candidate
+    return ""
+
 
 def document_title(cn: dict[str, Any]) -> str:
     """Header title by CN kind (return vs shortfall)."""
@@ -165,7 +209,7 @@ def render_credit_note_sheet(
         or (source_receipt or {}).get("receive_date")
         or (source_receipt or {}).get("vendor_bill_date")
     )
-    issuer = str(cn.get("created_by") or "").strip()
+    issuer = document_issuer_name(cn)
 
     vendor_name = (
         cn.get("vendor_name")

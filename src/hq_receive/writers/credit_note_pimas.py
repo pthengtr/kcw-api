@@ -104,6 +104,34 @@ def plan_return_credit_note(
     }
 
 
+def fetch_pimas_sale(cn_billno: str) -> str:
+    """Best-effort read of PIMAS.SALE for a KCCN/7KCCN (print issuer fallback).
+
+    Returns empty string when the bill is missing or PARTS9 is unreachable.
+    Never raises — print sheets must still render without MSSQL.
+    """
+    billno = str(cn_billno or "").strip()
+    if not billno:
+        return ""
+    try:
+        engine = writer_engine_for_branch("hq")
+        with engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    SELECT LTRIM(RTRIM(COALESCE(SALE,''))) AS SALE
+                    FROM dbo.PIMAS WITH (NOLOCK)
+                    WHERE LTRIM(RTRIM(BILLNO)) = :b
+                    """
+                ),
+                {"b": billno},
+            ).mappings().first()
+    except Exception:  # noqa: BLE001 - print must not fail on lookup
+        logger.exception("fetch_pimas_sale failed for %s", billno)
+        return ""
+    return str((row or {}).get("SALE") or "").strip()
+
+
 def next_cn_billno(conn, *, is_vat: bool, when: datetime | date | None = None) -> str:
     when = when or datetime.now()
     prefix = cn_prefix(is_vat=is_vat, when=when)
