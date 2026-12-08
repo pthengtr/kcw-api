@@ -281,7 +281,7 @@ def insert_credit_note(
         amount = -abs(amount_pos)
         line_vat = -round(abs(amount_pos) * 0.07, 2) if is_vat else 0.0
         product = _fetch_icmas_row(conn, bcode) or {}
-        ui = (line.get("ui") or product.get("UI1") or "unit")[:10]
+        ui = (line.get("ui") or product.get("UI1") or "")[:10]
         mtp = resolve_line_mtp({**line, "ui": ui}, product)
         price = round(cost * mtp, 4) if mtp > 1 else cost
         stock_delta = qty * mtp

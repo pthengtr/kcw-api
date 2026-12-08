@@ -113,6 +113,28 @@ def test_pack_unit_converts_stock_and_primary_unit_cost():
     assert out["net"] == 1070.0
 
 
+def test_enrich_lines_keeps_parts9_unit_name(monkeypatch):
+    """PARTS9 UI1='หน่วย' must surface as-is; pack UI2 must not overwrite UI1."""
+    from src.hq_receive import service as svc
+
+    monkeypatch.setattr(
+        "src.hq_po.iclow_read.fetch_sheet_products",
+        lambda _codes: {
+            "A1": {"ui": "หน่วย", "ui2": "ลัง", "mtp2": 10},
+            "B2": {"ui": "ชุด", "ui2": "", "mtp2": 1},
+        },
+    )
+    rows = svc._enrich_lines_with_packs([
+        {"bcode": "A1", "ui": "ลัง", "mtp": 10},
+        {"bcode": "B2", "ui": ""},
+        {"bcode": "C3", "ui": "กล่อง"},  # unknown to PARTS9 — keep keyed ui, no invented name
+    ])
+    assert rows[0]["ui1"] == "หน่วย" and rows[0]["ui2"] == "ลัง" and rows[0]["mtp2"] == 10
+    assert rows[0]["ui"] == "ลัง"  # chosen pack kept
+    assert rows[1]["ui1"] == "ชุด" and rows[1]["ui"] == "ชุด"
+    assert rows[2]["ui"] == "กล่อง" and "ui1" not in rows[2]
+
+
 def test_pack_unit_inclusive_free_blends_over_primary_stock():
     # 1 ลัง + same-SKU free counted in received: bill 1, free 0, received 1, mtp 10
     # 1070 inc-VAT / 1.07 / 10 = 100 per หน่วย
@@ -271,8 +293,12 @@ def test_calc_endpoint_and_page_markup(monkeypatch):
                    "มีใบกำกับภาษีครบ", "รับของก่อน", "บิลไม่มีภาษีมูลค่าเพิ่ม",
                    "validateVendorBillHeader", "field-invalid", "vendorBillnoErr",
                    "กรุณากรอกเลขที่บิลเจ้าหนี้", "กรุณากรอกวันที่บิล", "กรุณากรอกเลขที่ใบส่งของ",
-                   "unitPickHtml", "setLineUnit", "mtpForUi", "unit-pick"):
+                   "unitPickHtml", "setLineUnit", "mtpForUi", "unit-pick",
+                   "Never invent names", "packFields"):
         assert needle in html
+    # PARTS9 unit names only — do not invent ชิ้น when the card says หน่วย / is blank.
+    assert "pack.ui1 || p.ui || 'ชิ้น'" not in html
+    assert "|| 'ชิ้น'" not in html.split("function lineFromProduct")[1].split("function addDraftLine")[0]
     assert "#8B632F" in html
     res = client.post("/hq-receive/api/calc", json={
         "vat_mode": "inclusive", "header_discount_type": "pct", "header_discount_value": 10,

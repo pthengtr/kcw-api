@@ -1067,9 +1067,16 @@ function beginNewBillIfConfirmed(){
   resetBillFields();
 }
 function packFields(p){
-  const ui1 = String(p.ui1 || p.ui || '').trim();
+  /* Primary unit = PARTS9 UI1 only. Never invent names (ชิ้น/หน่วย) and never treat a
+     chosen pack UI2 (ลัง/กล่อง) as UI1 when the real primary is missing. */
   const ui2 = String(p.ui2 || '').trim();
   const mtp2 = Number(p.mtp2);
+  let ui1 = String(p.ui1 || '').trim();
+  if(!ui1){
+    const ui = String(p.ui || '').trim();
+    /* Legacy single-unit payloads only expose `ui` (= UI1). Skip when `ui` is the pack. */
+    if(ui && (!ui2 || ui !== ui2)) ui1 = ui;
+  }
   return {
     ui1,
     ui2,
@@ -1084,14 +1091,19 @@ function mtpForUi(ln, ui){
   return 1;
 }
 function ensureLinePack(ln){
-  if(ln.ui1 == null && ln.ui) ln.ui1 = ln.ui;
+  const pack = packFields(ln);
+  if(!String(ln.ui1 || '').trim() && pack.ui1) ln.ui1 = pack.ui1;
+  if(!String(ln.ui2 || '').trim() && pack.ui2) ln.ui2 = pack.ui2;
+  if(!(Number(ln.mtp2) > 1) && pack.mtp2) ln.mtp2 = pack.mtp2;
+  if(!String(ln.ui || '').trim() && pack.ui1) ln.ui = pack.ui1;
   if(!(Number(ln.mtp) > 0)) ln.mtp = mtpForUi(ln, ln.ui);
   return ln;
 }
 function lineFromProduct(p, flags){
   const cost = Number(p.costlast || p.cost || 0) || 0;   /* latest cost, shown as the price hint */
   const pack = packFields(p);
-  const ui = pack.ui1 || p.ui || 'ชิ้น';
+  /* Show PARTS9 unit as-is (e.g. "หน่วย"); never invent ชิ้น when the card is blank. */
+  const ui = String(p.ui || pack.ui1 || '').trim();
   return {
     iclow_id: null, bcode: p.bcode, descr: p.descr || '',
     brand: p.brand || '', model: p.model || '', pcode: p.pcode || '', mcode: p.mcode || '',
@@ -1233,7 +1245,8 @@ async function createNewProduct(){
     addDraftLine(lineFromProduct({
       bcode: p.bcode, descr: p.descr || body.descr, brand: p.brand || body.brand, model: p.model || body.model,
       pcode: p.pcode || body.pcode, mcode: p.mcode || body.mcode, location1: p.location1 || body.location1,
-      code1: p.code1 || body.code1, price1: p.price1 || body.price1 || null, ui: p.ui || body.ui, costlast: cost
+      code1: p.code1 || body.code1, price1: p.price1 || body.price1 || null,
+      ui: p.ui || body.ui, ui1: p.ui || body.ui, costlast: cost
     }, ['new_product']));
     closeNewProductDlg();
     setEditMsg('apMsg', 'สร้างรหัส ' + p.bcode + ' แล้ว — เพิ่มเข้าบิลเรียบร้อย', true);
@@ -1409,7 +1422,7 @@ function unitPickHtml(ln, idx){
   const smallOn = current === ui1 || !current ? ' on' : '';
   const largeOn = current === ui2 ? ' on' : '';
   const stockHint = Number(ln.mtp) > 1
-    ? `<span class="unit-stock">= ${(Number(ln.received_qty||ln.bill_qty||0) * Number(ln.mtp)).toLocaleString('th-TH')} ${esc(ui1)}</span>`
+    ? `<span class="unit-stock">= ${(Number(ln.received_qty||ln.bill_qty||0) * Number(ln.mtp)).toLocaleString('th-TH')}${ui1 ? ' ' + esc(ui1) : ''}</span>`
     : '';
   return `<div class="unit-pick" role="group" aria-label="หน่วย ${esc(ln.bcode || '')}">
     <button type="button" class="unit${smallOn}" data-unit="${idx}" data-u="${esc(ui1)}">${esc(ui1)}</button>
@@ -1527,12 +1540,12 @@ function renderDraft(){
       ln.qty = Number(ln.bill_qty||0);
       if(!hasVariance(ln)) ln.variance_action = null;
       refreshVarianceCell(i);
-      /* pack unit: refresh "= N หน่วย" hint under the picker */
+      /* pack unit: refresh "= N <UI1>" hint under the picker (UI1 from PARTS9 only) */
       if((k === 'bill_qty' || k === 'received_qty') && Number(ln.mtp) > 1){
         const hint = inp.closest('tr') && inp.closest('tr').querySelector('.unit-stock');
         if(hint){
-          const ui1 = String(ln.ui1 || '').trim() || 'หน่วย';
-          hint.textContent = '= ' + (Number(ln.received_qty||ln.bill_qty||0) * Number(ln.mtp)).toLocaleString('th-TH') + ' ' + ui1;
+          const ui1 = String(ln.ui1 || '').trim();
+          hint.textContent = '= ' + (Number(ln.received_qty||ln.bill_qty||0) * Number(ln.mtp)).toLocaleString('th-TH') + (ui1 ? ' ' + ui1 : '');
         }
       }
     }
