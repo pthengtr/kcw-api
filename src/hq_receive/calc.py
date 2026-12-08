@@ -269,9 +269,14 @@ def compute_line(
         free_qty = max(0.0, _f(line.get("received_qty")) if line.get("received_qty") is not None else 0.0)
     received_qty = line.get("received_qty")
     received_qty = float(received_qty) if received_qty is not None else bill_qty
+    mtp = _f(line.get("mtp"))
+    if mtp <= 0:
+        mtp = 1.0
     stock_qty = bill_qty + free_qty
     if stock_qty <= 0:
         stock_qty = max(0.0, received_qty)
+    # Pack unit (UI2): convert to primary stock units for ทุน/หน่วย and ICMAS.
+    stock_qty = stock_qty * mtp
 
     cost = _f(line.get("cost"))
     has_vat = str(vat_mode or "").lower() not in {"non_vat", "nonvat", "none"}
@@ -325,6 +330,7 @@ def compute_line(
         "free_qty": free_qty,
         "received_qty": received_qty,
         "stock_qty": stock_qty,
+        "mtp": mtp,
         "base": base_net,
         "base_before_hdisc": base,
         "base_2dp": base_2dp,
@@ -431,6 +437,7 @@ def compute_totals(
             "free_qty": c["free_qty"],
             "received_qty": c["received_qty"],
             "stock_qty": c["stock_qty"],
+            "mtp": c["mtp"],
             "cost": round(c["unit_cost"], 4),
             "unit_cost": c["unit_cost"],
             "unit_cost_4dp": c["unit_cost_4dp"],

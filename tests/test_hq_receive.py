@@ -229,7 +229,7 @@ def test_product_search_decorates_hits_with_vendor_open_po_lines(monkeypatch):
 
     hits = [
         {"bcode": "A1", "descr": "no po", "prices": {"PRICE1": 10}, "costlast": 5.5, "ui1": "ชิ้น",
-         "photos": ["/p/a1.jpg"], "qtyoh2": 3},
+         "ui2": "ลัง", "mtp2": 10, "photos": ["/p/a1.jpg"], "qtyoh2": 3},
         {"bcode": "B2", "descr": "on po", "prices": {}, "costlast": None, "ui1": "ตัว", "photos": []},
     ]
     seen = {}
@@ -254,6 +254,7 @@ def test_product_search_decorates_hits_with_vendor_open_po_lines(monkeypatch):
     assert [l["iclow_id"] for l in b2["open_po_lines"]] == [7, 8] and b2["open_qty"] == 6
     assert a1["open_po_lines"] == [] and a1["costlast"] == 5.5 and a1["photo"] == "/p/a1.jpg"
     assert a1["price1"] == 10 and a1["ui"] == "ชิ้น"
+    assert a1["ui1"] == "ชิ้น" and a1["ui2"] == "ลัง" and a1["mtp2"] == 10
 
 
 def test_product_search_survives_open_line_failure_and_empty_query(monkeypatch):

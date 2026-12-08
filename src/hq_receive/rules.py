@@ -116,17 +116,61 @@ def line_free_qty(line: dict[str, Any]) -> float:
         return 0.0
 
 
-def line_stock_qty(line: dict[str, Any]) -> float:
-    """Physical stock qty posted = received (which already includes same-SKU free).
+def line_mtp(line: dict[str, Any]) -> float:
+    """Pack multiplier for the chosen line UI (1 = primary unit)."""
+    try:
+        mtp = float(line.get("mtp") or 0)
+    except (TypeError, ValueError):
+        mtp = 0.0
+    return mtp if mtp > 0 else 1.0
 
-    `free_qty` is the same-SKU free portion *of* `received_qty`
-    (23 buy + 1 free → received 24, free 1, stock 24 — not 25).
-    Fall back to bill + free when received was not yet bumped for the free.
-    """
+
+def pack_mtp(asked_ui: Any, product: dict[str, Any] | None) -> float:
+    """MTP for a chosen UI against ICMAS packs. UI2 uses MTP2; UI1/unknown → 1."""
+    card = product or {}
+    asked = str(asked_ui or "").strip()
+    ui2 = str(card.get("UI2") or card.get("ui2") or "").strip()
+    try:
+        mtp2 = float(card.get("MTP2") or card.get("mtp2") or 0)
+    except (TypeError, ValueError):
+        mtp2 = 0.0
+    if asked and ui2 and asked == ui2 and mtp2 > 1:
+        return mtp2
+    return 1.0
+
+
+def resolve_line_mtp(line: dict[str, Any], product: dict[str, Any] | None = None) -> float:
+    """Prefer live ICMAS pack factor for the line UI; fall back to keyed ``mtp``."""
+    asked = str(line.get("ui") or "").strip()
+    if product is not None:
+        ui1 = str(
+            product.get("UI1") or product.get("ui1") or product.get("ui") or ""
+        ).strip()
+        pack = pack_mtp(asked, product)
+        if pack > 1:
+            return pack
+        if asked and ui1 and asked == ui1:
+            return 1.0
+    return line_mtp(line)
+
+
+def line_ui_qty(line: dict[str, Any]) -> float:
+    """Qty in the chosen line unit (before MTP → primary stock units)."""
     received = line_received_qty(line)
     if received <= 0:
         return 0.0
     return max(received, line_bill_qty(line) + line_free_qty(line))
+
+
+def line_stock_qty(line: dict[str, Any]) -> float:
+    """Physical stock qty posted = received × MTP (primary / UI1 units).
+
+    `free_qty` is the same-SKU free portion *of* `received_qty`
+    (23 buy + 1 free → received 24, free 1, stock 24 — not 25).
+    Fall back to bill + free when received was not yet bumped for the free.
+    Pack units (e.g. ลัง with MTP2=10) convert to primary stock via ``mtp``.
+    """
+    return line_ui_qty(line) * line_mtp(line)
 
 
 def line_has_qty_variance(line: dict[str, Any]) -> bool:
@@ -172,15 +216,17 @@ def line_sticker_qty(line: dict[str, Any]) -> float:
 
     Strict v0.4 rule: received 0, held, or quarantined → 0 stickers.
     Never falls back to PI/bill qty (that printed on short/held goods).
+    Qty is in primary stock units (received × MTP).
     """
     if str(line.get("status") or "ok").lower() == "hold":
         return 0.0
+    mtp = line_mtp(line)
     if line.get("quarantine_qty") and float(line.get("quarantine_qty") or 0) > 0:
         received = line_received_qty(line)
         quarantine = float(line.get("quarantine_qty") or 0)
-        return max(0.0, received - quarantine)
+        return max(0.0, received - quarantine) * mtp
     received = line_received_qty(line)
-    return received if received > 0 else 0.0
+    return (received * mtp) if received > 0 else 0.0
 
 
 def assert_variance_resolved(receipt: dict[str, Any]) -> None:

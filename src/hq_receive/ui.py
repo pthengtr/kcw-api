@@ -103,6 +103,10 @@ dialog h3{margin:0 0 10px;font-size:16px}
 .copy-btn{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;background:transparent;color:var(--bronze);cursor:pointer}
 .copy-btn svg{width:14px;height:14px;pointer-events:none}
 .mini-btn{font-size:.76rem;padding:.28rem .5rem;line-height:1.2}
+.unit-pick{display:inline-flex;flex-wrap:nowrap;gap:4px;margin:0;align-items:center}
+.unit-pick button.unit{min-height:30px;border:1px solid #d0d5dd;background:#fff;border-radius:999px;padding:3px 9px;font-size:12px;font-weight:650;color:#334155}
+.unit-pick button.unit.on{background:var(--bronze);color:#fff;border-color:var(--bronze)}
+.unit-stock{display:block;margin-top:2px;font-size:11px;color:var(--muted);white-space:nowrap}
 /*__PRODUCT_FORM_CSS__*/
 .hist-wrap{overflow-x:auto}
 .hist-wrap td.nowrap{white-space:nowrap}
@@ -971,6 +975,8 @@ async function loadOpenPos(){
 function lineFromOpen(ln){
   const q = Number(ln.qty||0);
   const cost = Number(ln.cost || ln.costlast || 0);
+  const pack = packFields(ln);
+  const ui = String(ln.ui || pack.ui1 || '').trim();
   return {
     iclow_id: ln.iclow_id, bcode: ln.bcode, descr: ln.descr || '',
     brand: ln.brand || '', model: ln.model || '',
@@ -978,7 +984,8 @@ function lineFromOpen(ln){
     photo: ln.photo || '', location1: ln.location1 || '', code1: ln.code1 || '',
     price1: ln.price1 != null ? Number(ln.price1) : null,
     qty: q, bill_qty: q, received_qty: q, open_qty: q, variance_action: null,
-    ui: ln.ui || '', cost: cost, po_cost: cost,
+    ui, ui1: pack.ui1, ui2: pack.ui2, mtp2: pack.mtp2, mtp: mtpForUi({...pack, ui}, ui),
+    cost: cost, po_cost: cost,
     bill_price: null, line_total: null, drv: 'price', disc_type: 'pct', disc_value: 0, price_auto: cost > 0,
     po_docno: ln.hq_po_docno || ln.docno || '', status: 'ok', flags: [],
     selected: true, verified: false, po_seq: null
@@ -1059,15 +1066,40 @@ function beginNewBillIfConfirmed(){
   resetConfirmedState();
   resetBillFields();
 }
+function packFields(p){
+  const ui1 = String(p.ui1 || p.ui || '').trim();
+  const ui2 = String(p.ui2 || '').trim();
+  const mtp2 = Number(p.mtp2);
+  return {
+    ui1,
+    ui2,
+    mtp2: (mtp2 > 1 && ui2 && ui2 !== ui1) ? mtp2 : null,
+  };
+}
+function mtpForUi(ln, ui){
+  const asked = String(ui || ln.ui || '').trim();
+  const ui2 = String(ln.ui2 || '').trim();
+  const mtp2 = Number(ln.mtp2);
+  if(asked && ui2 && asked === ui2 && mtp2 > 1) return mtp2;
+  return 1;
+}
+function ensureLinePack(ln){
+  if(ln.ui1 == null && ln.ui) ln.ui1 = ln.ui;
+  if(!(Number(ln.mtp) > 0)) ln.mtp = mtpForUi(ln, ln.ui);
+  return ln;
+}
 function lineFromProduct(p, flags){
   const cost = Number(p.costlast || p.cost || 0) || 0;   /* latest cost, shown as the price hint */
+  const pack = packFields(p);
+  const ui = pack.ui1 || p.ui || 'ชิ้น';
   return {
     iclow_id: null, bcode: p.bcode, descr: p.descr || '',
     brand: p.brand || '', model: p.model || '', pcode: p.pcode || '', mcode: p.mcode || '',
     photo: p.photo || '', location1: p.location1 || '', code1: p.code1 || '',
     price1: p.price1 != null && p.price1 !== '' ? Number(p.price1) : null,
     qty: 1, bill_qty: 1, received_qty: 1, open_qty: null, variance_action: null,
-    ui: p.ui || 'ชิ้น', cost: cost, po_cost: cost,
+    ui, ui1: pack.ui1, ui2: pack.ui2, mtp2: pack.mtp2, mtp: mtpForUi(pack, ui),
+    cost: cost, po_cost: cost,
     bill_price: null, line_total: null, drv: 'price', disc_type: 'pct', disc_value: 0, price_auto: cost > 0,
     po_docno: '', status: 'ok', flags: flags || [], manual: true,
     selected: true, verified: false, po_seq: null
@@ -1347,20 +1379,76 @@ const STATUS_LABEL = {ok:'ครบ'};
 
 /* ราคา/หน่วย เริ่มต้น = ทุนล่าสุด (ทุนหลังหักส่วนลดแล้ว, ไม่รวม VAT) ปรับตามรูปแบบ VAT ของบิล:
    บิลรวม VAT → ทุน × 1.07 ; แยก VAT / Non-VAT → ทุนตรง ๆ ไม่ดึงส่วนลดเดิมมาหักซ้ำ
+   หน่วยใหญ่ (MTP>1) คูณอัตราแปลงให้เป็นราคาต่อหน่วยที่เลือก
    เติมเฉพาะช่องที่พนักงานยังไม่ได้กรอก (price_auto) — แก้ราคา/ยอดแล้วจะไม่ถูกเขียนทับ */
-function autoPriceFor(cost){
+function autoPriceFor(cost, mtp){
   const c = Number(cost || 0);
   if(!(c > 0)) return null;
+  const factor = Number(mtp) > 1 ? Number(mtp) : 1;
   const f = vatModeValue() === 'inclusive' ? 1.07 : 1;
-  return Math.round(c * f * 10000) / 10000;
+  return Math.round(c * factor * f * 10000) / 10000;
 }
 function applyAutoPrices(){
   state.draftLines.forEach(ln=>{
+    ensureLinePack(ln);
     if(!ln.price_auto) return;
     if(ln.drv !== 'price' || ln.line_total != null){ ln.price_auto = false; return; }
-    ln.bill_price = autoPriceFor(ln.po_cost);
+    ln.bill_price = autoPriceFor(ln.po_cost, ln.mtp);
     if(ln.bill_price == null) ln.price_auto = false;
   });
+}
+function unitPickHtml(ln, idx){
+  ensureLinePack(ln);
+  const ui1 = String(ln.ui1 || ln.ui || '').trim();
+  const ui2 = String(ln.ui2 || '').trim();
+  const mtp2 = Number(ln.mtp2);
+  const current = String(ln.ui || ui1 || '').trim();
+  if(!ui1 || !ui2 || !(mtp2 > 1) || ui1 === ui2){
+    return `<span>${esc(current || '—')}</span>`;
+  }
+  const smallOn = current === ui1 || !current ? ' on' : '';
+  const largeOn = current === ui2 ? ' on' : '';
+  const stockHint = Number(ln.mtp) > 1
+    ? `<span class="unit-stock">= ${(Number(ln.received_qty||ln.bill_qty||0) * Number(ln.mtp)).toLocaleString('th-TH')} ${esc(ui1)}</span>`
+    : '';
+  return `<div class="unit-pick" role="group" aria-label="หน่วย ${esc(ln.bcode || '')}">
+    <button type="button" class="unit${smallOn}" data-unit="${idx}" data-u="${esc(ui1)}">${esc(ui1)}</button>
+    <button type="button" class="unit${largeOn}" data-unit="${idx}" data-u="${esc(ui2)}">${esc(ui2)} ×${esc(String(mtp2))}</button>
+  </div>${stockHint}`;
+}
+function setLineUnit(idx, ui){
+  const ln = state.draftLines[idx];
+  if(!ln) return;
+  ensureLinePack(ln);
+  const next = String(ui || '').trim();
+  if(!next || next === String(ln.ui || '').trim()) return;
+  const oldMtp = Number(ln.mtp) > 0 ? Number(ln.mtp) : 1;
+  const newMtp = mtpForUi(ln, next);
+  if(!(newMtp > 0) || newMtp === oldMtp && next === ln.ui) return;
+  /* Keep primary stock constant when switching หน่วย ↔ ลัง. */
+  const scale = oldMtp / newMtp;
+  const convert = (v)=>{
+    const n = Number(v);
+    if(!Number.isFinite(n)) return v;
+    const x = n * scale;
+    return Math.abs(x - Math.round(x)) < 1e-9 ? Math.round(x) : Math.round(x * 10000) / 10000;
+  };
+  ln.ui = next;
+  ln.mtp = newMtp;
+  ln.bill_qty = convert(ln.bill_qty);
+  ln.received_qty = convert(ln.received_qty);
+  ln.qty = ln.bill_qty;
+  if(ln.open_qty != null) ln.open_qty = convert(ln.open_qty);
+  if(ln.free_qty) ln.free_qty = convert(ln.free_qty);
+  if(ln.drv === 'price' && ln.bill_price != null){
+    ln.bill_price = Math.round(Number(ln.bill_price) * (newMtp / oldMtp) * 10000) / 10000;
+    ln.price_auto = false;
+  }
+  ln.verified = true;
+  if(ln.status === 'mismatch') ln.status = 'ok';
+  state.acceptRounding = false;
+  renderDraft();
+  userChanged();
 }
 function vatBasisChanged(){
   syncDocType();
@@ -1411,7 +1499,7 @@ function renderDraft(){
       </td>
       <td class="num"><input data-k="bill_qty" data-i="${idx}" type="text" inputmode="decimal" value="${ln.bill_qty}"/></td>
       <td class="num"><input data-k="received_qty" data-i="${idx}" type="text" inputmode="decimal" value="${ln.received_qty}"/></td>
-      <td>${esc(ln.ui||'')}</td>
+      <td>${unitPickHtml(ln, idx)}</td>
       <td class="num"><input data-k="bill_price" data-i="${idx}" type="text" inputmode="decimal" placeholder="${esc(ph)}" value="${priceVal}"/></td>
       <td class="num"><input data-k="disc_value" data-i="${idx}" type="text" inputmode="decimal" style="width:5rem" title="ส่วนลดหลายขั้น เช่น 1+0.50 หรือ 10+5+2 (เลือก %)" value="${esc(String(ln.disc_value||0))}"/>
         <select data-k="disc_type" data-i="${idx}" style="padding:6px 4px;border-radius:8px"><option value="baht" ${ln.disc_type==='baht'?'selected':''}>฿</option><option value="pct" ${ln.disc_type==='pct'?'selected':''}>%</option></select></td>
@@ -1439,6 +1527,14 @@ function renderDraft(){
       ln.qty = Number(ln.bill_qty||0);
       if(!hasVariance(ln)) ln.variance_action = null;
       refreshVarianceCell(i);
+      /* pack unit: refresh "= N หน่วย" hint under the picker */
+      if((k === 'bill_qty' || k === 'received_qty') && Number(ln.mtp) > 1){
+        const hint = inp.closest('tr') && inp.closest('tr').querySelector('.unit-stock');
+        if(hint){
+          const ui1 = String(ln.ui1 || '').trim() || 'หน่วย';
+          hint.textContent = '= ' + (Number(ln.received_qty||ln.bill_qty||0) * Number(ln.mtp)).toLocaleString('th-TH') + ' ' + ui1;
+        }
+      }
     }
     if(REVIEW_KEYS.has(k)) ln.verified = true;
     if(ln.status==='mismatch') ln.status='ok';
@@ -1460,6 +1556,9 @@ function renderDraft(){
   };
   body.querySelectorAll('input[data-k]').forEach(inp=> inp.addEventListener('input', ()=> onEdit(inp)));
   body.querySelectorAll('select[data-k]').forEach(sel=> sel.addEventListener('change', ()=> onEdit(sel)));
+  body.querySelectorAll('button[data-unit]').forEach(btn=>{
+    btn.addEventListener('click', ()=> setLineUnit(Number(btn.dataset.unit), btn.dataset.u));
+  });
   body.querySelectorAll('input[data-sel]').forEach(cb=>{
     cb.addEventListener('change', ()=>{
       state.draftLines[Number(cb.dataset.sel)].selected = cb.checked;
@@ -1908,9 +2007,13 @@ function lineFromReceipt(r, ln){
   const discText = ln.line_discount_text ? String(ln.line_discount_text) : '';
   const discValue = ln.line_discount_value != null ? ln.line_discount_value : (ln.discount || 0);
   const billQty = ln.bill_qty != null ? Number(ln.bill_qty) : Number(ln.qty||0);
+  const pack = packFields(ln);
+  const ui = String(ln.ui || pack.ui1 || '').trim();
+  const mtp = Number(ln.mtp) > 0 ? Number(ln.mtp) : mtpForUi({...pack, ui}, ui);
   return {
     line_no: ln.line_no, iclow_id: ln.iclow_id || null, bcode: ln.bcode, descr: ln.descr || '',
-    ui: ln.ui || '', qty: billQty, bill_qty: billQty,
+    ui, ui1: pack.ui1, ui2: pack.ui2, mtp2: pack.mtp2, mtp,
+    qty: billQty, bill_qty: billQty,
     received_qty: ln.received_qty != null ? Number(ln.received_qty) : billQty,
     free_qty: Number(ln.free_qty||0), quarantine_qty: Number(ln.quarantine_qty||0),
     po_close_remaining: !!ln.po_close_remaining, is_free_separate: !!ln.is_free_separate,

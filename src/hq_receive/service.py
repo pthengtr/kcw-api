@@ -57,6 +57,33 @@ def _line_amount(line: dict[str, Any]) -> float:
     return max(0.0, qty * cost - discount)
 
 
+def _line_mtp_value(raw: dict[str, Any]) -> float:
+    try:
+        mtp = float(raw.get("mtp") or 0)
+    except (TypeError, ValueError):
+        mtp = 0.0
+    if mtp > 0:
+        return mtp
+    # Infer from keyed pack fields when the client sent UI2 without mtp.
+    ui = str(raw.get("ui") or "").strip()
+    ui2 = str(raw.get("ui2") or "").strip()
+    try:
+        mtp2 = float(raw.get("mtp2") or 0)
+    except (TypeError, ValueError):
+        mtp2 = 0.0
+    if ui and ui2 and ui == ui2 and mtp2 > 1:
+        return mtp2
+    return 1.0
+
+
+def _optional_mtp2(raw: dict[str, Any]) -> float | None:
+    try:
+        mtp2 = float(raw.get("mtp2")) if raw.get("mtp2") is not None else None
+    except (TypeError, ValueError):
+        return None
+    return mtp2 if mtp2 and mtp2 > 0 else None
+
+
 def _normalize_line(
     raw: dict[str, Any], *, index: int = 0, vat_mode: str = "inclusive"
 ) -> dict[str, Any] | None:
@@ -89,6 +116,7 @@ def _normalize_line(
         "qty": bill_qty if bill_qty > 0 else received_qty,
         "variance_action": action,
         "ui": raw.get("ui") or "",
+        "mtp": _line_mtp_value(raw),
         "cost": float(raw.get("cost") or 0),
         "discount": float(raw.get("discount") or 0),
         "line_discount_type": str(raw.get("line_discount_type") or ""),
@@ -107,6 +135,15 @@ def _normalize_line(
         "match_score": raw.get("match_score"),
         "flags": list(raw.get("flags") or []),
     }
+    ui1 = str(raw.get("ui1") or "").strip()
+    ui2 = str(raw.get("ui2") or "").strip()
+    mtp2 = _optional_mtp2(raw)
+    if ui1:
+        row["ui1"] = ui1
+    if ui2:
+        row["ui2"] = ui2
+    if mtp2 is not None:
+        row["mtp2"] = mtp2
     # Bill-style entry (price/unit or line total, after line discount) is
     # resolved by the calc engine and stored as the bill-basis line total so
     # re-running the calc at confirm time reproduces the same money.
@@ -188,9 +225,10 @@ def _totals(lines: list[dict[str, Any]], payload: dict[str, Any]) -> dict[str, f
                 "line_vat_2dp": cl.get("line_vat_2dp"),
                 "line_total_2dp": cl.get("line_total_2dp"),
                 "stock_qty": cl.get("stock_qty"),
+                "mtp": cl.get("mtp", lines[i].get("mtp", 1)),
                 "amount": cl.get("amount", lines[i].get("amount", 0)),
             })
-            # Canonical cost for PIDET.PRICE is the blended unit cost (4dp).
+            # Canonical cost for ICMAS.COSTLAST is the blended primary-unit cost (4dp).
             if cl.get("unit_cost_4dp"):
                 lines[i]["cost"] = float(cl["unit_cost_4dp"])
     return {
@@ -243,6 +281,7 @@ def calc_payload(payload: dict[str, Any]) -> dict[str, Any]:
             "line_discount_amount": cl.get("line_discount_amount"),
             "unit_cost_4dp": cl.get("unit_cost_4dp"),
             "stock_qty": cl.get("stock_qty"),
+            "mtp": cl.get("mtp"),
         }
     bill_net = _opt_float(payload.get("bill_net"))
     net = float(calc.get("net") or 0)

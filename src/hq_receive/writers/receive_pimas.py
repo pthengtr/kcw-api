@@ -30,7 +30,9 @@ from src.hq_receive.rules import (
     assert_confirmable,
     line_free_qty,
     line_received_qty,
+    line_stock_qty,
     qty_tolerance,
+    resolve_line_mtp,
 )
 from src.hq_receive.writers.credit_note_pimas import insert_credit_note, plan_credit_note
 from src.transfer.writers._engine import (
@@ -135,6 +137,27 @@ def _money(line: dict[str, Any]) -> tuple[float, float, float]:
     if amount <= 0:
         amount = max(0.0, qty * cost - discount)
     return qty, cost, amount
+
+
+def _pidet_ui_mtp_price(
+    line: dict[str, Any], product: dict[str, Any]
+) -> tuple[str, float, float]:
+    """PIDET UI/MTP and PRICE for the chosen pack. COSTLAST stays per primary unit."""
+    ui = (line.get("ui") or product.get("UI1") or "unit")[:10]
+    mtp = resolve_line_mtp(line, product)
+    unit_cost = float(line.get("cost") or 0)
+    # PRICE is per the line UI (pack price when MTP>1); ICMAS.COSTLAST uses unit_cost.
+    price = round(unit_cost * mtp, 4) if mtp > 1 else unit_cost
+    return ui, mtp, price
+
+
+def _apply_resolved_mtp(line: dict[str, Any], product: dict[str, Any]) -> dict[str, Any]:
+    """Stamp resolved MTP onto a working copy so stock_qty uses the pack factor."""
+    out = dict(line)
+    out["mtp"] = resolve_line_mtp(line, product)
+    if not out.get("ui"):
+        out["ui"] = str(product.get("UI1") or "").strip()
+    return out
 
 
 def _apply_iclow_receive(
@@ -495,13 +518,13 @@ def post_vendor_receive(
             for i, line in enumerate(plan["lines"], start=1):
                 bcode = str(line.get("bcode") or "").strip()
                 qty, cost, amount = _money(line)
-                # v0.4: stock bumps by received (incl. same-SKU free), not PI bill qty.
-                from src.hq_receive.rules import line_stock_qty as _stock_qty
-
-                stock_qty = _stock_qty(line)
-                if stock_qty <= 0:
-                    stock_qty = qty
                 product = _fetch_icmas_row(conn, bcode) or {}
+                working = _apply_resolved_mtp(line, product)
+                # v0.4: stock bumps by received (incl. same-SKU free) × MTP.
+                stock_qty = line_stock_qty(working)
+                if stock_qty <= 0:
+                    stock_qty = qty * float(working.get("mtp") or 1)
+                ui, mtp, price = _pidet_ui_mtp_price(working, product)
                 line_vat = 7.0 if is_vat_bill else 0.0
                 conn.execute(
                     pidet_insert,
@@ -518,16 +541,16 @@ def post_vendor_receive(
                         "location1": str(product.get("LOCATION1") or "")[:10] or None,
                         "isvat": "Y" if is_vat_bill else "N",
                         "qty": qty,
-                        "ui": (line.get("ui") or product.get("UI1") or "unit")[:10],
-                        "mtp": 1.0,
-                        "price": cost,
-                        "xprice": cost,
+                        "ui": ui,
+                        "mtp": mtp,
+                        "price": price,
+                        "xprice": price,
                         "vat": line_vat,
                         "amount": amount,
                     },
                 )
                 new_qty = float(product.get("QTYOH2") or 0) + stock_qty
-                # COSTLAST tracks the last blended unit cost; never 0.
+                # COSTLAST tracks the last blended unit cost (primary UI); never 0.
                 new_cost = cost if cost > 0 else None
                 try:
                     conn.execute(qtyoh2_update, {"qty": new_qty, "bcode": bcode, "cost": new_cost})
@@ -543,7 +566,7 @@ def post_vendor_receive(
                     _apply_iclow_receive(
                         conn,
                         iclow_id=int(iclow_id),
-                        line=line,
+                        line=working,
                         rcvdno=billno[:40],
                         rcvddate=billdate,
                     )

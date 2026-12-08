@@ -95,6 +95,39 @@ def test_unit_cost_not_divisible_keeps_document_exact():
     assert (out["beforetax"], out["vat"], out["net"]) == (934.58, 65.42, 1000.0)
 
 
+def test_pack_unit_converts_stock_and_primary_unit_cost():
+    # 21050343-style: 2 ลัง × MTP 10, 500 บาท/ลัง exclusive → stock 20, ทุน/หน่วย 50
+    out = calc_payload({
+        "vat_mode": "exclusive",
+        "lines": [_line(
+            bcode="21050343", bill_qty=2, received_qty=2, bill_price=500,
+            ui="ลัง", ui1="หน่วย", ui2="ลัง", mtp2=10, mtp=10,
+        )],
+    })
+    ln = out["lines"][0]
+    assert ln["mtp"] == 10
+    assert ln["stock_qty"] == 20
+    assert ln["unit_cost_4dp"] == 50.0
+    assert out["beforetax"] == 1000.0
+    assert out["vat"] == 70.0
+    assert out["net"] == 1070.0
+
+
+def test_pack_unit_inclusive_free_blends_over_primary_stock():
+    # 1 ลัง + same-SKU free counted in received: bill 1, free 0, received 1, mtp 10
+    # 1070 inc-VAT / 1.07 / 10 = 100 per หน่วย
+    out = calc_payload({
+        "vat_mode": "inclusive",
+        "lines": [_line(
+            bill_qty=1, received_qty=1, bill_price=1070,
+            ui="ลัง", mtp=10,
+        )],
+    })
+    assert out["lines"][0]["stock_qty"] == 10
+    assert out["lines"][0]["unit_cost_4dp"] == 100.0
+    assert out["net"] == 1070.0
+
+
 def test_rounding_adjust_only_within_satang_limit():
     base = {"vat_mode": "inclusive", "header_discount_type": "pct", "header_discount_value": 10,
             "lines": [_line(bill_qty=5, received_qty=5, bill_price=153)]}
@@ -237,7 +270,8 @@ def test_calc_endpoint_and_page_markup(monkeypatch):
                    "ยอดสุทธิตามบิลบริษัท", "ไปพิมพ์บาร์โค้ด", "ราคา/หน่วย",
                    "มีใบกำกับภาษีครบ", "รับของก่อน", "บิลไม่มีภาษีมูลค่าเพิ่ม",
                    "validateVendorBillHeader", "field-invalid", "vendorBillnoErr",
-                   "กรุณากรอกเลขที่บิลเจ้าหนี้", "กรุณากรอกวันที่บิล", "กรุณากรอกเลขที่ใบส่งของ"):
+                   "กรุณากรอกเลขที่บิลเจ้าหนี้", "กรุณากรอกวันที่บิล", "กรุณากรอกเลขที่ใบส่งของ",
+                   "unitPickHtml", "setLineUnit", "mtpForUi", "unit-pick"):
         assert needle in html
     assert "#8B632F" in html
     res = client.post("/hq-receive/api/calc", json={

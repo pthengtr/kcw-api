@@ -13,7 +13,7 @@ from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.docno import cn_prefix, format_cn
 from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.legacy_text import ACCTNAME_LEN, SALE_LEN, clean_text, legacy_staff_name
-from src.hq_receive.rules import credit_note_lines, qty_tolerance
+from src.hq_receive.rules import credit_note_lines, qty_tolerance, resolve_line_mtp
 from src.transfer.writers._engine import (
     _fetch_icmas_row,
     transfer_write_permission_hint,
@@ -281,6 +281,10 @@ def insert_credit_note(
         amount = -abs(amount_pos)
         line_vat = -round(abs(amount_pos) * 0.07, 2) if is_vat else 0.0
         product = _fetch_icmas_row(conn, bcode) or {}
+        ui = (line.get("ui") or product.get("UI1") or "unit")[:10]
+        mtp = resolve_line_mtp({**line, "ui": ui}, product)
+        price = round(cost * mtp, 4) if mtp > 1 else cost
+        stock_delta = qty * mtp
         conn.execute(
             pidet_insert,
             {
@@ -296,15 +300,15 @@ def insert_credit_note(
                 "location1": str(product.get("LOCATION1") or "")[:10] or None,
                 "isvat": "Y" if is_vat else "N",
                 "qty": qty,
-                "ui": (line.get("ui") or product.get("UI1") or "unit")[:10],
-                "mtp": 1.0,
-                "price": cost,
-                "xprice": cost,
+                "ui": ui,
+                "mtp": mtp,
+                "price": price,
+                "xprice": price,
                 "vat": line_vat,
                 "amount": amount,
             },
         )
-        new_qty = float(product.get("QTYOH2") or 0) + qty
+        new_qty = float(product.get("QTYOH2") or 0) + stock_delta
         conn.execute(qtyoh2_update, {"qty": new_qty, "bcode": bcode})
 
     # Remark line (reason) — matches live KCCN style.

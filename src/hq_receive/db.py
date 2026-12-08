@@ -183,6 +183,13 @@ def _line_row(receipt_id: str, line_no: int, line: dict[str, Any]) -> dict[str, 
     # bills without it keep working before the column exists.
     if line.get("line_discount_text"):
         row["line_discount_text"] = str(line["line_discount_text"])
+    # Pack MTP (UI2); only sent when > 1 so UI1-only bills work before migration.
+    try:
+        mtp = float(line.get("mtp") or 0)
+    except (TypeError, ValueError):
+        mtp = 0.0
+    if mtp > 1:
+        row["mtp"] = mtp
     return row
 
 
