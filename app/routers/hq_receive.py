@@ -23,6 +23,7 @@ from src.hq_receive.service import (
     confirm_receipt,
     create_draft,
     create_product_payload,
+    credit_note_detail_payload,
     credit_notes_payload,
     discrepancies_payload,
     extract_invoice,
@@ -35,6 +36,7 @@ from src.hq_receive.service import (
     open_lines_payload,
     open_pos_payload,
     open_vendors_payload,
+    print_credit_note_html,
     return_goods,
     save_draft,
     sticker_config,
@@ -557,6 +559,32 @@ def api_credit_notes(request: Request, status: str = "", limit: int = 80):
         )
     except Exception as exc:
         return _err(exc)
+
+
+@router.get("/api/credit-notes/{credit_note_id}")
+def api_credit_note_detail(request: Request, credit_note_id: str):
+    """Lazy CN detail for รอจัดการ — read-only (no bill/status/stock/AP side effects)."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return credit_note_detail_payload(credit_note_id)
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.get("/print/credit-note/{credit_note_id}", response_class=HTMLResponse)
+def print_credit_note(request: Request, credit_note_id: str):
+    """Print KCCN/7KCCN HTML. Does not create bills or change CN/receipt status."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return HTMLResponse(print_credit_note_html(credit_note_id))
+    except Exception as exc:
+        if isinstance(exc, HqReceiveError):
+            return HTMLResponse(f"<h1>{exc.message}</h1>", status_code=400)
+        return HTMLResponse(f"<h1>{exc}</h1>", status_code=500)
 
 
 @router.post("/api/credit-notes/{credit_note_id}/vendor-doc")

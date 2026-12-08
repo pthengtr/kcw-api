@@ -156,7 +156,10 @@ def queue_payload(*, status: str = "open") -> dict[str, Any]:
                       "payload": {"cn_billno": cn.get("cn_billno"), "is_vat": cn.get("is_vat"),
                                   "aftertax": cn.get("aftertax"),
                                   "source_pimas_billno": cn.get("source_pimas_billno"),
-                                  "vendor": cn.get("vendor_name") or cn.get("vendor_acctno")},
+                                  "vendor": cn.get("vendor_name") or cn.get("vendor_acctno"),
+                                  "cn_kind": cn.get("kind") or "shortfall",
+                                  "cn_status": cn.get("status"),
+                                  "reason": cn.get("reason")},
                       "created_at": cn.get("created_at")})
     # A follow-up already linked to a listed credit note is the same job — show once.
     items = [
