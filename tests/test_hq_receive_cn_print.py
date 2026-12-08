@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.hq_receive import db, db_v2, service
+from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.sheets.credit_note import (
     credit_note_summary,
     document_title,
@@ -169,5 +170,27 @@ def test_ui_queue_has_cn_view_and_print_controls():
         "/print/credit-note/",
         "toggleCnDetail",
         "renderCnDetailHtml",
+        "renderReturnHistory",
     ):
         assert needle in html
+    # History returns also wire the same view/print controls.
+    assert html.count("data-cn-view") >= 3
+    assert html.count("data-cn-print") >= 3
+
+
+def test_save_credit_note_raises_when_supabase_insert_fails(memory, monkeypatch):
+    """Persistence must not silently fall back to process memory (queue would empty on restart)."""
+    monkeypatch.setattr(db, "_use_memory", lambda: False)
+
+    class _Boom:
+        def insert(self, *_a, **_k):
+            raise RuntimeError("column kind does not exist")
+
+        def execute(self):
+            raise RuntimeError("column kind does not exist")
+
+    monkeypatch.setattr(db, "get_hq_receive_supabase_client", lambda: object())
+    monkeypatch.setattr(db, "_table", lambda *_a, **_k: _Boom())
+    with pytest.raises(HqReceiveError) as ei:
+        db.save_credit_note(_cn(credit_note_id="cn-persist-fail"))
+    assert ei.value.code == "credit_note_persist"
