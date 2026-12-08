@@ -47,6 +47,11 @@ def test_rich_menu_message_actions_match_handlers():
     assert companion is not None
     assert companion.id == "companion"
     assert companion.label == "ไทเกอร์เพย์"
+    # Search tile display name matches catalog / page headers (not "ค้นหา PARTS9").
+    assert areas[2]["action"]["label"] == "ค้นหา"
+    p9 = get_service("parts9-explorer")
+    assert p9 is not None
+    assert p9.label == "ค้นหา"
 
 
 def test_rich_menu_geometry_is_line_full_size_3x2():

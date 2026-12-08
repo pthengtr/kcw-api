@@ -38,7 +38,7 @@ assert HEADER_H + ROW_H * 2 == H
 CELLS = [
     {"title": "Tiger Pay", "icon": "pay", "color": "wine"},
     {"title": "เช็คสต็อก", "icon": "boxes", "color": "navy"},
-    {"title": "ค้นหา PARTS9", "icon": "search", "color": "navy"},
+    {"title": "ค้นหา", "icon": "search", "color": "navy"},
     {"title": "โอนสินค้า", "icon": "transfer", "color": "navy"},
     {"title": "รับชำระลูกหนี้", "icon": "ar", "color": "wine"},
     {"title": "บริการทั้งหมด", "icon": "apps", "color": "navy"},
