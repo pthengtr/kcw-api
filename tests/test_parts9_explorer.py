@@ -3,6 +3,7 @@ from datetime import date
 
 from src.handlers.explorer_entry import is_explorer_command
 from src.parts9_explorer.cost_access import (
+    can_delete_explorer_product,
     can_see_explorer_cost,
     redact_insight,
     redact_movement,
@@ -1107,6 +1108,29 @@ def test_only_admin_and_exec_see_explorer_cost(monkeypatch):
     assert can_see_explorer_cost("") is False
 
 
+def test_only_admin_can_delete_explorer_product(monkeypatch):
+    groups = {"Uadmin": "admin", "Uexec": "exec", "Ustaff": "staff"}
+
+    def fake_access(_engine, uid):
+        return {"access_group": groups.get(uid, "")}
+
+    monkeypatch.setattr("src.access.helper.get_line_access", fake_access)
+    monkeypatch.setattr("src.db.engine.get_engine", lambda: object())
+    assert can_delete_explorer_product("Uadmin") is True
+    assert can_delete_explorer_product("Uexec") is False
+    assert can_delete_explorer_product("Ustaff") is False
+    assert can_delete_explorer_product("tailscale") is False
+    assert "const CAN_DELETE_PRODUCT = false" in page(
+        user_name="t", site="hq", probes={"hq": {"ok": True}, "syp": {}}, can_delete_product=False
+    )
+    assert "const CAN_DELETE_PRODUCT = true" in page(
+        user_name="t", site="hq", probes={"hq": {"ok": True}, "syp": {}}, can_delete_product=True
+    )
+    assert "ลบรหัสสินค้า" in page(
+        user_name="t", site="hq", probes={"hq": {"ok": True}, "syp": {}}, can_delete_product=True
+    )
+
+
 def test_redact_removes_cost_and_keeps_selling_price():
     insight = redact_insight(
         {
@@ -2206,3 +2230,154 @@ def test_syp_edit_extras_check_uses_hq_part_numbers(monkeypatch):
     )
     out = writes.update_product_from_explorer("1501", {"extra_numbers": ["A1"]}, site="syp")
     assert seen["site"] == "hq" and out["extra_numbers"] == ["A1"]
+
+
+class _DeleteProbeConn:
+    def __init__(self, *, exists=True, qtyoh2=0.0, tx=None, descr="x"):
+        self.exists = exists
+        self.qtyoh2 = qtyoh2
+        self.tx = tx or {}
+        self.descr = descr
+        self._sql = ""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=None):
+        self._sql = str(sql)
+        upper = self._sql.upper()
+        if "FROM DBO.ICMAS" in upper and "COUNT" not in upper:
+            if not self.exists:
+                return _DeleteProbeResult(None)
+            return _DeleteProbeResult(
+                {"BCODE": params["bcode"], "QTYOH2": self.qtyoh2, "DESCR": self.descr}
+            )
+        for table in ("SIDET", "PIDET", "PODET", "ICLOW"):
+            if f"FROM DBO.{table}" in upper:
+                return _DeleteProbeResult({"N": int(self.tx.get(table.lower(), 0))})
+        raise AssertionError(f"unexpected sql: {self._sql}")
+
+
+class _DeleteProbeResult:
+    def __init__(self, row):
+        self._row = row
+
+    def mappings(self):
+        return self
+
+    def first(self):
+        return self._row
+
+
+class _DeleteWriteConn:
+    def __init__(self, *, rowcount=1):
+        self.rowcount = rowcount
+        self.deleted = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def begin(self):
+        return self
+
+    def execute(self, sql, params=None):
+        assert "DELETE FROM DBO.ICMAS" in str(sql).upper()
+        self.deleted = True
+
+        class _R:
+            rowcount = self.rowcount
+
+        return _R()
+
+
+def test_probe_product_delete_blocks_stock_and_history(monkeypatch):
+    from src.parts9_explorer import writes
+
+    engines = {
+        "hq": type("E", (), {"connect": lambda self: _DeleteProbeConn(qtyoh2=2)})(),
+        "syp": type("E", (), {"connect": lambda self: _DeleteProbeConn(exists=False)})(),
+    }
+    monkeypatch.setattr(
+        "src.parts9_explorer.db.get_site_engine", lambda site: engines[site]
+    )
+    out = writes.probe_product_delete("30053286")
+    assert out["can_delete"] is False
+    assert any("สต็อก" in b for b in out["blockers"])
+
+    engines["hq"] = type(
+        "E", (), {"connect": lambda self: _DeleteProbeConn(qtyoh2=0, tx={"sidet": 1})}
+    )()
+    out = writes.probe_product_delete("30053286")
+    assert out["can_delete"] is False
+    assert any("ประวัติ" in b for b in out["blockers"])
+
+
+def test_probe_product_delete_allows_clean_unused_code(monkeypatch):
+    from src.parts9_explorer import writes
+
+    engines = {
+        "hq": type("E", (), {"connect": lambda self: _DeleteProbeConn(qtyoh2=0)})(),
+        "syp": type("E", (), {"connect": lambda self: _DeleteProbeConn(exists=False)})(),
+    }
+    monkeypatch.setattr(
+        "src.parts9_explorer.db.get_site_engine", lambda site: engines[site]
+    )
+    out = writes.probe_product_delete("30053286")
+    assert out["can_delete"] is True
+    assert out["blockers"] == []
+    assert out["sites"]["hq"]["exists"] is True
+    assert out["sites"]["syp"]["exists"] is False
+
+
+def test_delete_product_from_explorer_removes_clean_code(monkeypatch):
+    from src.parts9_explorer import writes
+
+    engines = {
+        "hq": type("E", (), {"connect": lambda self: _DeleteProbeConn(qtyoh2=0)})(),
+        "syp": type("E", (), {"connect": lambda self: _DeleteProbeConn(exists=False)})(),
+    }
+    writers = {"hq": _DeleteWriteConn(), "syp": _DeleteWriteConn()}
+    monkeypatch.setattr(
+        "src.parts9_explorer.db.get_site_engine", lambda site: engines[site]
+    )
+    monkeypatch.setattr(writes, "writer_engine_for_branch", lambda site: writers[site])
+    monkeypatch.setattr(
+        writes,
+        "_require_product_write",
+        lambda **k: None,
+    )
+    monkeypatch.setattr(
+        writes,
+        "_cleanup_shared_product_data",
+        lambda code, actor="": {"extra_numbers": True, "photos": [], "substitute": False},
+    )
+    out = writes.delete_product_from_explorer("30053286", actor="admin")
+    assert out["ok"] is True
+    assert out["deleted_sites"] == ["hq"]
+    assert writers["hq"].deleted is True
+    assert writers["syp"].deleted is False
+
+
+def test_delete_product_from_explorer_refuses_when_blocked(monkeypatch):
+    from src.parts9_explorer import writes
+
+    monkeypatch.setattr(
+        writes,
+        "probe_product_delete",
+        lambda bcode: {
+            "bcode": "30053286",
+            "can_delete": False,
+            "blockers": ["HQ มีสต็อก 1"],
+            "sites": {},
+        },
+    )
+    monkeypatch.setattr(writes, "_require_product_write", lambda **k: None)
+    with pytest.raises(writes.ExplorerWriteError) as exc:
+        writes.delete_product_from_explorer("30053286")
+    assert exc.value.code == "delete_blocked"

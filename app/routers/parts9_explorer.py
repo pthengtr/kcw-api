@@ -20,6 +20,7 @@ from src.parts9_explorer.search import (
 from src.parts9_explorer.ap_reorder import ap_detail, search_ap
 from src.parts9_explorer.bcode import list_categories
 from src.parts9_explorer.cost_access import (
+    can_delete_explorer_product,
     can_see_explorer_cost,
     redact_ap,
     redact_documents,
@@ -43,7 +44,9 @@ from src.parts9_explorer.writes import (
     ExplorerWriteError,
     bcode_exists,
     create_product_from_explorer,
+    delete_product_from_explorer,
     delete_product_image,
+    probe_product_delete,
     put_in_waiting,
     update_product_from_explorer,
     update_qtyget,
@@ -214,19 +217,29 @@ def _see_cost(ident) -> bool:
     return can_see_explorer_cost(getattr(ident, "line_user_id", None))
 
 
+def _can_delete_product(ident) -> bool:
+    return can_delete_explorer_product(getattr(ident, "line_user_id", None))
+
+
 def _actor(ident) -> str:
     return str(getattr(ident, "display_name", None) or getattr(ident, "line_user_id", "") or "")[:80]
 
 
 def _write_err(exc: Exception) -> JSONResponse:
     if isinstance(exc, ExplorerWriteError):
-        status = 409 if exc.code in (
+        if exc.code in (
             "already_open",
             "already_ordered",
             "already_received",
             "bcode_exists",
             "bcode_busy",
-        ) else 400
+            "delete_blocked",
+        ):
+            status = 409
+        elif exc.code == "not_found":
+            status = 404
+        else:
+            status = 400
         body: dict[str, Any] = {
             "error": exc.code,
             "detail": exc.message,
@@ -289,6 +302,7 @@ def home(request: Request, t: str | None = None, site: str | None = None):
             site=(site or settings.site).lower(),
             probes=probe_sites(),
             can_see_cost=_see_cost(ident),
+            can_delete_product=_can_delete_product(ident),
         ),
         service_id="parts9-explorer",
         api_base="/parts9/_shell",
@@ -468,6 +482,38 @@ def api_create_product(request: Request, body: ProductCreateBody):
         return JSONResponse({"detail": "unauthorized"}, status_code=401)
     try:
         return create_product_from_explorer(body.model_dump(), actor=_actor(ident))
+    except Exception as exc:
+        return _write_err(exc)
+
+
+@router.get("/api/products/{bcode}/delete-check")
+def api_delete_product_check(request: Request, bcode: str):
+    ident, err = _require(request)
+    if err:
+        return JSONResponse({"detail": "unauthorized"}, status_code=401)
+    if not _can_delete_product(ident):
+        return JSONResponse(
+            {"error": "forbidden", "detail": "เฉพาะผู้ดูแลระบบเท่านั้นที่ลบรหัสสินค้าได้", "message": "เฉพาะผู้ดูแลระบบเท่านั้นที่ลบรหัสสินค้าได้"},
+            status_code=403,
+        )
+    try:
+        return probe_product_delete(bcode)
+    except Exception as exc:
+        return _write_err(exc)
+
+
+@router.delete("/api/products/{bcode}")
+def api_delete_product(request: Request, bcode: str):
+    ident, err = _require(request)
+    if err:
+        return JSONResponse({"detail": "unauthorized"}, status_code=401)
+    if not _can_delete_product(ident):
+        return JSONResponse(
+            {"error": "forbidden", "detail": "เฉพาะผู้ดูแลระบบเท่านั้นที่ลบรหัสสินค้าได้", "message": "เฉพาะผู้ดูแลระบบเท่านั้นที่ลบรหัสสินค้าได้"},
+            status_code=403,
+        )
+    try:
+        return delete_product_from_explorer(bcode, actor=_actor(ident))
     except Exception as exc:
         return _write_err(exc)
 

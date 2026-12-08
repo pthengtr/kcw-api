@@ -1,4 +1,7 @@
-"""Cost figures in the explorer are visible to LINE access_group admin and exec only."""
+"""Cost figures in the explorer are visible to LINE access_group admin and exec only.
+
+Deleting a wrongly created BCODE is admin-only (not exec).
+"""
 
 from __future__ import annotations
 
@@ -8,6 +11,7 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 _COST_ACCESS_GROUPS = frozenset({"admin", "exec"})
+_DELETE_PRODUCT_GROUPS = frozenset({"admin"})
 
 _INSIGHT_COST_KEYS = frozenset(
     {
@@ -45,20 +49,28 @@ _TRADE_PURCHASE_MONEY = frozenset({"price", "amount", "unit_cost"})
 _TRADE_SALES_COST = frozenset({"cost", "profit", "cost_status"})
 
 
-def can_see_explorer_cost(line_user_id: str | None) -> bool:
+def _access_group(line_user_id: str | None) -> str:
     uid = (line_user_id or "").strip()
     if not uid or uid == "tailscale":
-        return False
+        return ""
     try:
         from src.access.helper import get_line_access
         from src.db.engine import get_engine
 
         access = get_line_access(get_engine(), uid)
     except Exception:
-        log.exception("explorer cost access lookup failed")
-        return False
-    group = ((access or {}).get("access_group") or "").strip().lower()
-    return group in _COST_ACCESS_GROUPS
+        log.exception("explorer access lookup failed")
+        return ""
+    return ((access or {}).get("access_group") or "").strip().lower()
+
+
+def can_see_explorer_cost(line_user_id: str | None) -> bool:
+    return _access_group(line_user_id) in _COST_ACCESS_GROUPS
+
+
+def can_delete_explorer_product(line_user_id: str | None) -> bool:
+    """True only for LINE access_group admin — used to remove a wrong BCODE."""
+    return _access_group(line_user_id) in _DELETE_PRODUCT_GROUPS
 
 
 def redact_insight(payload: dict[str, Any] | None) -> dict[str, Any] | None:
