@@ -1988,7 +1988,8 @@ function renderPhotoManage(p) {
 }
 function renderOrderPanel(p) {
   const waiting = p.waiting || null;
-  const L = p.qtymin != null ? p.qtymin : "";
+  const L = p.qtymin != null ? Number(p.qtymin) : "";
+  const blocked = Number.isFinite(L) && L < 0;
   const G = p.qtyget != null ? p.qtyget : "";
   let waitHtml = "";
   if (waiting && waiting.iclow_id) {
@@ -2007,11 +2008,14 @@ function renderOrderPanel(p) {
   return "<div class='edit-panel' id='orderPanel'>"
     +"<div class='order-row'>"
     +"<div class='field'><span class='field-lbl'>จุดสั่ง L ที่ตั้งไว้ (QTYMIN)</span>"
-    +"<input id='editL' type='number' min='0.01' step='any' value='"+esc(L > 0 ? L : "")+"'/></div>"
+    +"<input id='editL' type='number' min='0' step='any' value='"+esc(blocked ? -1 : (L > 0 ? L : (L === 0 ? 0 : "")))+"'"
+    +(blocked ? " readonly title='ไม่สั่งเพิ่ม (L = -1)'" : "")+"/></div>"
     +"<div class='field'><span class='field-lbl'>ล็อตสั่ง QTYGET</span>"
     +"<input id='editGet' type='number' min='0' step='any' value='"+esc(G)+"'/></div>"
     +"<button type='button' id='saveLQ'>บันทึก L / ล็อต</button>"
     +"</div>"
+    +"<label class='chk' style='margin:.15rem 0 .35rem'><input type='checkbox' id='editNoReorder'"
+    +(blocked ? " checked" : "")+"/> ไม่สั่งเพิ่ม (L = -1)</label>"
     +waitHtml
     +"<div class='edit-msg' id='orderMsg'></div>"
     +"</div>";
@@ -2063,24 +2067,33 @@ async function openManageDlg(p, idx) {
       return;
     }
   }
+  // Location + L belong to the selected branch; keep search-row values when already loaded.
   let siteLoc = p.location1;
-  if (siteLoc === undefined && site !== "hq") {
+  let siteL = p.qtymin;
+  if (site !== "hq" && (siteLoc === undefined || siteL === undefined)) {
     try {
       const d = await apiJson("/parts9/api/product/"+encodeURIComponent(p.bcode)+"?site="+encodeURIComponent(site));
-      siteLoc = d.product ? d.product.location1 : "";
+      if (d.product) {
+        if (siteLoc === undefined) siteLoc = d.product.location1;
+        if (siteL === undefined) siteL = d.product.qtymin;
+      }
     } catch (e) {
-      alert("โหลดที่เก็บ "+site.toUpperCase()+" ไม่สำเร็จ: " + (e.message || ""));
+      alert("โหลดที่เก็บ/L "+site.toUpperCase()+" ไม่สำเร็จ: " + (e.message || ""));
       return;
     }
   }
-  p = Object.assign({}, central, {location1: siteLoc != null ? siteLoc : "", site: site});
+  p = Object.assign({}, central, {
+    location1: siteLoc != null ? siteLoc : "",
+    qtymin: siteL != null ? siteL : central.qtymin,
+    site: site
+  });
   closeManageDlg();
   const dlg = document.createElement("div");
   dlg.id = "manageProductDlg";
   dlg.className = "dlg-backdrop";
   dlg.innerHTML = "<div class='dlg' role='dialog' aria-label='จัดการสินค้า' style='width:min(40rem,100%)'>"
     +"<h2 id='manageTitle'>จัดการสินค้า · "+esc(site.toUpperCase())+"</h2>"
-    +"<div class='pf-hint' style='margin:-.2rem 0 .4rem'>รหัส "+esc(p.bcode)+" · ที่เก็บบันทึกลงสาขา "+esc(site.toUpperCase())+" · ข้อมูลอื่นดึง/บันทึกที่ HQ (เฉพาะช่องที่แก้)</div>"
+    +"<div class='pf-hint' style='margin:-.2rem 0 .4rem'>รหัส "+esc(p.bcode)+" · ที่เก็บและค่า L บันทึกลงสาขา "+esc(site.toUpperCase())+" · ข้อมูลอื่นดึง/บันทึกที่ HQ (เฉพาะช่องที่แก้)</div>"
     +productFormHtml("mp", {mode: "edit", photosHtml: renderPhotoManage(p)})
     +"<div class='edit-actions'><button type='button' class='primary' id='saveEdit'>บันทึกข้อมูล</button>"
     +"<button type='button' id='cancelEdit'>ปิด</button>"
@@ -2096,16 +2109,35 @@ async function openManageDlg(p, idx) {
   pfFill("mp", pfValuesForEdit(p));
   wireManageDlg(p, idx);
 }
+function applyOrderNoReorder() {
+  const box = $("editNoReorder"), inp = $("editL");
+  if (!box || !inp) return;
+  if (box.checked) {
+    if (inp.dataset.prevL == null) inp.dataset.prevL = inp.value;
+    inp.value = "-1";
+    inp.readOnly = true;
+    inp.title = "ไม่สั่งเพิ่ม (L = -1)";
+  } else {
+    const prev = inp.dataset.prevL;
+    inp.value = (prev != null && prev !== "" && Number(prev) >= 0) ? prev : "";
+    delete inp.dataset.prevL;
+    inp.readOnly = false;
+    inp.title = "";
+  }
+}
 function wireOrderPanel(p, idx) {
   const bcode = p.bcode;
   const site = rowSite(p);
+  const noReorder = $("editNoReorder");
+  if (noReorder) noReorder.addEventListener("change", applyOrderNoReorder);
   const saveLQ = $("saveLQ");
   if (saveLQ) saveLQ.onclick = async () => {
     setEditMsg("orderMsg", "กำลังบันทึก…", true);
     try {
-      const L = ($("editL")||{}).value;
+      const blocked = !!(($("editNoReorder")||{}).checked);
+      const L = blocked ? -1 : ($("editL")||{}).value;
       const G = ($("editGet")||{}).value;
-      if (L !== "" && L != null) {
+      if (blocked || (L !== "" && L != null)) {
         await apiJson("/parts9/api/products/"+encodeURIComponent(bcode)+"/qtymin", {
           method: "POST", headers: {"Content-Type":"application/json"},
           body: JSON.stringify({site: site, qtymin: Number(L)})
@@ -2212,6 +2244,7 @@ function wireManageDlg(p, idx) {
     setEditMsg("editMsg", "กำลังบันทึก…", true);
     // Only fields the user actually changed are sent (values were loaded from HQ, location from
     // this branch), so a save can never overwrite central data with a stale or branch-specific copy.
+    // L is branch-local like location: saved via /qtymin for the selected HQ/SYP site.
     const body = {site: site};
     const orig = pfValuesForEdit(p);
     const same = (a, b) => String(a == null ? "" : a).trim() === String(b == null ? "" : b).trim();
@@ -2244,15 +2277,26 @@ function wireManageDlg(p, idx) {
     }
     if (JSON.stringify(extras) !== JSON.stringify((p.extra_numbers || []).filter(Boolean))) body.extra_numbers = extras;
     if (CAN_SEE_COST && pfVal("mp", "Cost") !== "" && Number(pfVal("mp", "Cost")) !== Number(p.costlast || 0)) body.cost = Number(pfVal("mp", "Cost"));
-    if (Object.keys(body).length === 1) {
+    const newL = pfReadL("mp");
+    const oldL = orig.qtymin != null && orig.qtymin !== "" ? Number(orig.qtymin) : 0;
+    const lChanged = Number(newL) !== Number(oldL);
+    if (Object.keys(body).length === 1 && !lChanged) {
       setEditMsg("editMsg", "ยังไม่ได้แก้ข้อมูลช่องใด", false);
       return;
     }
     try {
-      await apiJson("/parts9/api/products/"+encodeURIComponent(bcode), {
-        method: "PUT", headers: {"Content-Type":"application/json"},
-        body: JSON.stringify(body)
-      });
+      if (Object.keys(body).length > 1) {
+        await apiJson("/parts9/api/products/"+encodeURIComponent(bcode), {
+          method: "PUT", headers: {"Content-Type":"application/json"},
+          body: JSON.stringify(body)
+        });
+      }
+      if (lChanged) {
+        await apiJson("/parts9/api/products/"+encodeURIComponent(bcode)+"/qtymin", {
+          method: "POST", headers: {"Content-Type":"application/json"},
+          body: JSON.stringify({site: site, qtymin: Number(newL)})
+        });
+      }
       setEditMsg("editMsg", "บันทึกแล้ว", true);
       closeManageDlg();
       refreshProductDetail(bcode, idx, {keepHist: true});

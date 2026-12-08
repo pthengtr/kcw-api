@@ -33,6 +33,9 @@ PRODUCT_FORM_CSS = r"""/* Compact manage form (Minimal Classic): tight 2-col gri
 .pf-hint { color:var(--muted); font-size:.74rem; }
 .pf-inline { display:flex; gap:.25rem; align-items:center; }
 .pf-inline input { flex:1; min-width:0; }
+.pf-l-wrap { display:flex; flex-direction:column; gap:.25rem; }
+.pf-l-wrap .pf-no-reorder { font-size:.78rem; color:var(--muted); display:flex; gap:.35rem; align-items:center; }
+.pf-l-wrap .pf-no-reorder input { margin:0; }
 .pf-more .photo-manage { margin-top:.4rem; }
 .edit-inline-actions { display:flex; flex-wrap:wrap; gap:.3rem; margin-top:.25rem; }
 """
@@ -51,8 +54,8 @@ function growTextarea(el) {
 /* Central product form (Minimal Classic, 2 columns) shared by create / copy / edit.
    `px` is the element-id prefix; opts.mode = "new" (create + copy) or "edit". */
 // Edit mode shows these but never submits them: PUT /parts9/api/products/{bcode} does not accept a
-// change of unit / vendor / category, and L (QTYMIN) has its own rules in the order panel.
-const PF_EDIT_LOCKED = ["Ui", "Vendor", "L"];
+// change of unit / vendor / category. L (QTYMIN) is editable here and saved per-site via /qtymin.
+const PF_EDIT_LOCKED = ["Ui", "Vendor"];
 const PF_LOCK_HINT = "แก้ไขไม่ได้ในฟอร์มนี้";
 function pfInput(px, k, lbl, attrs, cls, after) {
   const inp = "<input id='"+px+k+"' autocomplete='off' "+(attrs||"")+"/>";
@@ -61,6 +64,56 @@ function pfInput(px, k, lbl, attrs, cls, after) {
       +"<span class='pf-inline'>"+inp+after+"</span></div>";
   }
   return "<label class='field"+(cls ? " "+cls : "")+"'><span class='field-lbl'>"+lbl+"</span>"+inp+"</label>";
+}
+function pfLFieldHtml(px) {
+  return "<div class='field'><span class='field-lbl'>จุดสั่ง L</span>"
+    +"<div class='pf-l-wrap'>"
+    +"<input id='"+px+"L' type='number' step='any' min='0' value='0' autocomplete='off'/>"
+    +"<label class='pf-no-reorder'><input type='checkbox' id='"+px+"NoReorder' autocomplete='off'/> ไม่สั่งเพิ่ม (L = -1)</label>"
+    +"</div></div>";
+}
+function pfApplyNoReorder(px) {
+  const box = $(px+"NoReorder"), inp = $(px+"L");
+  if (!box || !inp) return;
+  if (box.checked) {
+    if (inp.dataset.prevL == null) inp.dataset.prevL = inp.value;
+    inp.value = "-1";
+    inp.readOnly = true;
+    inp.title = "ไม่สั่งเพิ่ม (L = -1)";
+  } else {
+    const prev = inp.dataset.prevL;
+    inp.value = (prev != null && prev !== "" && Number(prev) >= 0) ? prev : "0";
+    delete inp.dataset.prevL;
+    inp.readOnly = false;
+    inp.title = "";
+  }
+}
+function pfSetL(px, qtymin) {
+  const inp = $(px+"L"), box = $(px+"NoReorder");
+  const n = qtymin == null || qtymin === "" ? 0 : Number(qtymin);
+  const blocked = Number.isFinite(n) && n < 0;
+  if (box) box.checked = blocked;
+  if (inp) {
+    delete inp.dataset.prevL;
+    if (blocked) {
+      inp.dataset.prevL = "0";
+      inp.value = "-1";
+      inp.readOnly = true;
+      inp.title = "ไม่สั่งเพิ่ม (L = -1)";
+    } else {
+      inp.value = Number.isFinite(n) ? String(n) : "0";
+      inp.readOnly = false;
+      inp.title = "";
+    }
+  }
+}
+function pfReadL(px) {
+  const box = $(px+"NoReorder");
+  if (box && box.checked) return -1;
+  const s = pfVal(px, "L");
+  if (s === "") return 0;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : 0;
 }
 function pfBcodeCopyHtml(px, code) {
   const c = String(code || "").trim();
@@ -115,7 +168,7 @@ function productFormHtml(px, opts) {
     +(CAN_SEE_COST ? pfInput(px, "Cost", "ทุน", "type='number' step='any' min='0'") : "")
     +pfInput(px, "Price1", "ราคาขาย 1", "type='number' step='any' min='0'", CAN_SEE_COST ? "" : "span2")
     +pfInput(px, "Loc", "ที่เก็บ")
-    +pfInput(px, "L", "จุดสั่ง L", "type='number' min='0' step='any' value='0'"+lock("L"))
+    +pfLFieldHtml(px)
     +"</div>"
     +"<details class='pf-more' id='"+px+"More'><summary>ข้อมูลเพิ่มเติม (เบอร์เพิ่มเติม / หมายเหตุ / ราคาขายอื่น 2–5)"
     +"<span class='pf-hint' id='"+px+"MoreHint'></span></summary>"
@@ -176,7 +229,7 @@ function pfFill(px, v) {
   pfSet(px, "Vendor", v.vendor); pfSet(px, "Code1", v.code1);
   pfSet(px, "Cost", v.cost); pfSet(px, "Price1", v.price1);
   pfSet(px, "Loc", v.location1);
-  pfSet(px, "L", v.qtymin != null ? v.qtymin : 0);
+  pfSetL(px, v.qtymin != null ? v.qtymin : 0);
   pfSet(px, "Remarks", v.remarks);
   for (let n = 2; n <= 5; n++) pfSet(px, "Price"+n, v["price"+n]);
   pfSetExtras(px, v.extra_numbers);
@@ -193,7 +246,7 @@ function pfRead(px) {
     category: pfVal(px, "Category"), descr: pfVal(px, "Descr"), ui: pfVal(px, "Ui") || "ชิ้น",
     vendor: pfVal(px, "Vendor"), pcode: pfVal(px, "Pcode"), mcode: pfVal(px, "Mcode"),
     brand: pfVal(px, "Brand"), model: pfVal(px, "Model"), location1: pfVal(px, "Loc"),
-    code1: pfVal(px, "Code1"), qtymin: num("L"), price1: num("Price1"),
+    code1: pfVal(px, "Code1"), qtymin: pfReadL(px), price1: num("Price1"),
     remarks: ($(px+"Remarks") || {}).value ? $(px+"Remarks").value.trim() : "",
     extra_numbers: pfExtras(px),
   };
@@ -254,6 +307,8 @@ function wireProductForm(px, msgId) {
   const rem = $(px+"Remarks");
   rem.addEventListener("input", () => growTextarea(rem));
   $(px+"More").addEventListener("toggle", () => growTextarea(rem));
+  const noReorder = $(px+"NoReorder");
+  if (noReorder) noReorder.addEventListener("change", () => pfApplyNoReorder(px));
   pfLoadCategories(px);
 }
 """

@@ -1873,17 +1873,30 @@ def test_update_qtymin_writes_positive_low_stock(monkeypatch):
     assert conn.sql[0][1] == {"bcode": "A1", "qtymin": 8.0}
 
 
-def test_update_qtymin_refuses_zero_and_negative():
+def test_update_qtymin_refuses_zero_and_other_negatives():
     from src.hq_po import stamp
 
-    for bad in (0, -1, -3.5):
+    for bad in (0, -3.5, -2):
         try:
             stamp.update_qtymin("A1", bad)
         except HqPoError as exc:
             assert exc.code == "missing"
-            assert "มากกว่า 0" in str(exc)
+            assert "มากกว่า 0" in str(exc) or "-1" in str(exc)
         else:
             raise AssertionError(f"expected refusal for {bad}")
+
+
+def test_update_qtymin_allows_do_not_restock(monkeypatch):
+    from src.hq_po import stamp
+
+    conn = _QtyminConn(after={"QTYGET": 0, "QTYMIN": -1, "QTYOH2": 0})
+    monkeypatch.setattr(stamp, "_engine", lambda site="hq": _DismissEngine(conn))
+    result = stamp.update_qtymin("A1", -1, site="syp")
+    assert result == {"bcode": "A1", "qtymin": -1.0, "parts9_qty": None}
+    updates = [query for query, params in conn.sql if "UPDATE" in query]
+    assert len(updates) == 1
+    assert "QTYMIN = :qtymin" in updates[0]
+    assert conn.sql[0][1] == {"bcode": "A1", "qtymin": -1.0}
 
 
 def test_apply_confirm_qtymin_writes_only_positive_overrides(monkeypatch):

@@ -594,7 +594,7 @@ def delete_extra_waiting_draft(bcode: str) -> dict[str, Any]:
 
 
 def update_product_qtymin(bcode: str, qtymin: Any, *, site: str = "hq") -> dict[str, Any]:
-    """Set ICMAS.QTYMIN (L) to a positive reorder point (HQ unless ``site``). L-1 stays on นำออก."""
+    """Set ICMAS.QTYMIN (L) on ``site``: positive reorder point, or -1 for ไม่สั่งเพิ่ม."""
     settings = get_hq_po_settings()
     if not settings.stamp_enabled:
         raise HqPoError(

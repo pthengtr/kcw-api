@@ -273,12 +273,12 @@ def stamp_ordered(lines: list[dict[str, Any]], *, docno: str, on: date | None = 
 
 
 def update_qtymin(bcode: str, qtymin: Any, *, site: str = "hq") -> dict[str, Any]:
-    """Write a positive HQ low-stock point (PARTS9 qtylo / ICMAS.QTYMIN).
+    """Write ICMAS.QTYMIN (PARTS9 qtylo / L) on ``site`` (HQ or SYP).
 
-    Zero and negatives are refused here. Setting QTYMIN to -1 (do not restock)
-    stays on dismiss_waiting / นำออก so the waiting ICLOW rows are canceled too,
-    or on mark_no_reorder when a substitute order should stop restocking the
-    original code without touching its waiting ICLOW rows.
+    Accepts a positive reorder point, or exactly -1 for ไม่สั่งเพิ่ม. Zero and
+    other negatives are refused. Unlike dismiss_waiting / นำออก, writing -1 here
+    only updates QTYMIN — open waiting ICLOW rows are left alone (same as
+    mark_no_reorder).
     """
     code = str(bcode or "").strip()
     if not code:
@@ -286,10 +286,10 @@ def update_qtymin(bcode: str, qtymin: Any, *, site: str = "hq") -> dict[str, Any
     value = _num(qtymin)
     if value is None or value != value:
         raise HqPoError("missing", "สต็อกต่ำต้องเป็นตัวเลข")
-    if value <= 0:
+    if value != -1 and value <= 0:
         raise HqPoError(
             "missing",
-            "สต็อกต่ำต้องมากกว่า 0 — ถ้าไม่ต้องการสั่ง ให้กดนำออก",
+            "สต็อกต่ำต้องมากกว่า 0 หรือ -1 สำหรับไม่สั่งเพิ่ม",
         )
     from src.hq_po.stock import parts9_order_qty
 
