@@ -163,6 +163,7 @@ def test_routers_auth_cookies_and_v2_receipt_fields(monkeypatch):
     assert client.get("/hq-receive/api/meta").status_code == 401
     assert client.get("/hq-transport/api/rounds").status_code == 401
     assert client.get("/hq-putaway/api/queue").status_code == 401
+    assert client.get("/hq-putaway/api/counts").status_code == 401
 
     # Opening /hq-transport/?t=<token> sets session + staff cookies so /api/* works without ?t=
     with patch("src.staff_shell.access_log.log_service_access"):
@@ -237,6 +238,43 @@ def test_queue_payload_dedupes_and_ui_has_four_tabs():
     assert _HTML.count('data-tab="') == 4
     for label in ("คีย์สินค้า", "รอจัดการ", "บาร์โค้ด", "ประวัติ"):
         assert label in _HTML.split('<div class="tabs">')[1].split("</div>")[0]
+    # Status bar + queue tab show explicit loading; status uses counts-only API.
+    assert "/hq-putaway/api/counts" in _HTML
+    assert "กำลังโหลดสรุปงาน" in _HTML
+    assert "กำลังโหลดงานค้าง" in _HTML
+
+
+def test_queue_pending_tax_batches_allocations_without_per_bill_get():
+    hist = [
+        {"receipt_id": "d1", "status": "confirmed", "doc_type": "delivery_note",
+         "net": 100, "short_id": "S1", "vendor_acctno": "V1", "vendor_name": "Ven",
+         "pimas_billno": "BN1", "updated_at": "2026-01-02"},
+        {"receipt_id": "t1", "status": "confirmed", "doc_type": "tax_invoice", "net": 50},
+    ]
+    with patch.object(doctax.db_v2, "list_follow_ups", return_value=[]), \
+         patch.object(doctax.db, "list_credit_notes", return_value=[]), \
+         patch.object(doctax.db, "list_discrepancies", return_value=[]), \
+         patch.object(doctax.db, "list_history", return_value=hist), \
+         patch.object(doctax.db_v2, "list_tax_allocations_for_receipts", return_value=[
+             {"receipt_id": "d1", "allocated_net": 40},
+         ]) as alloc, \
+         patch.object(doctax.db, "get_receipt") as get_one:
+        out = doctax.queue_payload()
+    get_one.assert_not_called()
+    alloc.assert_called_once_with(["d1"])
+    pending = [i for i in out["queue"] if i["kind"] == "pending_tax_inv"]
+    assert len(pending) == 1
+    assert pending[0]["payload"]["remaining_net"] == 60.0
+
+
+def test_putaway_counts_payload_omits_receipt_list():
+    hist = [{"receipt_id": "r1", "status": "confirmed", "pimas_billno": "BN1"}]
+    closure = {"r1": {"receipt_id": "r1", "reason": "x"}}
+    with patch.object(putaway.db, "list_history", return_value=hist), \
+         patch.object(putaway.db_v2, "list_putaway_closures", return_value=closure):
+        out = putaway.counts_payload()
+    assert "receipts" not in out
+    assert out["counts"]["closed"] == 1
 
 
 def test_ui_line_selection_checkboxes():
@@ -396,15 +434,23 @@ def test_sticker_pending_lists_waiting_print_receipts_only():
         ],
     }
 
-    def jobs(*, receipt_id=None, limit=40):
-        return [{"job_id": "j"}] if receipt_id == "r2" else []
+    def jobs_for_receipts(receipt_ids):
+        return (
+            [{"job_id": "j", "receipt_id": "r2", "created_at": "2026-01-01T00:00:00+00:00"}]
+            if "r2" in receipt_ids
+            else []
+        )
+
+    def receipts_batch(receipt_ids, **_kwargs):
+        return {rid: {**receipt, "receipt_id": rid} for rid in receipt_ids}
 
     with patch.object(putaway.db, "list_history", return_value=hist), \
          patch.object(putaway.db_v2, "list_putaway_closures", return_value={}), \
-         patch.object(putaway.db_v2, "list_putaway", return_value=[]), \
-         patch.object(putaway.db, "list_print_jobs", side_effect=jobs), \
-         patch.object(putaway.db, "get_receipt", return_value=receipt), \
-         patch.object(service.db, "get_receipt", return_value=receipt):
+         patch.object(putaway.db_v2, "list_putaway_for_receipts", return_value=[]), \
+         patch.object(putaway.db_v2, "sticker_increase_map", return_value={}), \
+         patch.object(putaway.db, "list_print_jobs_for_receipts", side_effect=jobs_for_receipts), \
+         patch.object(putaway.db, "get_receipts_batch", side_effect=receipts_batch), \
+         patch.object(service.db, "get_receipts_batch", side_effect=receipts_batch):
         out = service.sticker_pending_payload()
     assert out["count"] == 1
     assert out["receipts"][0]["receipt_id"] == "r1"
@@ -416,11 +462,17 @@ def test_sticker_pending_and_jobs_expose_vendor_billno_for_display():
              "vendor_billno": " INV-9 ", "vendor_acctno": "AC01"}]
     receipt = {"receipt_id": "r1", "status": "confirmed",
                "lines": [{"line_no": 1, "bcode": "A", "received_qty": 1, "status": "ok"}]}
+
+    def receipts_batch(receipt_ids, **_kwargs):
+        return {rid: {**receipt, "receipt_id": rid} for rid in receipt_ids}
+
     with patch.object(putaway.db, "list_history", return_value=hist), \
          patch.object(putaway.db_v2, "list_putaway_closures", return_value={}), \
-         patch.object(putaway.db, "list_print_jobs", return_value=[]), \
-         patch.object(putaway.db, "get_receipt", return_value=receipt), \
-         patch.object(service.db, "get_receipt", return_value=receipt):
+         patch.object(putaway.db_v2, "list_putaway_for_receipts", return_value=[]), \
+         patch.object(putaway.db_v2, "sticker_increase_map", return_value={}), \
+         patch.object(putaway.db, "list_print_jobs_for_receipts", return_value=[]), \
+         patch.object(putaway.db, "get_receipts_batch", side_effect=receipts_batch), \
+         patch.object(service.db, "get_receipts_batch", side_effect=receipts_batch):
         out = service.sticker_pending_payload()
     assert out["receipts"][0]["vendor_billno"] == "INV-9"
     assert out["receipts"][0]["pimas_billno"] == "7KC001"

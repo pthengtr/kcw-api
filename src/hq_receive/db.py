@@ -464,12 +464,106 @@ def list_history(*, limit: int = 40) -> list[dict[str, Any]]:
         _table(client, "receipts")
         .select(
             "receipt_id,short_id,status,vendor_acctno,vendor_name,vendor_billno,"
-            "kcw_billno,pimas_billno,receive_date,net,confirmed_at,updated_at,extraction_id"
+            "kcw_billno,pimas_billno,receive_date,net,doc_type,confirmed_at,updated_at,extraction_id"
         )
         .order("updated_at", desc=True)
         .limit(limit)
         .execute()
     )
+
+
+def _chunked(values: list[str], size: int = 80) -> list[list[str]]:
+    return [values[i : i + size] for i in range(0, len(values), size)] if values else []
+
+
+def get_receipts_batch(
+    receipt_ids: list[str], *, with_lines: bool = True, line_columns: str | None = None
+) -> dict[str, dict[str, Any]]:
+    """Fetch many receipts in 1–2 queries (headers + optional lines). Keys by receipt_id."""
+    ids = [str(r).strip() for r in receipt_ids if str(r or "").strip()]
+    if not ids:
+        return {}
+    uniq = list(dict.fromkeys(ids))
+
+    out: dict[str, dict[str, Any]] = {}
+    missing: list[str] = []
+    for rid in uniq:
+        row = _MEMORY.get(rid)
+        if not row:
+            missing.append(rid)
+            continue
+        item = dict(row)
+        if not with_lines:
+            item = {k: v for k, v in item.items() if k != "lines"}
+        elif "lines" not in item:
+            item["lines"] = []
+        item["_storage"] = "memory"
+        out[rid] = item
+
+    if _use_memory() or not missing:
+        return out
+
+    client = get_hq_receive_supabase_client()
+    fetched_ids: list[str] = []
+    for chunk in _chunked(missing):
+        for row in _rows(
+            _table(client, "receipts").select("*").in_("receipt_id", chunk).execute()
+        ):
+            rid = str(row.get("receipt_id") or "")
+            if not rid:
+                continue
+            row["lines"] = []
+            row["_storage"] = "supabase"
+            out[rid] = row
+            fetched_ids.append(rid)
+
+    if with_lines and fetched_ids:
+        cols = line_columns or "*"
+        lines_by_rid: dict[str, list[dict[str, Any]]] = {rid: [] for rid in fetched_ids}
+        for chunk in _chunked(fetched_ids):
+            for ln in _rows(
+                _table(client, "lines")
+                .select(cols)
+                .in_("receipt_id", chunk)
+                .order("line_no")
+                .execute()
+            ):
+                rid = str(ln.get("receipt_id") or "")
+                if rid in lines_by_rid:
+                    lines_by_rid[rid].append(ln)
+        for rid, lines in lines_by_rid.items():
+            out[rid]["lines"] = lines
+    elif not with_lines:
+        for rid in fetched_ids:
+            out[rid].pop("lines", None)
+    return out
+
+
+def list_print_jobs_for_receipts(receipt_ids: list[str]) -> list[dict[str, Any]]:
+    """All barcode print jobs for the given receipt ids (batched; no per-bill round-trips)."""
+    ids = [str(r).strip() for r in receipt_ids if str(r or "").strip()]
+    if not ids:
+        return []
+    uniq = list(dict.fromkeys(ids))
+    mem = [dict(r) for r in _MEMORY_PRINT_JOBS if str(r.get("receipt_id") or "") in set(uniq)]
+    if _use_memory():
+        return mem
+    try:
+        client = get_hq_receive_supabase_client()
+        rows: list[dict[str, Any]] = []
+        for chunk in _chunked(uniq):
+            rows.extend(
+                _rows(
+                    _table(client, "barcode_print_jobs")
+                    .select("*")
+                    .in_("receipt_id", chunk)
+                    .order("created_at", desc=True)
+                    .execute()
+                )
+            )
+        return rows or mem
+    except Exception:
+        return mem
 
 
 def save_extraction(row: dict[str, Any]) -> dict[str, Any]:

@@ -1323,13 +1323,20 @@ def sticker_pending_payload() -> dict[str, Any]:
     """
     from src.hq_receive import putaway
 
+    waiting = [
+        r for r in (putaway.queue_payload().get("receipts") or [])
+        if r.get("stage") == "waiting_print"
+    ]
+    full_by_id = db.get_receipts_batch(
+        [str(r.get("receipt_id") or "") for r in waiting],
+        with_lines=True,
+        line_columns="receipt_id,line_no,bcode,descr,status,qty,bill_qty,received_qty,free_qty,quarantine_qty",
+    )
     out: list[dict[str, Any]] = []
-    for r in putaway.queue_payload().get("receipts") or []:
-        if r.get("stage") != "waiting_print":
-            continue
-        try:
-            full = db.get_receipt(str(r.get("receipt_id")))
-        except HqReceiveError:
+    for r in waiting:
+        rid = str(r.get("receipt_id") or "")
+        full = full_by_id.get(rid)
+        if not full:
             continue
         lines = [
             {

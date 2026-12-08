@@ -104,9 +104,14 @@ def _ts(value: Any) -> Any:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def _has_current_print_job(receipt_id: str, increases: dict[str, str]) -> bool:
+def _has_current_print_job(
+    receipt_id: str, increases: dict[str, str], jobs_by_rid: dict[str, list[dict[str, Any]]] | None = None
+) -> bool:
     """A print job counts unless a later bill edit raised the printable qty (reprint needed)."""
-    jobs = db.list_print_jobs(receipt_id=receipt_id, limit=50)
+    if jobs_by_rid is None:
+        jobs = db.list_print_jobs(receipt_id=receipt_id, limit=50)
+    else:
+        jobs = jobs_by_rid.get(receipt_id) or []
     if not jobs:
         return False
     since = _ts(increases.get(receipt_id))
@@ -127,49 +132,79 @@ def _bill_fields(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def queue_payload() -> dict[str, Any]:
-    """Rollup for the Service 2 top bar + putaway list.
+_LINE_STAGE_COLS = (
+    "receipt_id,line_no,status,qty,bill_qty,received_qty,free_qty,quarantine_qty"
+)
 
-    stages per receipt: waiting_print | waiting_store | partial | done
-    (printed vs stored is computed from putaway logs vs storable qty).
-    """
+
+def _stage_rollup(*, include_receipts: bool = True) -> dict[str, Any]:
+    """Compute putaway stages with batched queries (no per-bill N+1)."""
     history = db.list_history(limit=100)
     closures = db_v2.list_putaway_closures()
     increases = db_v2.sticker_increase_map()
-    out = []
+
+    open_ids: list[str] = []
     for r in history:
         if str(r.get("status") or "") != "confirmed":
             continue
-        closure = closures.get(str(r.get("receipt_id")))
+        rid = str(r.get("receipt_id") or "")
+        if not rid or closures.get(rid):
+            continue
+        open_ids.append(rid)
+
+    receipts = db.get_receipts_batch(
+        open_ids, with_lines=True, line_columns=_LINE_STAGE_COLS
+    )
+    putaway_logs = db_v2.list_putaway_for_receipts(open_ids)
+    stored_by_key: dict[tuple[str, int], float] = {}
+    for log in putaway_logs:
+        key = (str(log.get("receipt_id") or ""), int(log.get("line_no") or 0))
+        stored_by_key[key] = stored_by_key.get(key, 0.0) + float(log.get("qty_stored") or 0)
+
+    jobs_by_rid: dict[str, list[dict[str, Any]]] = {rid: [] for rid in open_ids}
+    for job in db.list_print_jobs_for_receipts(open_ids):
+        rid = str(job.get("receipt_id") or "")
+        if rid in jobs_by_rid:
+            jobs_by_rid[rid].append(job)
+
+    out: list[dict[str, Any]] = []
+    counts = {"waiting_print": 0, "waiting_store": 0, "partial": 0, "done": 0, "closed": 0}
+
+    # Keep history order so the putaway list / status rollup stay stable.
+    for r in history:
+        if str(r.get("status") or "") != "confirmed":
+            continue
+        rid = str(r.get("receipt_id") or "")
+        if not rid:
+            continue
+        closure = closures.get(rid)
         if closure:
-            # Backlog closed administratively: no print/putaway history is invented.
-            out.append({
-                "receipt_id": r.get("receipt_id"),
-                "short_id": r.get("short_id"),
-                "vendor_acctno": r.get("vendor_acctno"),
-                "vendor_name": r.get("vendor_name"),
-                "pimas_billno": r.get("pimas_billno"),
-                **_bill_fields(r),
-                "storable_qty": 0.0,
-                "stored_qty": 0.0,
-                "stage": "closed",
-                "closed_reason": closure.get("reason"),
-            })
+            counts["closed"] = counts.get("closed", 0) + 1
+            if include_receipts:
+                out.append({
+                    "receipt_id": r.get("receipt_id"),
+                    "short_id": r.get("short_id"),
+                    "vendor_acctno": r.get("vendor_acctno"),
+                    "vendor_name": r.get("vendor_name"),
+                    "pimas_billno": r.get("pimas_billno"),
+                    **_bill_fields(r),
+                    "storable_qty": 0.0,
+                    "stored_qty": 0.0,
+                    "stage": "closed",
+                    "closed_reason": closure.get("reason"),
+                })
             continue
-        try:
-            full = db.get_receipt(str(r.get("receipt_id")))
-        except HqReceiveError:
+        full = receipts.get(rid)
+        if not full:
             continue
-        stored_map = _stored_for_receipt(str(r.get("receipt_id")))
         storable = 0.0
         stored = 0.0
         for ln in full.get("lines") or []:
             if str(ln.get("status") or "ok").lower() == "hold":
                 continue
             storable += _storable_for_line(ln)
-            stored += stored_map.get((str(r.get("receipt_id")), int(ln.get("line_no") or 0)), 0.0)
-        # Printable proxy: any storable qty without a print job => waiting_print.
-        has_print_job = _has_current_print_job(str(r.get("receipt_id")), increases)
+            stored += stored_by_key.get((rid, int(ln.get("line_no") or 0)), 0.0)
+        has_print_job = _has_current_print_job(rid, increases, jobs_by_rid)
         if stored + 1e-9 >= storable and storable > 0:
             stage = "done"
         elif stored > 0:
@@ -178,21 +213,38 @@ def queue_payload() -> dict[str, Any]:
             stage = "waiting_store"
         else:
             stage = "waiting_print"
-        out.append({
-            "receipt_id": r.get("receipt_id"),
-            "short_id": r.get("short_id"),
-            "vendor_acctno": r.get("vendor_acctno"),
-            "vendor_name": r.get("vendor_name"),
-            "pimas_billno": r.get("pimas_billno"),
-            **_bill_fields(r),
-            "storable_qty": storable,
-            "stored_qty": stored,
-            "stage": stage,
-        })
-    counts = {"waiting_print": 0, "waiting_store": 0, "partial": 0, "done": 0, "closed": 0}
-    for o in out:
-        counts[o["stage"]] = counts.get(o["stage"], 0) + 1
-    return {"receipts": out, "counts": counts}
+        counts[stage] = counts.get(stage, 0) + 1
+        if include_receipts:
+            out.append({
+                "receipt_id": r.get("receipt_id"),
+                "short_id": r.get("short_id"),
+                "vendor_acctno": r.get("vendor_acctno"),
+                "vendor_name": r.get("vendor_name"),
+                "pimas_billno": r.get("pimas_billno"),
+                **_bill_fields(r),
+                "storable_qty": storable,
+                "stored_qty": stored,
+                "stage": stage,
+            })
+
+    result: dict[str, Any] = {"counts": counts}
+    if include_receipts:
+        result["receipts"] = out
+    return result
+
+
+def queue_payload() -> dict[str, Any]:
+    """Rollup for the Service 2 top bar + putaway list.
+
+    stages per receipt: waiting_print | waiting_store | partial | done
+    (printed vs stored is computed from putaway logs vs storable qty).
+    """
+    return _stage_rollup(include_receipts=True)
+
+
+def counts_payload() -> dict[str, Any]:
+    """Status-bar only: stage counts without shipping the full receipt list."""
+    return _stage_rollup(include_receipts=False)
 
 
 def detail_payload(receipt_id: str) -> dict[str, Any]:

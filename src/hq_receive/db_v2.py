@@ -404,6 +404,35 @@ def list_tax_allocations(*, tax_doc_id: str = "", receipt_id: str = "") -> list[
         return [dict(r) for r in rows]
 
 
+def list_tax_allocations_for_receipts(receipt_ids: list[str]) -> list[dict[str, Any]]:
+    """Tax allocations for many DO receipts in one (chunked) query."""
+    from src.hq_receive.db import _chunked
+
+    ids = [str(r).strip() for r in receipt_ids if str(r or "").strip()]
+    if not ids:
+        return []
+    want = set(dict.fromkeys(ids))
+    mem = [dict(r) for r in _MEMORY_TAX_ALLOC if str(r.get("receipt_id") or "") in want]
+    if _use_memory():
+        return mem
+    try:
+        client = get_hq_receive_supabase_client()
+        rows: list[dict[str, Any]] = []
+        for chunk in _chunked(list(want)):
+            rows.extend(
+                _rows(
+                    _table(client, "tax_invoice_allocations")
+                    .select("*")
+                    .in_("receipt_id", chunk)
+                    .order("created_at", desc=True)
+                    .execute()
+                )
+            )
+        return rows or mem
+    except Exception:
+        return mem
+
+
 # ---- Follow-ups (unified รอจัดการ queue) ----
 _MEMORY_FOLLOWUPS: dict[str, dict[str, Any]] = {}
 
@@ -537,6 +566,39 @@ def list_putaway(*, receipt_id: str = "", include_undone: bool = False) -> list[
         return _rows(q.execute())
     except Exception:
         return [dict(r) for r in rows]
+
+
+def list_putaway_for_receipts(
+    receipt_ids: list[str], *, include_undone: bool = False
+) -> list[dict[str, Any]]:
+    """Putaway logs for many receipts in one (chunked) query."""
+    from src.hq_receive.db import _chunked
+
+    ids = [str(r).strip() for r in receipt_ids if str(r or "").strip()]
+    if not ids:
+        return []
+    want = set(dict.fromkeys(ids))
+    mem = [dict(r) for r in _MEMORY_PUTAWAY if str(r.get("receipt_id") or "") in want]
+    if not include_undone:
+        mem = [r for r in mem if not r.get("undone_at")]
+    if _use_memory():
+        return mem
+    try:
+        client = get_hq_receive_supabase_client()
+        rows: list[dict[str, Any]] = []
+        for chunk in _chunked(list(want)):
+            q = (
+                _table(client, "putaway_logs")
+                .select("*")
+                .in_("receipt_id", chunk)
+                .order("stored_at", desc=True)
+            )
+            if not include_undone:
+                q = q.is_("undone_at", "null")
+            rows.extend(_rows(q.execute()))
+        return rows or mem
+    except Exception:
+        return mem
 
 
 def undo_putaway_logs(

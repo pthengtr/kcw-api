@@ -12,15 +12,36 @@ from src.hq_receive import db, db_v2
 from src.hq_receive.guards import HqReceiveError
 
 
-def _remaining_for_receipt(receipt_id: str) -> float:
+def _remaining_for_receipt(receipt_id: str, *, net: float | None = None) -> float:
     """Uninvoiced net balance on a DO receipt (net - allocated)."""
-    try:
-        receipt = db.get_receipt(receipt_id)
-        net = float(receipt.get("net") or 0)
-    except HqReceiveError:
-        return 0.0
-    allocated = sum(float(a.get("allocated_net") or 0) for a in db_v2.list_tax_allocations(receipt_id=receipt_id))
-    return round(max(0.0, net - allocated), 2)
+    rid = str(receipt_id or "").strip()
+    if net is None:
+        try:
+            receipt = db.get_receipt(rid)
+            net_val = float(receipt.get("net") or 0)
+        except HqReceiveError:
+            return 0.0
+    else:
+        net_val = float(net or 0)
+    allocated = sum(
+        float(a.get("allocated_net") or 0) for a in db_v2.list_tax_allocations(receipt_id=rid)
+    )
+    return round(max(0.0, net_val - allocated), 2)
+
+
+def _remaining_balances(receipt_nets: dict[str, float]) -> dict[str, float]:
+    """receipt_id → remaining uninvoiced net, from one batched allocation query."""
+    if not receipt_nets:
+        return {}
+    allocated: dict[str, float] = {rid: 0.0 for rid in receipt_nets}
+    for a in db_v2.list_tax_allocations_for_receipts(list(receipt_nets.keys())):
+        rid = str(a.get("receipt_id") or "")
+        if rid in allocated:
+            allocated[rid] += float(a.get("allocated_net") or 0)
+    return {
+        rid: round(max(0.0, float(net or 0) - allocated.get(rid, 0.0)), 2)
+        for rid, net in receipt_nets.items()
+    }
 
 
 def create_tax_invoice(*, vendor_acctno: str, tax_inv_no: str, tax_inv_date: str | None,
@@ -33,7 +54,14 @@ def create_tax_invoice(*, vendor_acctno: str, tax_inv_no: str, tax_inv_date: str
     if not receipt_ids:
         raise HqReceiveError("missing_receipts", "เลือกใบส่งของที่จะจับคู่ อย่างน้อย 1 ใบ")
     # Allocate proportionally to remaining balances across chosen DOs.
-    total_remaining = sum(_remaining_for_receipt(r) for r in receipt_ids)
+    headers = db.get_receipts_batch([str(r) for r in receipt_ids], with_lines=False)
+    nets = {
+        rid: float((headers.get(rid) or {}).get("net") or 0)
+        for rid in (str(r) for r in receipt_ids)
+        if rid in headers
+    }
+    remaining_map = _remaining_balances(nets)
+    total_remaining = sum(remaining_map.values())
     if total_remaining <= 0:
         raise HqReceiveError("nothing_to_allocate", "ใบส่งของที่เลือกไม่มียอดค้างให้จับคู่")
     doc = db_v2.save_tax_invoice_doc({
@@ -62,7 +90,7 @@ def create_tax_invoice(*, vendor_acctno: str, tax_inv_no: str, tax_inv_date: str
             "created_by": actor,
         })
     for rid in receipt_ids:
-        remaining = _remaining_for_receipt(rid)
+        remaining = remaining_map.get(str(rid), 0.0)
         share = alloc_net * (remaining / total_remaining) if total_remaining else alloc_net
         share = round(share, 2)
         db_v2.save_tax_allocation({
@@ -85,19 +113,25 @@ def list_tax_docs(*, vendor_acctno: str = "") -> dict[str, Any]:
 
 def open_do_payload(*, vendor_acctno: str = "") -> dict[str, Any]:
     """Confirmed DO receipts with remaining uninvoiced balance."""
-    out = []
+    candidates: list[dict[str, Any]] = []
+    nets: dict[str, float] = {}
     for r in db.list_history(limit=100):
         if str(r.get("status") or "") != "confirmed":
             continue
         if vendor_acctno and str(r.get("vendor_acctno") or "") != vendor_acctno:
             continue
-        try:
-            full = db.get_receipt(str(r.get("receipt_id")))
-        except HqReceiveError:
+        if str(r.get("doc_type") or "tax_invoice") != "delivery_note":
             continue
-        if str(full.get("doc_type") or "tax_invoice") != "delivery_note":
+        rid = str(r.get("receipt_id") or "")
+        if not rid:
             continue
-        remaining = _remaining_for_receipt(str(r.get("receipt_id")))
+        candidates.append(r)
+        nets[rid] = float(r.get("net") or 0)
+    remaining_map = _remaining_balances(nets)
+    out = []
+    for r in candidates:
+        rid = str(r.get("receipt_id") or "")
+        remaining = remaining_map.get(rid, 0.0)
         out.append({
             "receipt_id": r.get("receipt_id"),
             "short_id": r.get("short_id"),
@@ -109,7 +143,10 @@ def open_do_payload(*, vendor_acctno: str = "") -> dict[str, Any]:
 
 
 def queue_payload(*, status: str = "open") -> dict[str, Any]:
-    """Unified รอจัดการ: follow_ups + CN awaiting + tx-invoice variance + anomalies."""
+    """Unified รอจัดการ: follow_ups + CN awaiting + tx-invoice variance + anomalies.
+
+    Only open/pending work — no full bill history or product line details.
+    """
     items = db_v2.list_follow_ups(status=status)
     # Surface CN awaiting vendor doc as queue items too.
     cn_ids: set[str] = set()
@@ -132,23 +169,30 @@ def queue_payload(*, status: str = "open") -> dict[str, Any]:
         items.append({"kind": "discrepancy", "id": d.get("discrepancy_id"), "status": "open",
                       "payload": {"bcode": d.get("bcode"), "kind": d.get("kind"), "detail": d.get("detail")},
                       "created_at": d.get("created_at")})
-    # Pending tax invoices: confirmed DO receipts with remaining > 0.
+    # Pending tax invoices: confirmed DO headers only (doc_type from list_history).
+    do_rows: list[dict[str, Any]] = []
+    nets: dict[str, float] = {}
     for r in db.list_history(limit=100):
         if str(r.get("status") or "") != "confirmed":
             continue
-        try:
-            full = db.get_receipt(str(r.get("receipt_id")))
-        except HqReceiveError:
+        if str(r.get("doc_type") or "tax_invoice") != "delivery_note":
             continue
-        if str(full.get("doc_type") or "tax_invoice") == "delivery_note":
-            remaining = _remaining_for_receipt(str(r.get("receipt_id")))
-            if remaining > 0.005:
-                items.append({"kind": "pending_tax_inv", "id": str(r.get("receipt_id")), "status": "open",
-                              "payload": {"short_id": r.get("short_id"), "remaining_net": remaining,
-                                          "vendor_acctno": full.get("vendor_acctno") or r.get("vendor_acctno"),
-                                          "vendor_name": r.get("vendor_name"),
-                                          "pimas_billno": r.get("pimas_billno")},
-                              "created_at": full.get("updated_at")})
+        rid = str(r.get("receipt_id") or "")
+        if not rid:
+            continue
+        do_rows.append(r)
+        nets[rid] = float(r.get("net") or 0)
+    remaining_map = _remaining_balances(nets)
+    for r in do_rows:
+        rid = str(r.get("receipt_id") or "")
+        remaining = remaining_map.get(rid, 0.0)
+        if remaining > 0.005:
+            items.append({"kind": "pending_tax_inv", "id": rid, "status": "open",
+                          "payload": {"short_id": r.get("short_id"), "remaining_net": remaining,
+                                      "vendor_acctno": r.get("vendor_acctno"),
+                                      "vendor_name": r.get("vendor_name"),
+                                      "pimas_billno": r.get("pimas_billno")},
+                          "created_at": r.get("updated_at")})
     # Never list the same job twice (same kind + id).
     seen: set[tuple[str, str]] = set()
     unique: list[dict[str, Any]] = []
