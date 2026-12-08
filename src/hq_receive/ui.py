@@ -696,8 +696,10 @@ function queueActionRow(row, it, kind){
   const fail = e=> showBanner(e.message||String(e), true);
   if(kind === 'credit_note'){
     row.querySelector('.act').innerHTML = `<div class="bar" style="margin-top:8px">
-        <button type="button" class="ghost" data-cn-view>ดูรายละเอียด</button>
-        <button type="button" class="ghost" data-cn-print>พิมพ์เอกสาร</button>
+        <button type="button" data-cn-view>ดูรายละเอียด</button>
+        <button type="button" data-cn-print>พิมพ์เอกสาร</button>
+      </div>
+      <div class="bar">
         <input data-cnno placeholder="เลขที่ใบลดหนี้เจ้าหนี้" style="flex:1"/>
         <input data-cndate type="date"/>
         <button type="button" data-save>บันทึกเลขที่และวันที่</button></div>`;
@@ -782,8 +784,8 @@ async function loadQueue(){
           <div class="meta">บิลซื้อ ${esc(cn.source_pimas_billno||'-')} · ${esc(cn.vendor_name||cn.vendor_acctno||'')} · สุทธิ ${money(cn.aftertax)}
           ${cn.vendor_cn_no?(' · เลขเจ้าหนี้ '+esc(cn.vendor_cn_no)+(cn.vendor_cn_date?' · '+esc(cn.vendor_cn_date):'')):''}</div>
           <div class="act"><div class="bar" style="margin-top:8px">
-            <button type="button" class="ghost" data-cn-view>ดูรายละเอียด</button>
-            <button type="button" class="ghost" data-cn-print>พิมพ์เอกสาร</button>
+            <button type="button" data-cn-view>ดูรายละเอียด</button>
+            <button type="button" data-cn-print>พิมพ์เอกสาร</button>
           </div></div></div>`;
         wireCnViewPrint(row, cn.credit_note_id);
         box.appendChild(row);
@@ -2482,13 +2484,24 @@ function renderReturnHistory(returns){
   if(!box) return;
   const rows = returns || [];
   if(!rows.length){ box.innerHTML = ''; return; }
-  box.innerHTML = '<strong>ประวัติคืนสินค้า</strong><div class="list" style="margin-top:6px">' + rows.map(cn => {
+  box.innerHTML = '<strong>ประวัติคืนสินค้า</strong><div class="list" style="margin-top:6px"></div>';
+  const list = box.querySelector('.list');
+  rows.forEach(cn => {
     const after = money(cn.aftertax);
     const reason = cn.reason ? esc(cn.reason) : '-';
     const st = cn.status === 'awaiting_vendor_doc' ? 'รอเอกสาร' : (cn.status === 'completed' ? 'ครบแล้ว' : (cn.status||''));
-    return `<div class="row" style="margin-top:4px"><div style="flex:1"><strong>${esc(cn.cn_billno||'-')}</strong>
-      <div class="meta">${esc(st)} · สุทธิ ${after} · ${reason}</div></div></div>`;
-  }).join('') + '</div>';
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.style.marginTop = '4px';
+    row.innerHTML = `<div style="flex:1"><strong>${esc(cn.cn_billno||'-')}</strong>
+      <div class="meta">${esc(st)} · สุทธิ ${after} · ${reason}</div>
+      <div class="act"><div class="bar" style="margin-top:8px">
+        <button type="button" data-cn-view>ดูรายละเอียด</button>
+        <button type="button" data-cn-print>พิมพ์เอกสาร</button>
+      </div></div></div>`;
+    wireCnViewPrint(row, cn.credit_note_id);
+    list.appendChild(row);
+  });
 }
 
 function retUnitCost(ln){

@@ -119,7 +119,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 
 - `receipts` / `lines` — drafts and confirmed GR (`bill_qty`, `free_qty`, `received_qty`, `variance_action`, `entry_total_*`, `unit_cost_4dp`, `quarantine_qty`, `po_close_remaining`, `doc_type`, `vat_mode`, `calc_mode`, `rounding_adj`, `bill_net`, `net_adjust`, `confirming` state; migration `20261208090000_hq_receive_bill_net.sql`)
 - `receipt_amendments` — audit of every amend (who / when / reason, before + after header & lines, stock/cost changes, PIMAS result); migration `20261211090000_hq_receipt_amendments.sql` (apply **before** enabling amend; live amend refuses with `migration_missing` otherwise)
-- `credit_notes` — overlay for KCCN / 7KCCN created from receive or post-confirm return (`kind` = `shortfall` \| `return`, optional `reason`); tracks VAT docs awaiting vendor number; many returns per source BN allowed (one active shortfall CN)
+- `credit_notes` — overlay for KCCN / 7KCCN created from receive or post-confirm return (`kind` = `shortfall` \| `return`, optional `reason`); tracks VAT docs awaiting vendor number; many returns per source BN allowed (one active shortfall CN). Apply `20261213090000_hq_receive_goods_return.sql` (or `docs/sql/hq_receive_goods_return.sql`) **before** return/shortfall CN writes — without `kind`/`reason` the overlay insert fails and รอจัดการ view/print rows never appear.
 - `invoice_extractions` / `invoice_extraction_lines` — AI bill parse
 - `discrepancies` — qty/cost/unknown-product follow-ups
 - `barcode_print_jobs` — sticker print/download history
@@ -139,6 +139,7 @@ Migrations:
 - `20261203010000_hq_receive_v04.sql` (v0.4 tables + columns)
 - `20261211090000_hq_receipt_amendments.sql` (amend audit table)
 - `20261212090000_hq_putaway_undo.sql` (undo putaway columns)
+- `20261213090000_hq_receive_goods_return.sql` (`credit_notes.kind` / `reason` + shortfall unique index)
 
 Until migrations are applied, the service keeps drafts / extractions / jobs in process memory. Set `HQ_RECEIVE_REQUIRE_SUPABASE=true` in production to fail loudly instead.
 

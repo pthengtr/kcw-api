@@ -836,9 +836,16 @@ def save_credit_note(row: dict[str, Any]) -> dict[str, Any]:
     try:
         client = get_hq_receive_supabase_client()
         inserted = _first(_table(client, "credit_notes").insert(payload).execute())
+        if not inserted:
+            raise HqReceiveError(
+                "credit_note_persist",
+                "บันทึกใบลดหนี้ไม่สำเร็จ — ลองใหม่อีกครั้ง",
+            )
         inserted["_storage"] = "supabase"
         _MEMORY_CREDIT_NOTES[cid] = inserted
         return inserted
+    except HqReceiveError:
+        raise
     except Exception as exc:
         # Unique violation → treat as duplicate.
         msg = str(exc).lower()
@@ -847,8 +854,12 @@ def save_credit_note(row: dict[str, Any]) -> dict[str, Any]:
                 "credit_note_duplicate",
                 f"มีใบลดหนี้สำหรับบิล {source} อยู่แล้ว",
             ) from exc
-        payload["_storage"] = "memory"
-        return payload
+        # Do not silently keep CN only in process memory — restart would hide
+        # รอจัดการ view/print controls even though PARTS9 already has the bill.
+        raise HqReceiveError(
+            "credit_note_persist",
+            "บันทึกใบลดหนี้ลงระบบไม่สำเร็จ — ตรวจ schema/การเชื่อมต่อแล้วลองใหม่",
+        ) from exc
 
 
 def list_credit_notes(
