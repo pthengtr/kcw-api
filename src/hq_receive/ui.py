@@ -634,15 +634,74 @@ const KIND_LABEL = {
   credit_note: 'ใบลดหนี้รอเอกสาร', pending_tax_inv: 'รอใบกำกับภาษี',
   discrepancy: 'รายการผิดปกติ', amount_variance: 'ส่วนต่างยอด', other: 'อื่น ๆ'
 };
+function moneyAbs(v){
+  const n = Math.abs(Number(v||0));
+  return Number.isFinite(n) ? n.toLocaleString('th-TH',{minimumFractionDigits:2,maximumFractionDigits:2}) : '0.00';
+}
+function cnPrintUrl(id){
+  return '/hq-receive/print/credit-note/' + encodeURIComponent(id);
+}
+function renderCnDetailHtml(data){
+  const cn = data.credit_note || {};
+  const lines = cn.lines || [];
+  const title = data.document_title || (String(cn.kind||'')==='return' ? 'ใบส่งคืนสินค้า / ใบลดหนี้' : 'ใบแจ้งลดหนี้');
+  const internal = data.internal_document
+    ? '<div class="note" style="margin:8px 0">เอกสารภายใน — รอเอกสารจากเจ้าหนี้</div>' : '';
+  const rows = lines.map((ln,i)=> `<tr>
+      <td>${i+1}</td><td>${esc(ln.bcode||'')}</td><td>${esc(ln.descr||ln.detail||'')}</td>
+      <td class="num">${moneyAbs(ln.cost!=null?ln.cost:ln.price)}</td>
+      <td class="num">${esc(ln.qty)}</td><td>${esc(ln.ui||'')}</td>
+      <td class="num">${moneyAbs(ln.amount)}</td></tr>`).join('');
+  return `<div style="margin-top:8px">
+    <strong>${esc(title)}</strong> · ${esc(cn.cn_billno||'-')}
+    ${internal}
+    <div class="meta">เจ้าหนี้ ${esc(cn.vendor_name||cn.vendor_acctno||'-')}
+      · บิลซื้อ ${esc(cn.source_pimas_billno||'-')}
+      · สุทธิ ${moneyAbs(cn.aftertax)}
+      ${data.reason?(' · '+esc(data.reason)) : ''}</div>
+    <div style="overflow:auto;margin-top:6px"><table style="width:100%;font-size:13px">
+      <thead><tr><th>#</th><th>รหัส</th><th>รายการ</th><th class="num">ราคา</th><th class="num">จำนวน</th><th>หน่วย</th><th class="num">รวม</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="7" class="meta">ไม่มีรายการ</td></tr>'}</tbody>
+    </table></div>
+  </div>`;
+}
+async function toggleCnDetail(row, creditNoteId){
+  let panel = row.querySelector('[data-cn-detail]');
+  if(!panel){
+    panel = document.createElement('div');
+    panel.setAttribute('data-cn-detail','');
+    panel.hidden = true;
+    row.appendChild(panel);
+  }
+  if(!panel.hidden){ panel.hidden = true; return; }
+  panel.hidden = false;
+  panel.innerHTML = '<div class="meta" aria-busy="true">กำลังโหลดรายละเอียด…</div>';
+  try{
+    const data = await api('/credit-notes/' + encodeURIComponent(creditNoteId));
+    panel.innerHTML = renderCnDetailHtml(data);
+  }catch(e){
+    panel.innerHTML = '<div class="meta">โหลดรายละเอียดไม่สำเร็จ</div>';
+    showBanner(e.message||String(e), true);
+  }
+}
+function wireCnViewPrint(row, creditNoteId){
+  const viewBtn = row.querySelector('[data-cn-view]');
+  const printBtn = row.querySelector('[data-cn-print]');
+  if(viewBtn) viewBtn.onclick = ()=> toggleCnDetail(row, creditNoteId).catch(e=> showBanner(e.message||String(e), true));
+  if(printBtn) printBtn.onclick = ()=> window.open(cnPrintUrl(creditNoteId), '_blank', 'noopener');
+}
 function queueActionRow(row, it, kind){
   const p = it.payload || {};
   const done = ()=> loadQueue();
   const fail = e=> showBanner(e.message||String(e), true);
   if(kind === 'credit_note'){
     row.querySelector('.act').innerHTML = `<div class="bar" style="margin-top:8px">
+        <button type="button" class="ghost" data-cn-view>ดูรายละเอียด</button>
+        <button type="button" class="ghost" data-cn-print>พิมพ์เอกสาร</button>
         <input data-cnno placeholder="เลขที่ใบลดหนี้เจ้าหนี้" style="flex:1"/>
         <input data-cndate type="date"/>
         <button type="button" data-save>บันทึกเลขที่และวันที่</button></div>`;
+    wireCnViewPrint(row, it.id);
     row.querySelector('[data-save]').onclick = async ()=>{
       const no = row.querySelector('[data-cnno]').value.trim();
       const dt = row.querySelector('[data-cndate]').value || null;
@@ -695,8 +754,11 @@ function queueActionRow(row, it, kind){
 }
 function queueSummary(it, kind){
   const p = it.payload || {};
-  if(kind === 'credit_note')
-    return `${esc(p.cn_billno||'-')}${p.is_vat?' · VAT':''}${p.source_pimas_billno?' · บิลซื้อ '+esc(p.source_pimas_billno):''}${p.vendor?' · '+esc(p.vendor):''} · สุทธิ ${money(p.aftertax)}`;
+  if(kind === 'credit_note'){
+    const kindLbl = String(p.cn_kind||'')==='return' ? 'คืนสินค้า' : 'สินค้าไม่ครบ';
+    const waitDoc = (p.is_vat && String(p.cn_status||'')==='awaiting_vendor_doc') ? ' · เอกสารภายใน' : '';
+    return `${esc(p.cn_billno||'-')} · ${kindLbl}${p.is_vat?' · VAT':''}${waitDoc}${p.source_pimas_billno?' · บิลซื้อ '+esc(p.source_pimas_billno):''}${p.vendor?' · '+esc(p.vendor):''} · สุทธิ ${money(p.aftertax)}`;
+  }
   if(kind === 'pending_tax_inv')
     return `ใบส่งของ ${esc(p.short_id||it.id)}${p.vendor_name?' · '+esc(p.vendor_name):''} · ค้างใบกำกับ ${money(p.remaining_net)}`;
   if(kind === 'discrepancy')
@@ -718,7 +780,12 @@ async function loadQueue(){
         row.className = 'row';
         row.innerHTML = `<div style="flex:1"><span class="chip ok">ครบแล้ว</span> <strong>${esc(cn.cn_billno||'-')}</strong>
           <div class="meta">บิลซื้อ ${esc(cn.source_pimas_billno||'-')} · ${esc(cn.vendor_name||cn.vendor_acctno||'')} · สุทธิ ${money(cn.aftertax)}
-          ${cn.vendor_cn_no?(' · เลขเจ้าหนี้ '+esc(cn.vendor_cn_no)+(cn.vendor_cn_date?' · '+esc(cn.vendor_cn_date):'')):''}</div></div>`;
+          ${cn.vendor_cn_no?(' · เลขเจ้าหนี้ '+esc(cn.vendor_cn_no)+(cn.vendor_cn_date?' · '+esc(cn.vendor_cn_date):'')):''}</div>
+          <div class="act"><div class="bar" style="margin-top:8px">
+            <button type="button" class="ghost" data-cn-view>ดูรายละเอียด</button>
+            <button type="button" class="ghost" data-cn-print>พิมพ์เอกสาร</button>
+          </div></div></div>`;
+        wireCnViewPrint(row, cn.credit_note_id);
         box.appendChild(row);
       });
     }else{

@@ -1033,6 +1033,67 @@ def credit_notes_payload(*, status: str = "", limit: int = 80) -> dict[str, Any]
     return {"credit_notes": db.list_credit_notes(status=status, limit=limit)}
 
 
+def _source_receipt_for_cn(cn: dict[str, Any]) -> dict[str, Any] | None:
+    """Best-effort read of the BN receipt linked to a credit note (never writes)."""
+    rid = str(cn.get("receipt_id") or "").strip()
+    if not rid:
+        return None
+    try:
+        return db.get_receipt(rid)
+    except HqReceiveError:
+        return None
+    except Exception:
+        return None
+
+
+def credit_note_detail_payload(credit_note_id: str) -> dict[str, Any]:
+    """Lazy-load CN detail for รอจัดการ (read-only; no PARTS9 / stock / AP writes)."""
+    from src.hq_receive.sheets.credit_note import (
+        document_title,
+        is_internal_document,
+        reason_text,
+    )
+
+    cn = db.get_credit_note(credit_note_id)
+    source = _source_receipt_for_cn(cn)
+    return {
+        "credit_note": cn,
+        "source_receipt": (
+            {
+                "receipt_id": source.get("receipt_id"),
+                "short_id": source.get("short_id"),
+                "pimas_billno": source.get("pimas_billno") or source.get("kcw_billno"),
+                "vendor_billno": source.get("vendor_billno"),
+                "vendor_bill_date": source.get("vendor_bill_date"),
+                "receive_date": source.get("receive_date"),
+                "vendor_acctno": source.get("vendor_acctno"),
+                "vendor_name": source.get("vendor_name"),
+                "subtotal": source.get("subtotal"),
+                "vat": source.get("vat"),
+                "tax": source.get("tax"),
+                "beforetax": source.get("beforetax"),
+                "net": source.get("net"),
+            }
+            if source
+            else None
+        ),
+        "document_title": document_title(cn),
+        "internal_document": is_internal_document(cn),
+        "reason": reason_text(cn),
+        "print_path": f"/hq-receive/print/credit-note/{cn.get('credit_note_id')}",
+    }
+
+
+def print_credit_note_html(credit_note_id: str) -> str:
+    """Render KCCN/7KCCN print HTML. Read-only — does not create bills or change status."""
+    from src.hq_receive.sheets.credit_note import render_credit_note_sheet
+
+    cn = db.get_credit_note(credit_note_id)
+    if str(cn.get("status") or "") == "canceled":
+        raise HqReceiveError("cn_canceled", "ใบลดหนี้นี้ยกเลิกแล้ว พิมพ์ไม่ได้")
+    return render_credit_note_sheet(cn, source_receipt=_source_receipt_for_cn(cn))
+
+
 def _build_return_lines(
     receipt: dict[str, Any], selections: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:

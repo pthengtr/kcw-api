@@ -80,6 +80,8 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 - `GET /api/queue` + `POST /api/queue/{id}/resolve` — unified รอจัดการ queue
 - `GET /api/docs/open-do` + `GET|POST /api/tax-invoices` — DO → Tax Invoice matching (N:1, 1:N, variance → รอจัดการ, zero double stock/AP)
 - `GET /api/credit-notes?status=awaiting_vendor_doc|completed|`
+- `GET /api/credit-notes/{id}` — lazy CN detail for รอจัดการ (read-only)
+- `GET /print/credit-note/{id}` — KCCN/7KCCN print HTML (CNTAD-like, creditor side; no bill/status/stock/AP side effects)
 - `POST /api/credit-notes/{id}/vendor-doc`
 - `POST /api/calc` — live totals/line cost preview (same engine as save/confirm; body = receipt body with `bill_price` / `line_total` + `entry_mode`, `line_discount_*`, `header_discount_*`, `bill_net`, `accept_rounding`)
 - `POST|PUT|GET /api/receipts[/{id}]` (body now accepts `doc_type`, `vat_mode`, `calc_mode`, `free_qty`, `entry_total_*`, `line_discount_*`, `quarantine_qty`, `po_close_remaining`)
