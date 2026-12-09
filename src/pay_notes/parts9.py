@@ -21,6 +21,42 @@ def _site_key(site: str) -> str:
     return (site or "hq").strip().lower()
 
 
+def not_on_live_pay_note_sql(pimas_alias: str = "i") -> str:
+    """True when PIMAS.NOTENO is empty or is not a live (non-canceled) PVMAS label.
+
+    HQ receive stores the vendor invoice number in PIMAS.NOTENO. Pay-notes also
+    stamps the billing-note label into the same column. Treat the bill as free
+    unless that NOTENO matches an active PVMAS row for the same vendor.
+
+    Always pass a PIMAS alias so unqualified NOTENO/ACCTNO inside the EXISTS
+    subquery cannot bind to dbo.PVMAS (SQL Server would make NOT EXISTS always false).
+    """
+    alias = (pimas_alias or "i").strip() or "i"
+    return f"""(
+          ISNULL(LTRIM(RTRIM({alias}.NOTENO)), '') = ''
+          OR NOT EXISTS (
+            SELECT 1
+            FROM dbo.PVMAS p
+            WHERE LTRIM(RTRIM(p.ACCTNO)) = LTRIM(RTRIM({alias}.ACCTNO))
+              AND LTRIM(RTRIM(p.NOTENO)) = LTRIM(RTRIM({alias}.NOTENO))
+              AND ISNULL(p.CANCELED, 'N') <> 'Y'
+          )
+        )"""
+
+
+def stampable_noteno_sql(
+    *,
+    allow_current_noteno: bool = False,
+    pimas_alias: str = "i",
+) -> str:
+    """WHERE fragment: PIMAS row may receive a pay-note NOTENO stamp."""
+    alias = (pimas_alias or "i").strip() or "i"
+    free = not_on_live_pay_note_sql(alias)
+    if allow_current_noteno:
+        return f"(LTRIM(RTRIM({alias}.NOTENO)) = :noteno OR {free})"
+    return free
+
+
 def search_vendors(site: str, q: str, *, limit: int = 30) -> list[dict[str, Any]]:
     needle = (q or "").strip()
     if len(needle) < 1:
@@ -56,16 +92,17 @@ def list_pickable_bills(site: str, acctno: str, *, limit: int = 200) -> list[dic
     if not acct:
         return []
     eng = get_site_engine(_site_key(site))
+    free = not_on_live_pay_note_sql("i")
     sql = text(
         f"""
         SELECT TOP (:lim) {_BILL_COLS}
-        FROM dbo.PIMAS
-        WHERE LTRIM(RTRIM(ACCTNO)) = :acctno
-          AND ISNULL(LTRIM(RTRIM(NOTENO)), '') = ''
-          AND ISNULL(LTRIM(RTRIM(VOUCNO2)), '') = ''
-          AND ISNULL(PAID, 'N') = 'N'
-          AND ISNULL(CANCELED, 'N') <> 'Y'
-        ORDER BY BILLDATE DESC, BILLNO DESC
+        FROM dbo.PIMAS i
+        WHERE LTRIM(RTRIM(i.ACCTNO)) = :acctno
+          AND {free}
+          AND ISNULL(LTRIM(RTRIM(i.VOUCNO2)), '') = ''
+          AND ISNULL(i.PAID, 'N') = 'N'
+          AND ISNULL(i.CANCELED, 'N') <> 'Y'
+        ORDER BY i.BILLDATE DESC, i.BILLNO DESC
         """
     )
     try:
@@ -148,22 +185,19 @@ def fetch_bills_for_note(
         params[f"b{i}"] = b
     if note:
         params["noteno"] = note
-        noteno_clause = (
-            "AND (ISNULL(LTRIM(RTRIM(NOTENO)), '') = ''"
-            " OR LTRIM(RTRIM(NOTENO)) = :noteno)"
-        )
+        noteno_clause = f"AND {stampable_noteno_sql(allow_current_noteno=True, pimas_alias='i')}"
     else:
-        noteno_clause = "AND ISNULL(LTRIM(RTRIM(NOTENO)), '') = ''"
+        noteno_clause = f"AND {stampable_noteno_sql(allow_current_noteno=False, pimas_alias='i')}"
     sql = text(
         f"""
         SELECT {_BILL_COLS}, JOURMODE
-        FROM dbo.PIMAS
-        WHERE LTRIM(RTRIM(ACCTNO)) = :acctno
-          AND LTRIM(RTRIM(BILLNO)) IN ({placeholders})
+        FROM dbo.PIMAS i
+        WHERE LTRIM(RTRIM(i.ACCTNO)) = :acctno
+          AND LTRIM(RTRIM(i.BILLNO)) IN ({placeholders})
           {noteno_clause}
-          AND ISNULL(LTRIM(RTRIM(VOUCNO2)), '') = ''
-          AND ISNULL(PAID, 'N') = 'N'
-          AND ISNULL(CANCELED, 'N') <> 'Y'
+          AND ISNULL(LTRIM(RTRIM(i.VOUCNO2)), '') = ''
+          AND ISNULL(i.PAID, 'N') = 'N'
+          AND ISNULL(i.CANCELED, 'N') <> 'Y'
         """
     )
     with eng.connect() as conn:

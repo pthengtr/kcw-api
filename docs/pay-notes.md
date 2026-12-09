@@ -140,6 +140,12 @@ Blocked once proof is attached, or if the voucher is `DONE`/`POSTED`.
 
 `NOTENO` is the supplier’s label (≤15 chars) and may be reused across payment cycles. When KSS already has PIMAS/PVMAS stamps on that label, pay-notes auto-allocates `EE1044-04_1`, `EE1044-04_2`, … on create. The UI shows the bare vendor label (`EE1044-04`); storage/API use the suffixed KSS value.
 
+### HQ-receive bills (BN*) and pickable list
+
+HQ goods receive writes the **vendor invoice number** into `PIMAS.NOTENO` (and `NOTEDATE`) when confirming a purchase bill. Pay-notes later reuses the same column for the billing-note stamp.
+
+Pickable / stampable bills are therefore **not** limited to empty `NOTENO`. A bill is free when `PAID=N`, `VOUCNO2` empty, not canceled, and its current `NOTENO` is either blank **or** does not match a live (non-canceled) `PVMAS` row for that vendor. Creating a note overwrites vendor-invoice `NOTENO` with the pay-note label (same as the legacy PARTS9 stamp).
+
 Remediate existing open notes with paid+open PIMAS on one label:
 
 `python scripts/remediate_noteno_collisions.py` (dry-run) · `--apply` to write.
