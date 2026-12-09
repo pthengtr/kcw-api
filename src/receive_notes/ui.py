@@ -2815,7 +2815,29 @@ async function saveEditReceiptMeta() {
         $('editRcptGateWrap')?.classList.remove('hidden');
         if (j.edit_gate) detailPayload.edit_gate = j.edit_gate;
       }
+      // Legacy: audit failed after meta write used to 503. Refresh and show the
+      // date actually stored so staff know whether to press save again.
+      if (j.code === 'audit_unavailable' || j.persisted) {
+        const savedAt = (j.new_values && j.new_values.received_at) || body.received_at || '';
+        if ($('editRcptMsg')) {
+          $('editRcptMsg').innerHTML =
+            `<span class="err">${esc(j.error || 'บันทึกประวัติแก้ไขไม่สำเร็จ')}</span>` +
+            `<div class="muted" style="margin-top:.35rem">ข้อมูลรับชำระที่บันทึกแล้ว: วันที่ ${esc(fmtDate(savedAt) || savedAt || '—')} — เปิดดูรายละเอียดเพื่อตรวจซ้ำ ไม่ต้องกดบันทึกซ้ำถ้าวันที่ถูกต้องแล้ว</div>`;
+        }
+        try { await loadVouchers(); } catch (_) {}
+        return;
+      }
       throw new Error(j.error || j.detail || 'บันทึกไม่สำเร็จ');
+    }
+    const savedAt = (j.new_values && j.new_values.received_at) || body.received_at || '';
+    if (j.audit_warning) {
+      if ($('editRcptMsg')) {
+        $('editRcptMsg').innerHTML =
+          `<span class="ok">บันทึกแล้ว · วันที่รับชำระ ${esc(fmtDate(savedAt) || savedAt || '—')}</span>` +
+          `<div class="muted" style="margin-top:.35rem">${esc(j.audit_warning)}</div>`;
+      }
+      await loadVouchers();
+      return;
     }
     try { $('dlgEditReceipt').close(); } catch (_) {}
     await loadVouchers();
