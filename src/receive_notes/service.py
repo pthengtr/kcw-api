@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
+
+logger = logging.getLogger(__name__)
 
 from src.receive_notes.company_banks import (
     brdet_line_from_payment,
@@ -1890,6 +1893,10 @@ def edit_vouchered_receive_meta(
         except Exception:
             pass
 
+    # KSS / overlay are already committed above. Never fail the whole edit on audit
+    # insert — that falsely tells staff "บันทึกไม่สำเร็จ" after PARTS9 already changed.
+    audit = None
+    audit_warning: str | None = None
     try:
         audit = insert_receipt_edit_audit(
             client,
@@ -1906,11 +1913,15 @@ def edit_vouchered_receive_meta(
             },
         )
     except Exception as exc:
-        raise ReceiveServiceError(
-            "receipt edit audit unavailable "
-            "(apply receive_note.receipt_edit_audit migration / reload PostgREST)",
-            code="audit_unavailable",
-        ) from exc
+        logger.warning(
+            "receipt edit audit unavailable for %s (meta already saved): %s",
+            voucno,
+            exc,
+        )
+        audit_warning = (
+            "บันทึกข้อมูลแล้ว แต่บันทึกประวัติแก้ไขไม่ได้ "
+            "(receipt_edit_audit unavailable)"
+        )
     history = list_receipt_edit_audits(client, voucno=voucno, limit=20)
     return {
         "unchanged": False,
@@ -1922,6 +1933,8 @@ def edit_vouchered_receive_meta(
         "edit_gate": gate,
         "receipt": overlay,
         "audit": audit,
+        "audit_warning": audit_warning,
         "edit_history": history,
         "settle_method": settle,
+        "persisted": True,
     }

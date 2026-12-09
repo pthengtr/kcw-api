@@ -1068,6 +1068,8 @@ def test_edit_vouchered_receive_meta_allows_multi_bank_change(monkeypatch):
         operator="tester",
     )
     assert result["unchanged"] is False
+    assert result["persisted"] is True
+    assert result["audit_warning"] is None
     assert result["settle_method"] == "multi"
     assert result["new_values"]["receive_bank_key"] == "ktb_44244"
     assert result["old_values"]["receive_bank_key"] == "kbank_91723"
@@ -1085,6 +1087,101 @@ def test_edit_vouchered_receive_meta_allows_multi_bank_change(monkeypatch):
             },
         )
     ]
+
+
+def test_edit_vouchered_receive_meta_soft_fails_audit_after_kss(monkeypatch):
+    """PARTS9/overlay already saved — audit insert must not look like total failure."""
+    import src.receive_notes.service as svc
+
+    overlay = {
+        "id": "rcpt-audit",
+        "voucno": "RCN6911-007",
+        "received_at": "2026-11-24",
+        "remark": "TEST",
+        "receipt_channel": [
+            {
+                "id": "ch-1",
+                "settle_method": "cash",
+                "chkdate": "2026-11-24",
+                "amount": 20,
+            }
+        ],
+    }
+    kss_calls: list[dict] = []
+
+    class _Settings:
+        receive_notes_write_enabled = True
+        site = "HQ"
+
+    monkeypatch.setattr(svc, "get_receive_notes_settings", lambda: _Settings())
+    monkeypatch.setattr(svc, "get_receive_notes_supabase_client", lambda: object())
+    monkeypatch.setattr(
+        svc,
+        "get_note_header",
+        lambda *_a, **_k: {
+            "voucno": "RCN6911-007",
+            "VOUCDATE": "2026-11-24",
+            "POSTED1": "N",
+            "POSTED2": "N",
+            "DONE": "N",
+        },
+    )
+    monkeypatch.setattr(
+        svc,
+        "list_brdet",
+        lambda *_a, **_k: [
+            {
+                "ID": 1,
+                "CHKNO": "PA2611240025",
+                "CHKDATE": "2026-11-24",
+                "BANKNAME": "",
+                "ACCTNO": "",
+                "DONE": "N",
+                "settle_method": "cash",
+            }
+        ],
+    )
+    monkeypatch.setattr(svc, "get_receipt_by_voucno", lambda *_a, **_k: overlay)
+    monkeypatch.setattr(svc, "get_note", lambda *_a, **_k: {"remark": "TEST"})
+    monkeypatch.setattr(
+        svc,
+        "patch_receipt",
+        lambda *_a, **_k: {**overlay, "received_at": "2026-11-23"},
+    )
+    monkeypatch.setattr(svc, "patch_receipt_channel", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        svc,
+        "get_receipt",
+        lambda *_a, **_k: {**overlay, "received_at": "2026-11-23"},
+    )
+    monkeypatch.setattr(svc, "patch_note", lambda *_a, **_k: None)
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("PGRST205 schema cache")
+
+    monkeypatch.setattr(svc, "insert_receipt_edit_audit", _boom)
+    monkeypatch.setattr(svc, "list_receipt_edit_audits", lambda *_a, **_k: [])
+
+    def _fake_kss(**kwargs):
+        kss_calls.append(dict(kwargs))
+        return {"voucno": "RCN6911-007", "updated": 1}
+
+    monkeypatch.setattr(svc, "update_voucher_receive_meta", _fake_kss)
+
+    result = svc.edit_vouchered_receive_meta(
+        acctno="TEST",
+        noteno="BNN6911-016",
+        received_at="2026-11-23",
+        operator="tester",
+    )
+    assert result["persisted"] is True
+    assert result["unchanged"] is False
+    assert result["audit"] is None
+    assert result["audit_warning"]
+    assert result["new_values"]["received_at"] == "2026-11-23"
+    assert result["old_values"]["received_at"] == "2026-11-24"
+    assert len(kss_calls) == 1
+    assert kss_calls[0]["chkdate"] == "2026-11-23"
 
 
 def test_edit_vouchered_receive_meta_rejects_pure_cash(monkeypatch):
@@ -1152,6 +1249,10 @@ def test_ui_edit_receipt_bank_allows_multi():
     assert "m === 'transfer' || m === 'cheque'" in html
     # Prefer transfer/cheque BRDET line for bank display, not cash-first [0].
     assert "bankPay" in html
+    # Soft-fail audit / legacy 503 must surface the date already persisted.
+    assert "audit_unavailable" in html
+    assert "audit_warning" in html
+    assert "ไม่ต้องกดบันทึกซ้ำ" in html
 
 
 def test_billing_note_and_receipt_print_footer_has_three_sign_boxes():
