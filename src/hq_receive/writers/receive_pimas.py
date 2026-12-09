@@ -71,9 +71,14 @@ def friendly_sql_error(exc: BaseException) -> str:
     )
 
 
-def _assert_not_already_posted(conn, acctno: str, noteno: str, billdate: datetime) -> None:
-    """Refuse to post the same vendor doc twice on the same day (retry safety)."""
-    if not noteno:
+def _assert_not_already_posted(conn, acctno: str, vendor_doc: str, billdate: datetime) -> None:
+    """Refuse to post the same vendor doc twice on the same day (retry safety).
+
+    Matches legacy HQ-receive rows (invoice in ``NOTENO``) and native Kacc9
+    rows (invoice keyed as ``BILLNO``). New HQ-receive posts leave ``NOTENO``
+    null — supplier invoice lives in Supabase ``vendor_billno`` only.
+    """
+    if not vendor_doc:
         return
     row = conn.execute(
         text(
@@ -81,18 +86,21 @@ def _assert_not_already_posted(conn, acctno: str, noteno: str, billdate: datetim
             SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO
             FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
             WHERE LTRIM(RTRIM(ACCTNO)) = :a
-              AND LTRIM(RTRIM(COALESCE(NOTENO,''))) = :n
+              AND (
+                LTRIM(RTRIM(COALESCE(NOTENO,''))) = :n
+                OR LTRIM(RTRIM(BILLNO)) = :n
+              )
               AND BILLDATE = :d
               AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
               AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
             """
         ),
-        {"a": acctno, "n": noteno, "d": billdate, "bt": BILLTYPE},
+        {"a": acctno, "n": vendor_doc, "d": billdate, "bt": BILLTYPE},
     ).mappings().first()
     if row:
         raise HqReceiveError(
             "duplicate_vendor_bill",
-            f"บิลเจ้าหนี้ {noteno} ถูกบันทึกเป็น {row.get('BILLNO')} ในระบบเก่าแล้ว — ไม่บันทึกซ้ำ",
+            f"บิลเจ้าหนี้ {vendor_doc} ถูกบันทึกเป็น {row.get('BILLNO')} ในระบบเก่าแล้ว — ไม่บันทึกซ้ำ",
         )
 
 
@@ -428,13 +436,8 @@ def post_vendor_receive(
             # TAXIC: 'N' because PIDET.AMOUNT holds ex-VAT base (verified on
             # live PARTS9 purchase bills where PIMAS.VAT=7.0, PIDET.VAT=7.0).
             taxic = "N"
-            doc_no = vendor_billno or None
-            doc_date = None
-            if receipt.get("vendor_bill_date"):
-                try:
-                    doc_date = datetime.strptime(str(receipt["vendor_bill_date"])[:10], "%Y-%m-%d")
-                except ValueError:
-                    doc_date = None
+            # Leave NOTENO/NOTEDATE null — pay-notes owns that column. Supplier
+            # invoice number stays in Supabase receipts.vendor_billno only.
 
             conn.execute(
                 text(
@@ -451,7 +454,7 @@ def post_vendor_receive(
                       :billtype, :billdate, :billtime, :billno, :lines, :taxic,
                       :discount, 0, :beforetax, :vat, :tax, :aftertax, 0, 0,
                       'N', :cashed, 0, 0, :dueamt,
-                      :acctno, :acctname, :po, :sale, :re, :noteno, :remarks,
+                      :acctno, :acctname, :po, :sale, :re, NULL, :remarks,
                       'N', 'N', 'N', 'N'
                     )
                     """
@@ -478,19 +481,9 @@ def post_vendor_receive(
                     "po": po_field or None,
                     "sale": sale_name,
                     "re": re_name,
-                    "noteno": doc_no,
                     "remarks": remarks,
                 },
             )
-            # Stamp NOTEDATE when a supplier doc date is known (best-effort).
-            if doc_date is not None:
-                try:
-                    conn.execute(
-                        text("UPDATE dbo.PIMAS SET NOTEDATE = :nd WHERE BILLNO = :bn"),
-                        {"nd": doc_date, "bn": billno},
-                    )
-                except Exception:
-                    pass  # NOTEDATE column may not exist on all KSS builds
 
             pidet_insert = text(
                 """

@@ -567,7 +567,7 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
     if receipt.get("status") not in {"draft", "dry_run"}:
         raise HqReceiveError("already_confirmed", "ใบรับนี้ยืนยันแล้ว")
 
-    # Same truncated vendor bill no. for duplicate check, PARTS9 NOTENO, and storage.
+    # Same truncated vendor bill no. for duplicate check and Supabase storage.
     vendor_billno = clean_vendor_billno(receipt.get("vendor_billno"))
     receipt = {
         **receipt,

@@ -83,9 +83,11 @@ def test_trade_history_payloads_pass_site_and_months(monkeypatch):
     assert seen["kind"] == "purchase"
 
 
-def test_purchase_history_bill_label_prefers_vendor_billno():
+def test_purchase_history_bill_label_prefers_vendor_billno(monkeypatch):
+    from src.hq_po import trade_history
     from src.hq_po.trade_history import annotate_purchase_bill_labels
 
+    monkeypatch.setattr(trade_history, "_overlay_vendor_billnos", lambda rows: None)
     rows = annotate_purchase_bill_labels(
         [
             {"billno": "BN691200351", "vendor_billno": "IV2612-0397"},
@@ -97,6 +99,22 @@ def test_purchase_history_bill_label_prefers_vendor_billno():
     assert rows[0]["billno"] == "BN691200351"  # link key unchanged
     assert rows[1]["bill_label"] == "CHA6900662"
     assert rows[2]["bill_label"] == "IV6951213"
+
+
+def test_purchase_history_overlay_fills_bn_vendor_billno(monkeypatch):
+    from src.hq_po import trade_history
+    from src.hq_po.trade_history import annotate_purchase_bill_labels
+
+    monkeypatch.setattr(
+        "src.hq_receive.db_v2.vendor_billnos_for_pimas",
+        lambda billnos: {"BN691200442": "D-0-261200239"},
+    )
+    rows = annotate_purchase_bill_labels(
+        [{"billno": "BN691200442", "vendor_billno": ""}]
+    )
+    assert rows[0]["vendor_billno"] == "D-0-261200239"
+    assert rows[0]["bill_label"] == "D-0-261200239"
+    assert rows[0]["billno"] == "BN691200442"
 
 
 def test_release_badge_names_the_old_vendor():

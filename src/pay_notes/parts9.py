@@ -24,9 +24,9 @@ def _site_key(site: str) -> str:
 def not_on_live_pay_note_sql(pimas_alias: str = "i") -> str:
     """True when PIMAS.NOTENO is empty or is not a live (non-canceled) PVMAS label.
 
-    HQ receive stores the vendor invoice number in PIMAS.NOTENO. Pay-notes also
-    stamps the billing-note label into the same column. Treat the bill as free
-    unless that NOTENO matches an active PVMAS row for the same vendor.
+    Pay-notes owns PIMAS.NOTENO for the billing-note stamp. Older HQ-receive
+    rows may still have a vendor invoice in that column; treat the bill as free
+    unless NOTENO matches an active PVMAS row for the same vendor.
 
     Always pass a PIMAS alias so unqualified NOTENO/ACCTNO inside the EXISTS
     subquery cannot bind to dbo.PVMAS (SQL Server would make NOT EXISTS always false).
