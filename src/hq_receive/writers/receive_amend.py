@@ -38,7 +38,12 @@ from sqlalchemy.exc import DBAPIError, ProgrammingError
 
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.guards import HqReceiveError
-from src.hq_receive.legacy_text import NOTENO_COL_LEN, clean_text, clean_vendor_billno
+from src.hq_receive.legacy_text import (
+    NOTENO_COL_LEN,
+    clean_text,
+    clean_vendor_billno,
+    rcvdno_for_billno,
+)
 from src.hq_receive.rules import (
     assert_confirmable,
     line_po_consumed_qty,
@@ -315,7 +320,7 @@ def _reverse_iclow(conn, *, iclow_id: int, consumed: float, billno: str) -> None
         raise HqReceiveError("iclow_missing", f"ไม่พบรายการ PO (ICLOW {iclow_id}) ในระบบเก่า — แก้ไขไม่ได้")
     if _flag(row.get("RECEIVED")) == "Y":
         rcvdno = str(row.get("RCVDNO") or "").strip()
-        if rcvdno != billno[:40]:
+        if rcvdno != rcvdno_for_billno(billno):
             raise HqReceiveError(
                 "iclow_conflict",
                 f"รายการ PO (ICLOW {iclow_id}) ถูกรับปิดโดยบิล {rcvdno or 'อื่น'} แล้ว — "
@@ -331,7 +336,7 @@ def _reverse_iclow(conn, *, iclow_id: int, consumed: float, billno: str) -> None
                   AND LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(RCVDNO,'')))) = :bn
                 """
             ),
-            {"iclow_id": int(iclow_id), "bn": billno[:40]},
+            {"iclow_id": int(iclow_id), "bn": rcvdno_for_billno(billno)},
         )
         if res.rowcount != 1:
             raise HqReceiveError("iclow_conflict", f"เปิดยอดค้างรับ ICLOW {iclow_id} คืนไม่สำเร็จ")
@@ -755,7 +760,7 @@ def amend_vendor_receive(
                         conn,
                         iclow_id=iclow_id,
                         line=new_by_iclow[iclow_id],
-                        rcvdno=billno[:40],
+                        rcvdno=rcvdno_for_billno(billno),
                         rcvddate=billdate,
                     )
 
@@ -769,7 +774,7 @@ def amend_vendor_receive(
                               AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(RECEIVED,'')))) = 'Y'
                             """
                         ),
-                        {"d": billdate, "bn": billno},
+                        {"d": billdate, "bn": rcvdno_for_billno(billno)},
                     )
                 except Exception:
                     warnings.append("ปรับวันที่รับของใน PO ไม่สำเร็จ (ไม่กระทบสต็อก/ยอดค้างรับ)")

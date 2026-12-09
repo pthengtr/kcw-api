@@ -23,6 +23,13 @@ NOTENO_COL_LEN = 15
 VENDOR_BILLNO_LEN = 13
 NOTENO_LEN = VENDOR_BILLNO_LEN  # alias for vendor-bill writes
 PO_LEN = 15
+# dbo.ICLOW.RCVDNO is nvarchar(12); native Kacc9 stores left-12 of BILLNO.
+RCVDNO_LEN = 12
+
+
+def rcvdno_for_billno(billno: object) -> str:
+    """PARTS9 ICLOW.RCVDNO value for a purchase ``BILLNO`` (left-12)."""
+    return clean_text(billno, RCVDNO_LEN)
 
 _CTRL = re.compile(r"[\x00-\x1f\x7f]+")
 
