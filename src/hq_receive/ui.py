@@ -60,6 +60,22 @@ button:disabled{opacity:.55;cursor:default}
 .field > span{color:#475467;font-size:12px}
 .field input.field-invalid{border-color:var(--bad)}
 .field .field-warn{color:var(--bad);font-size:12px;line-height:1.35}
+/* document header: compact 2-row desktop layout (widths sized to content) */
+.doc-grid{display:grid;gap:8px}
+.doc-row{display:grid;gap:8px;align-items:start}
+.doc-row .field input,.doc-row .field select{width:100%}
+@media (min-width:721px){
+  .doc-row-1{grid-template-columns:minmax(11.5rem,1.35fr) minmax(8.5rem,1.15fr) 8.75rem 8.75rem}
+  .doc-row-2{grid-template-columns:minmax(8rem,9.5rem) minmax(7rem,8.5rem) minmax(8rem,1fr)}
+}
+@media (max-width:720px) and (min-width:480px){
+  .doc-row-1{grid-template-columns:1fr 1fr}
+  .doc-row-2{grid-template-columns:1fr 1fr}
+  .doc-row-2 .field-receiver{grid-column:1 / -1}
+}
+@media (max-width:479px){
+  .doc-row{grid-template-columns:1fr}
+}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th,td{border-bottom:1px solid #eaecf0;padding:7px 4px;text-align:left;vertical-align:top}
 th.num,td.num{text-align:right;white-space:nowrap}
@@ -272,31 +288,35 @@ dialog h3{margin:0 0 10px;font-size:16px}
           เปลี่ยนเจ้าหนี้ไม่ได้ · รายการที่จัดเก็บเข้าที่แล้วลดจำนวนต่ำกว่าที่เก็บไม่ได้ · บิลที่ชำระเจ้าหนี้แล้ว / ผูกใบวางบิล / ปิดงวด / มีใบลดหนี้ แก้ไม่ได้</div>
         <label class="field" style="margin-top:8px"><span>เหตุผลการแก้ไข *</span><input id="amendReason" maxlength="200" placeholder="เช่น คีย์ราคาผิด / ส่วนลดไม่ครบ"/></label>
       </div>
-      <div class="grid">
-        <label class="field"><span>ประเภทเอกสาร</span>
-          <select id="docType">
-            <option value="tax_invoice">บิล VAT</option>
-            <option value="delivery_note">บิลรอใบกำกับภาษี</option>
-            <option value="non_vat">บิลไม่มี VAT</option>
-          </select>
-          <span class="meta" id="docTypeHint"></span>
-        </label>
-        <label class="field"><span>ราคาตามบิล</span>
-          <select id="priceBasis">
-            <option value="inclusive">รวม VAT</option>
-            <option value="exclusive">ไม่รวม VAT</option>
-          </select>
-        </label>
-        <label class="field"><span>เลขบิลเจ้าหนี้</span><input id="vendorBillno" maxlength="40" autocomplete="off"/><span class="meta" id="vendorBillnoHint" hidden></span><span class="field-warn" id="vendorBillnoErr" hidden></span></label>
-        <label class="field"><span>วันที่บิล (DD/MM/YYYY)</span><input id="vendorBillDate" data-dmy placeholder="DD/MM/YYYY" inputmode="numeric" maxlength="10" autocomplete="off"/><span class="field-warn" id="vendorBillDateErr" hidden></span></label>
-        <label class="field"><span>วันที่รับ (DD/MM/YYYY)</span><input id="receiveDate" data-dmy placeholder="DD/MM/YYYY" inputmode="numeric" maxlength="10" autocomplete="off"/></label>
-        <label class="field"><span>ชำระ</span>
-          <select id="payMethod">
-            <option value="credit">ลงบัญชี</option>
-            <option value="cash">ชำระสด</option>
-          </select>
-        </label>
-        <div class="field"><span>ผู้รับสินค้า</span><strong id="receiverName" style="padding:9px 0">__USER__</strong></div>
+      <div class="doc-grid">
+        <div class="doc-row doc-row-1">
+          <label class="field"><span>ประเภทเอกสาร</span>
+            <select id="docType">
+              <option value="tax_invoice">บิล VAT</option>
+              <option value="delivery_note">บิลรอใบกำกับภาษี</option>
+              <option value="non_vat">บิลไม่มี VAT</option>
+            </select>
+            <span class="meta" id="docTypeHint"></span>
+          </label>
+          <label class="field"><span>เลขบิลเจ้าหนี้</span><input id="vendorBillno" maxlength="40" autocomplete="off"/><span class="meta" id="vendorBillnoHint" hidden></span><span class="field-warn" id="vendorBillnoErr" hidden></span></label>
+          <label class="field"><span>วันที่บิล (DD/MM/YYYY)</span><input id="vendorBillDate" data-dmy placeholder="DD/MM/YYYY" inputmode="numeric" maxlength="10" autocomplete="off"/><span class="field-warn" id="vendorBillDateErr" hidden></span></label>
+          <label class="field"><span>วันที่รับ (DD/MM/YYYY)</span><input id="receiveDate" data-dmy placeholder="DD/MM/YYYY" inputmode="numeric" maxlength="10" autocomplete="off"/></label>
+        </div>
+        <div class="doc-row doc-row-2">
+          <label class="field"><span>ราคาตามบิล</span>
+            <select id="priceBasis">
+              <option value="inclusive">รวม VAT</option>
+              <option value="exclusive">ไม่รวม VAT</option>
+            </select>
+          </label>
+          <label class="field"><span>ชำระ</span>
+            <select id="payMethod">
+              <option value="credit">ลงบัญชี</option>
+              <option value="cash">ชำระสด</option>
+            </select>
+          </label>
+          <div class="field field-receiver"><span>ผู้รับสินค้า</span><strong id="receiverName" style="padding:9px 0">__USER__</strong></div>
+        </div>
       </div>
       <div class="note" id="varianceHint" hidden style="margin-top:10px">
         จำนวนตามบิล ≠ รับจริง — เลือกว่าจะทำใบลดหนี้ / รอของตามมา / เปลี่ยนสินค้า
