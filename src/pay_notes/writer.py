@@ -61,6 +61,7 @@ def create_pay_note(
         note_exists,
         open_unvouchered_note_exists,
         resolve_stored_noteno,
+        stampable_noteno_sql,
     )
 
     bare = display_noteno((noteno or "").strip())
@@ -131,18 +132,20 @@ def create_pay_note(
                     "billamt": billamt,
                 },
             )
+            stamp_ok = stampable_noteno_sql(allow_current_noteno=False, pimas_alias="i")
             for bill in bills:
                 bno = str(bill.get("BILLNO") or "").strip()
                 conn.execute(
                     text(
-                        """
-                        UPDATE dbo.PIMAS
+                        f"""
+                        UPDATE i
                         SET NOTENO = :noteno, NOTEDATE = :notedate
-                        WHERE LTRIM(RTRIM(ACCTNO)) = :acctno
-                          AND LTRIM(RTRIM(BILLNO)) = :billno
-                          AND ISNULL(LTRIM(RTRIM(NOTENO)), '') = ''
-                          AND ISNULL(LTRIM(RTRIM(VOUCNO2)), '') = ''
-                          AND ISNULL(PAID, 'N') = 'N'
+                        FROM dbo.PIMAS AS i
+                        WHERE LTRIM(RTRIM(i.ACCTNO)) = :acctno
+                          AND LTRIM(RTRIM(i.BILLNO)) = :billno
+                          AND {stamp_ok}
+                          AND ISNULL(LTRIM(RTRIM(i.VOUCNO2)), '') = ''
+                          AND ISNULL(i.PAID, 'N') = 'N'
                         """
                     ),
                     {
@@ -182,7 +185,11 @@ def update_pay_note(
     if not settings.pay_notes_write_enabled:
         raise PayNoteWriteError("PAY_NOTES_WRITE_ENABLED is false", code="write_disabled")
 
-    from src.pay_notes.parts9 import fetch_bills_for_note, list_note_bills
+    from src.pay_notes.parts9 import (
+        fetch_bills_for_note,
+        list_note_bills,
+        stampable_noteno_sql,
+    )
 
     acct = (acctno or "").strip()
     note = (noteno or "").strip()
@@ -271,21 +278,20 @@ def update_pay_note(
                     {"acctno": acct, "billno": bno, "noteno": note},
                 )
 
+            stamp_ok = stampable_noteno_sql(allow_current_noteno=True, pimas_alias="i")
             for bill in new_bills:
                 bno = str(bill.get("BILLNO") or "").strip()
                 conn.execute(
                     text(
-                        """
-                        UPDATE dbo.PIMAS
+                        f"""
+                        UPDATE i
                         SET NOTENO = :noteno, NOTEDATE = :notedate
-                        WHERE LTRIM(RTRIM(ACCTNO)) = :acctno
-                          AND LTRIM(RTRIM(BILLNO)) = :billno
-                          AND ISNULL(LTRIM(RTRIM(VOUCNO2)), '') = ''
-                          AND ISNULL(PAID, 'N') = 'N'
-                          AND (
-                            ISNULL(LTRIM(RTRIM(NOTENO)), '') = ''
-                            OR LTRIM(RTRIM(NOTENO)) = :noteno
-                          )
+                        FROM dbo.PIMAS AS i
+                        WHERE LTRIM(RTRIM(i.ACCTNO)) = :acctno
+                          AND LTRIM(RTRIM(i.BILLNO)) = :billno
+                          AND ISNULL(LTRIM(RTRIM(i.VOUCNO2)), '') = ''
+                          AND ISNULL(i.PAID, 'N') = 'N'
+                          AND {stamp_ok}
                         """
                     ),
                     {

@@ -4,7 +4,14 @@ from src.pay_notes.ui import initials, page
 from src.pay_notes.writer import PayNoteWriteError, create_pay_note, next_voucno, voucher_stem
 from src.pay_notes.config import PayNotesSettings
 from src.pay_notes.noteno import display_noteno, format_suffixed_noteno, noteno_meta, parse_noteno_suffix
-from src.pay_notes.parts9 import attach_pidet_lines, infer_settle_method, list_note_bills_with_lines, resolve_stored_noteno
+from src.pay_notes.parts9 import (
+    attach_pidet_lines,
+    infer_settle_method,
+    list_note_bills_with_lines,
+    not_on_live_pay_note_sql,
+    resolve_stored_noteno,
+    stampable_noteno_sql,
+)
 from src.pay_notes.baht_text import baht_text
 from src.pay_notes.storage import (
     bill_image_prefix,
@@ -66,6 +73,26 @@ def test_pay_notes_commands():
     assert is_pay_notes_command(" โน้ต ")
     assert is_pay_notes_command("paynote")
     assert not is_pay_notes_command("ค้นหา")
+
+
+def test_not_on_live_pay_note_sql_allows_vendor_invoice_noteno():
+    clause = not_on_live_pay_note_sql("i")
+    assert "NOT EXISTS" in clause
+    assert "dbo.PVMAS" in clause
+    assert "CANCELED" in clause
+    # Qualify outer PIMAS so EXISTS cannot bind NOTENO to PVMAS itself.
+    assert "i.NOTENO" in clause
+    assert "i.ACCTNO" in clause
+    assert "ISNULL(LTRIM(RTRIM(i.NOTENO)), '') = ''" in clause
+
+
+def test_stampable_noteno_sql_edit_keeps_current_note():
+    create_clause = stampable_noteno_sql(allow_current_noteno=False, pimas_alias="i")
+    edit_clause = stampable_noteno_sql(allow_current_noteno=True, pimas_alias="i")
+    assert "NOT EXISTS" in create_clause
+    assert "LTRIM(RTRIM(i.NOTENO)) = :noteno" not in create_clause
+    assert "LTRIM(RTRIM(i.NOTENO)) = :noteno" in edit_clause
+    assert "NOT EXISTS" in edit_clause
 
 
 def test_rewrite_explorer_port_to_pay_notes():
