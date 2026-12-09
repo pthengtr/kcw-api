@@ -2330,13 +2330,18 @@ function purchaseRowsHtml(data, limit){
   const shown = Math.max(HIST_PAGE, Number(limit) || HIST_PAGE);
   const view = rows.slice(0, shown);
   return `<table class="hist-table"><thead><tr><th>วันที่</th><th>เลขบิล</th><th>เจ้าหนี้</th><th class="num">จำนวน</th><th class="num">ทุน/หน่วย</th></tr></thead><tbody>
-    ${view.map(row => `<tr>
+    ${view.map(row => {
+      const label = row.bill_label || row.vendor_billno || row.billno || "—";
+      const tip = (row.vendor_billno && row.billno && row.vendor_billno !== row.billno)
+        ? ` title="BN ${esc(row.billno)}"` : "";
+      return `<tr>
       <td>${esc(row.billdate || "—")}</td>
-      <td><button type="button" class="bill-link" data-bill-kind="purchase" data-billno="${esc(row.billno || "")}">${esc(row.billno || "—")}</button></td>
+      <td><button type="button" class="bill-link" data-bill-kind="purchase" data-billno="${esc(row.billno || "")}"${tip}>${esc(label)}</button></td>
       <td>${esc(partyLabel(row))}</td>
       <td class="num">${esc(qtyText(row.qty))}</td>
       <td class="num">${esc(histMoney(row.unit_cost))}</td>
-    </tr>`).join("")}
+    </tr>`;
+    }).join("")}
   </tbody></table>${histMoreBtn(rows.length, view.length)}`;
 }
 function salesRowsHtml(data, limit){
@@ -2360,7 +2365,10 @@ function billDetailHtml(data){
   if(!data) return '<div class="empty">ไม่พบรายละเอียดบิล</div>';
   const lines = data.lines || [];
   const focus = String(data.focus_bcode || "").trim();
-  const head = `${esc(data.billdate || "—")} · ${esc(data.billno || "—")}<div class="meta">${esc(partyLabel(data))}</div>`;
+  const billLabel = data.bill_label || data.vendor_billno || data.billno || "—";
+  const bnTip = (data.vendor_billno && data.billno && data.vendor_billno !== data.billno)
+    ? ` · BN ${esc(data.billno)}` : "";
+  const head = `${esc(data.billdate || "—")} · ${esc(billLabel)}${bnTip}<div class="meta">${esc(partyLabel(data))}</div>`;
   const body = lines.length
     ? `<table class="hist-table"><thead><tr><th>รหัส</th><th>รายละเอียด</th><th class="num">จำนวน</th><th class="num">${data.kind === "sales" ? "ราคา" : "ทุน/หน่วย"}</th><th class="num">รวม</th>${data.kind === "sales" ? '<th class="num">ต้นทุน</th><th class="num">กำไร</th>' : ""}</tr></thead><tbody>
       ${lines.map(line => {

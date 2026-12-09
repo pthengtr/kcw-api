@@ -387,7 +387,20 @@ def test_history_detail_is_read_only_and_reports_putaway_state():
 def test_history_ui_has_table_search_sort_and_view():
     from src.hq_receive.ui import _HTML
 
-    for token in ('id="historyTable"', 'id="historyQ"', 'data-sort="date"', 'data-sort="vendor_billno"', "data-view", "/detail", "data-bc", "data-cancel"):
+    for token in (
+        'id="historyTable"',
+        'id="historyQ"',
+        'data-sort="date"',
+        'data-sort="vendor_billno"',
+        'data-sort="bill"',
+        "เลขที่บิลเจ้าหนี้",
+        "เลข BN",
+        "histVendorBillNo",
+        "data-view",
+        "/detail",
+        "data-bc",
+        "data-cancel",
+    ):
         assert token in _HTML
 
 

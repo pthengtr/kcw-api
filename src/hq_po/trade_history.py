@@ -75,6 +75,22 @@ def _clean_row(row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def annotate_purchase_bill_labels(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Prefer creditor bill no. (PIMAS.NOTENO) for display; keep BILLNO for links.
+
+    PARTS9 purchase-history "เลขบิล" should show the supplier invoice when we have
+    it, without renaming PIMAS.BILLNO (BN) or breaking RCVDNO / CN / amend links.
+    """
+    for row in rows:
+        billno = str(row.get("billno") or "").strip()
+        vendor = str(
+            row.get("vendor_billno") or row.get("noteno") or ""
+        ).strip()
+        row["vendor_billno"] = vendor
+        row["bill_label"] = vendor or billno
+    return rows
+
+
 def purchase_history(bcode: str, *, site: str = "hq", months: int = 0) -> dict[str, Any]:
     code = str(bcode or "").strip()
     if not code:
@@ -124,6 +140,7 @@ def _purchase_warehouse(bcode: str, *, months: int) -> dict[str, Any]:
             select
                 trim(coalesce(p."BILLDATE", '')) as billdate,
                 trim(coalesce(p."BILLNO", '')) as billno,
+                trim(coalesce(m."NOTENO", '')) as vendor_billno,
                 trim(coalesce(p."ACCTNO", '')) as acctno,
                 trim(coalesce(a."ACCTNAME", '')) as acctname,
                 cast(nullif(replace(coalesce(p."QTY", '0'), ',', ''), '') as numeric) as qty,
@@ -133,6 +150,9 @@ def _purchase_warehouse(bcode: str, *, months: int) -> dict[str, Any]:
             from raw_kcw.raw_hq_pidet_purchase_lines p
             left join raw_kcw.raw_hq_apmas_payable a
               on trim(coalesce(a."ACCTNO", '')) = trim(coalesce(p."ACCTNO", ''))
+            left join raw_kcw.raw_hq_pimas_purchase_bills m
+              on trim(coalesce(m."BILLNO", '')) = trim(coalesce(p."BILLNO", ''))
+             and trim(coalesce(m."BILLDATE", '')) = trim(coalesce(p."BILLDATE", ''))
             where trim(coalesce(p."BCODE", '')) = :bcode
               and coalesce(trim(p."CANCELED"), '') <> 'Y'
               and (
@@ -158,6 +178,7 @@ def _purchase_warehouse(bcode: str, *, months: int) -> dict[str, Any]:
         since=since,
         fetch=lambda before, lim: _purchase_live(bcode, "hq", since, before, lim),
     )
+    annotate_purchase_bill_labels(rows)
     attach_unit_cost(rows, site="hq")
     return {
         "kind": "purchase",
@@ -249,6 +270,7 @@ def _purchase_bill_warehouse(billno: str, *, bcode: str = "") -> dict[str, Any]:
         select
             trim(coalesce(p."BILLDATE", '')) as billdate,
             trim(coalesce(p."BILLNO", '')) as billno,
+            trim(coalesce(m."NOTENO", '')) as vendor_billno,
             trim(coalesce(p."ACCTNO", '')) as acctno,
             trim(coalesce(a."ACCTNAME", '')) as acctname,
             trim(coalesce(p."BCODE", '')) as bcode,
@@ -261,6 +283,9 @@ def _purchase_bill_warehouse(billno: str, *, bcode: str = "") -> dict[str, Any]:
         from raw_kcw.raw_hq_pidet_purchase_lines p
         left join raw_kcw.raw_hq_apmas_payable a
           on trim(coalesce(a."ACCTNO", '')) = trim(coalesce(p."ACCTNO", ''))
+        left join raw_kcw.raw_hq_pimas_purchase_bills m
+          on trim(coalesce(m."BILLNO", '')) = trim(coalesce(p."BILLNO", ''))
+         and trim(coalesce(m."BILLDATE", '')) = trim(coalesce(p."BILLDATE", ''))
         where trim(coalesce(p."BILLNO", '')) = :billno
           and coalesce(trim(p."CANCELED"), '') <> 'Y'
         order by p."LINE"
@@ -269,12 +294,15 @@ def _purchase_bill_warehouse(billno: str, *, bcode: str = "") -> dict[str, Any]:
     )
     with get_engine().connect() as conn:
         rows = [_clean_row(dict(r)) for r in conn.execute(sql, {"billno": billno}).mappings()]
+    annotate_purchase_bill_labels(rows)
     attach_unit_cost(rows, site="hq")
     head = rows[0] if rows else {}
     return {
         "kind": "purchase",
         "site": "hq",
         "billno": billno,
+        "bill_label": head.get("bill_label") or billno,
+        "vendor_billno": head.get("vendor_billno") or "",
         "focus_bcode": str(bcode or "").strip(),
         "billdate": head.get("billdate") or "",
         "acctno": head.get("acctno") or "",
@@ -342,6 +370,7 @@ def _purchase_parts9(bcode: str, *, site: str, months: int) -> dict[str, Any]:
         rows = _purchase_live(bcode, site, since, None, _ROW_LIMIT)
     except Exception as exc:
         raise HqPoError("vendor_mismatch", "อ่านประวัติซื้อไม่ได้") from exc
+    annotate_purchase_bill_labels(rows)
     attach_unit_cost(rows, site=site)
     return {
         "kind": "purchase",
@@ -388,6 +417,7 @@ def _purchase_live(
         SELECT TOP {int(lim)}
           d.BILLDATE AS billdate,
           LTRIM(RTRIM(CONVERT(nvarchar(40), d.BILLNO))) AS billno,
+          LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(h.NOTENO, '')))) AS vendor_billno,
           LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(h.ACCTNO, '')))) AS acctno,
           LTRIM(RTRIM(CONVERT(nvarchar(120), COALESCE(h.ACCTNAME, '')))) AS acctname,
           CONVERT(float, d.QTY) AS qty,
@@ -407,9 +437,10 @@ def _purchase_live(
         """
     )
     with get_site_engine(site).connect() as conn:
-        return [_clean_row(dict(r)) for r in conn.execute(
+        rows = [_clean_row(dict(r)) for r in conn.execute(
             sql, {"bcode": bcode, **params}
         ).mappings()]
+    return annotate_purchase_bill_labels(rows)
 
 
 def _sales_live(
@@ -501,6 +532,7 @@ def _purchase_bill_parts9(billno: str, *, site: str, bcode: str = "") -> dict[st
         SELECT TOP 200
           CONVERT(varchar(10), d.BILLDATE, 23) AS billdate,
           LTRIM(RTRIM(CONVERT(nvarchar(40), d.BILLNO))) AS billno,
+          LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(h.NOTENO, '')))) AS vendor_billno,
           LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(h.ACCTNO, '')))) AS acctno,
           LTRIM(RTRIM(CONVERT(nvarchar(120), COALESCE(h.ACCTNAME, '')))) AS acctname,
           LTRIM(RTRIM(CONVERT(nvarchar(40), d.BCODE))) AS bcode,
@@ -524,12 +556,15 @@ def _purchase_bill_parts9(billno: str, *, site: str, bcode: str = "") -> dict[st
             ).mappings()]
     except Exception as exc:
         raise HqPoError("vendor_mismatch", "อ่านรายละเอียดบิลไม่ได้") from exc
+    annotate_purchase_bill_labels(rows)
     attach_unit_cost(rows, site=site)
     head = rows[0] if rows else {}
     return {
         "kind": "purchase",
         "site": site,
         "billno": billno,
+        "bill_label": head.get("bill_label") or billno,
+        "vendor_billno": head.get("vendor_billno") or "",
         "focus_bcode": str(bcode or "").strip(),
         "billdate": head.get("billdate") or "",
         "acctno": head.get("acctno") or "",

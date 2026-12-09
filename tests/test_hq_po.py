@@ -83,6 +83,22 @@ def test_trade_history_payloads_pass_site_and_months(monkeypatch):
     assert seen["kind"] == "purchase"
 
 
+def test_purchase_history_bill_label_prefers_vendor_billno():
+    from src.hq_po.trade_history import annotate_purchase_bill_labels
+
+    rows = annotate_purchase_bill_labels(
+        [
+            {"billno": "BN691200351", "vendor_billno": "IV2612-0397"},
+            {"billno": "BN691200099", "noteno": "CHA6900662"},
+            {"billno": "IV6951213", "vendor_billno": ""},
+        ]
+    )
+    assert rows[0]["bill_label"] == "IV2612-0397"
+    assert rows[0]["billno"] == "BN691200351"  # link key unchanged
+    assert rows[1]["bill_label"] == "CHA6900662"
+    assert rows[2]["bill_label"] == "IV6951213"
+
+
 def test_release_badge_names_the_old_vendor():
     switch = release_badge("switch", "7SKKS")
     reorder = release_badge("reorder", "7SKKS")
