@@ -1,3 +1,5 @@
-fix(hq-receive): widen product-key table to use desktop screen width
+fix(hq-receive): balance PO picker with full-width keying table
 
-The receive tab stayed at max-width 960px while other tabs already expanded, so staff had to scroll horizontally despite unused screen space. Expand the receive layout on wide viewports and keep overflow-x for mobile.
+Widening the receive tab left the PO selector stretched and line items
+pushed right. Keep vendor/PO panels compact and stack PO lines under each
+title; leave the draft keying table on the full desktop width.
