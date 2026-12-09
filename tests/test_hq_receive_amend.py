@@ -490,8 +490,12 @@ def test_amend_writes_difference_only(memory, monkeypatch):
     ((_, p),) = conn.sql("UPDATE dbo.PIMAS SET JOURMODE")
     assert p["bn"] == BILLNO and p["aftertax"] == pytest.approx(383.5) and p["dueamt"] == pytest.approx(383.5)
     # PIDET rows updated in place by LINE (no duplicate rows)
-    assert len(conn.sql("UPDATE dbo.PIDET SET JOURMODE")) == 2
+    pidet_updates = conn.sql("UPDATE dbo.PIDET SET JOURMODE")
+    assert len(pidet_updates) == 2
     assert not conn.sql("INSERT INTO dbo.PIDET")
+    # Supp No. (PIDET.ACCTNO) stays stamped from the bill creditor.
+    assert all(p["acctno"] == "V1" for _, p in pidet_updates)
+    assert "ACCTNO = :acctno" in pidet_updates[0][0]
     # stock moves by the +1 difference only: 10 + 1, not 10 + 3
     ((_, sp),) = [x for x in conn.sql("UPDATE dbo.ICMAS SET") if x[1]["bcode"] == "A1"]
     assert sp["qty"] == pytest.approx(11.0)

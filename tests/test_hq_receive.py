@@ -780,3 +780,8 @@ def test_post_vendor_receive_updates_icmas_vendor_with_costlast(monkeypatch):
     assert icmas_updates[0]["bcode"] == "30050833"
     assert conn.icmas["30050833"]["VENDOR"] == "CRRK"
     assert conn.icmas["30050833"]["COSTLAST"] == 100.0
+    # PARTS9 purchase-history "Supp No." reads PIDET.ACCTNO (not only PIMAS).
+    pidet_inserts = [p for s, p in conn.log if "INSERT INTO dbo.PIDET" in s]
+    assert pidet_inserts
+    assert pidet_inserts[0]["acctno"] == "CRRK"
+    assert "ACCTNO" in next(s for s, _ in conn.log if "INSERT INTO dbo.PIDET" in s)

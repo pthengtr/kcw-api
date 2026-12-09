@@ -592,6 +592,8 @@ def amend_vendor_receive(
                     "xprice": price,
                     "vat": 7.0 if is_vat_bill else 0.0,
                     "amount": amount,
+                    # PIDET.ACCTNO = Supp No. in PARTS9 purchase history.
+                    "acctno": (acctno or "")[:10] or None,
                 }
             pidet_update = text(
                 """
@@ -600,7 +602,7 @@ def amend_vendor_receive(
                     BCODE = :bcode, PCODE = :pcode, MCODE = :mcode, DETAIL = :detail,
                     LOCATION1 = :location1, ISVAT = :isvat,
                     QTY = :qty, UI = :ui, MTP = :mtp, PRICE = :price, XPRICE = :xprice,
-                    VAT = :vat, AMOUNT = :amount, CANCELED = 'N'
+                    VAT = :vat, AMOUNT = :amount, ACCTNO = :acctno, CANCELED = 'N'
                 WHERE LTRIM(RTRIM(BILLNO)) = :billno
                   AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :billtype
                   AND CONVERT(int, LINE) = :line
@@ -612,13 +614,13 @@ def amend_vendor_receive(
                   JOURMODE, JOURTYPE, JOURDATE, BILLTYPE, BILLDATE, BILLNO,
                   LINE, ITEMNO, BCODE, PCODE, MCODE, DETAIL, WHNUMBER, LOCATION1,
                   STATUS, SERIAL, TAXIC, EXMPT, ISVAT,
-                  QTY, UI, MTP, PRICE, XPRICE, VAT, AMOUNT,
+                  QTY, UI, MTP, PRICE, XPRICE, VAT, AMOUNT, ACCTNO,
                   PAID, DONE, CANCELED
                 ) VALUES (
                   :jourmode, 'PJ', :billdate, :billtype, :billdate, :billno,
                   :line, 1, :bcode, :pcode, :mcode, :detail, 'Y', :location1,
                   1, 'N', 'N', 'N', :isvat,
-                  :qty, :ui, :mtp, :price, :xprice, :vat, :amount,
+                  :qty, :ui, :mtp, :price, :xprice, :vat, :amount, :acctno,
                   'N', 'N', 'N'
                 )
                 """
