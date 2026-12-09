@@ -139,12 +139,56 @@ def find_duplicate_vendor_bill(vendor_acctno: str, vendor_billno: str) -> dict[s
     return None
 
 
+def max_kcw_bn_seq(prefix: str) -> int:
+    """Highest numeric tail for ``kcw_billno`` / legacy ``pimas_billno`` under ``prefix``.
+
+    Used when allocating the next Supabase-only ``BN…`` id after PARTS9 ``BILLNO``
+    switched to the truncated vendor invoice.
+    """
+    pfx = str(prefix or "").strip()
+    if not pfx:
+        return 0
+
+    def _seq(value: object) -> int:
+        last = str(value or "").strip()
+        if last.startswith(pfx):
+            tail = last[len(pfx) :]
+            if tail.isdigit():
+                return int(tail)
+        return 0
+
+    best = 0
+    for row in _MEMORY.values():
+        best = max(
+            best,
+            _seq(row.get("kcw_billno")),
+            _seq(row.get("pimas_billno")),
+        )
+    if _use_memory():
+        return best
+    try:
+        client = get_hq_receive_supabase_client()
+        for col in ("kcw_billno", "pimas_billno"):
+            rows = _rows(
+                _table(client, "receipts")
+                .select(col)
+                .like(col, f"{pfx}%")
+                .order(col, desc=True)
+                .limit(5)
+                .execute()
+            )
+            for r in rows:
+                best = max(best, _seq(r.get(col)))
+    except Exception:
+        pass
+    return best
+
+
 def vendor_billnos_for_pimas(billnos: list[str]) -> dict[str, str]:
     """Map ``PIMAS.BILLNO`` → Supabase ``receipts.vendor_billno`` for HQ-receive bills.
 
     Best-effort: empty dict when Supabase is down or memory mode is active.
-    Used by purchase history so BN* rows still show the supplier invoice after
-    HQ receive stopped writing that value into ``PIMAS.NOTENO``.
+    Keys are PARTS9 ``BILLNO`` values (truncated vendor invoice, or legacy ``BN*``).
     """
     keys = sorted({str(b or "").strip() for b in billnos if str(b or "").strip()})
     if not keys:

@@ -142,7 +142,7 @@ Blocked once proof is attached, or if the voucher is `DONE`/`POSTED`.
 
 ### HQ-receive bills (BN*) and pickable list
 
-HQ goods receive keeps the **vendor invoice number** in Supabase `hq_receive.receipts.vendor_billno` and leaves `PIMAS.NOTENO` / `NOTEDATE` null for pay-notes. Older BN* rows may still have a vendor invoice sitting in `NOTENO` from before that change.
+HQ goods receive posts like native Kacc9: **`PIMAS.BILLNO` = truncated supplier invoice**, `PIMAS.NOTENO` / `NOTEDATE` left null for pay-notes. Supabase keeps the KCW `BN…` id (`kcw_billno`) and the full invoice text (`vendor_billno`). Older BN* `BILLNO` rows may still exist from before that change.
 
 Pickable / stampable bills are therefore **not** limited to empty `NOTENO`. A bill is free when `PAID=N`, `VOUCNO2` empty, not canceled, and its current `NOTENO` is either blank **or** does not match a live (non-canceled) `PVMAS` row for that vendor. Creating a note stamps the pay-note label into `NOTENO` (and overwrites any leftover vendor-invoice value on legacy rows).
 

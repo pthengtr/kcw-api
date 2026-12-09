@@ -72,24 +72,43 @@ def friendly_sql_error(exc: BaseException) -> str:
 
 
 def _assert_not_already_posted(conn, acctno: str, vendor_doc: str, billdate: datetime) -> None:
-    """Refuse to post the same vendor doc twice on the same day (retry safety).
+    """Refuse to post when the truncated vendor doc already exists on PARTS9.
 
-    Matches legacy HQ-receive rows (invoice in ``NOTENO``) and native Kacc9
-    rows (invoice keyed as ``BILLNO``). New HQ-receive posts leave ``NOTENO``
-    null — supplier invoice lives in Supabase ``vendor_billno`` only.
+    New HQ-receive posts use the truncated supplier invoice as ``PIMAS.BILLNO``
+    (native Kacc9 shape) and leave ``NOTENO`` blank. Also match older rows that
+    stored the invoice in ``NOTENO`` with a ``BN*`` ``BILLNO``.
     """
     if not vendor_doc:
         return
+    # BILLNO is the identity — collision is global (any date / vendor).
+    taken = conn.execute(
+        text(
+            """
+            SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO,
+                   LTRIM(RTRIM(ACCTNO)) AS ACCTNO
+            FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
+            WHERE LTRIM(RTRIM(BILLNO)) = :n
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
+            """
+        ),
+        {"n": vendor_doc, "bt": BILLTYPE},
+    ).mappings().first()
+    if taken:
+        raise HqReceiveError(
+            "duplicate_vendor_bill",
+            f"เลขที่บิล {vendor_doc} มีในระบบเก่าแล้ว"
+            + (f" (เจ้าหนี้ {taken.get('ACCTNO')})" if taken.get("ACCTNO") else "")
+            + " — ไม่บันทึกซ้ำ",
+        )
+    # Legacy HQ-receive: invoice in NOTENO, BILLNO was BN*.
     row = conn.execute(
         text(
             """
             SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO
             FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
             WHERE LTRIM(RTRIM(ACCTNO)) = :a
-              AND (
-                LTRIM(RTRIM(COALESCE(NOTENO,''))) = :n
-                OR LTRIM(RTRIM(BILLNO)) = :n
-              )
+              AND LTRIM(RTRIM(COALESCE(NOTENO,''))) = :n
               AND BILLDATE = :d
               AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
               AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
@@ -116,7 +135,21 @@ def _is_vat(receipt_tax: float, receipt: dict[str, Any]) -> bool:
     return vat in (7, "7", 7.0, True, "Y", "y")
 
 
+def _bn_seq_from_value(value: object, prefix: str) -> int:
+    last = str(value or "").strip()
+    if last.startswith(prefix):
+        tail = last[len(prefix) :]
+        if tail.isdigit():
+            return int(tail)
+    return 0
+
+
 def _next_bn(conn, when: datetime) -> str:
+    """Allocate the next KCW ``BN…`` id (Supabase ``kcw_billno`` only).
+
+    New posts no longer write ``BN…`` into ``PIMAS.BILLNO`` (that column holds the
+    truncated vendor invoice). Sequence is max(legacy PIMAS BN*, Supabase kcw_billno).
+    """
     prefix = bn_prefix(when)
     row = conn.execute(
         text(
@@ -128,12 +161,13 @@ def _next_bn(conn, when: datetime) -> str:
         ),
         {"pfx": prefix + "%"},
     ).mappings().first()
-    last = str((row or {}).get("BILLNO") or "").strip()
-    seq = 0
-    if last.startswith(prefix):
-        tail = last[len(prefix) :]
-        if tail.isdigit():
-            seq = int(tail)
+    seq = _bn_seq_from_value((row or {}).get("BILLNO"), prefix)
+    try:
+        from src.hq_receive.db_v2 import max_kcw_bn_seq
+
+        seq = max(seq, int(max_kcw_bn_seq(prefix) or 0))
+    except Exception:
+        logger.debug("max_kcw_bn_seq unavailable; using PIMAS BN sequence only", exc_info=True)
     return format_bn(seq + 1, when)
 
 
@@ -402,10 +436,12 @@ def post_vendor_receive(
     cn_billno = None
     cn_plan = None
     billno = None
+    kcw_billno = None
     before = float(plan["beforetax"])
     tax = float(plan["tax"])
     after = float(plan["aftertax"])
-    doc_no_for_guard = vendor_billno
+    if not vendor_billno:
+        raise HqReceiveError("missing_vendor_billno", "กรุณากรอกเลขที่บิลเจ้าหนี้")
     try:
         with engine.begin() as conn:
             # Resolve vendor name from APMAS when missing.
@@ -427,8 +463,11 @@ def post_vendor_receive(
                 if not bcode or not _fetch_icmas_row(conn, bcode):
                     raise HqReceiveError("missing_icmas", f"ไม่พบรหัส {bcode} ใน ICMAS")
 
-            _assert_not_already_posted(conn, acctno, doc_no_for_guard, billdate)
-            billno = _next_bn(conn, now)
+            _assert_not_already_posted(conn, acctno, vendor_billno, billdate)
+            # Native PARTS9 shape: BILLNO = truncated supplier invoice; NOTENO blank.
+            # KCW BN… lives only in Supabase (kcw_billno); full invoice in vendor_billno.
+            billno = vendor_billno
+            kcw_billno = _next_bn(conn, now)
             is_vat_bill = _is_vat(tax, receipt)
             jourmode = "1" if is_vat_bill else "2"
             vat_flag = 7.0 if is_vat_bill else 0.0
@@ -436,8 +475,6 @@ def post_vendor_receive(
             # TAXIC: 'N' because PIDET.AMOUNT holds ex-VAT base (verified on
             # live PARTS9 purchase bills where PIMAS.VAT=7.0, PIDET.VAT=7.0).
             taxic = "N"
-            # Leave NOTENO/NOTEDATE null — pay-notes owns that column. Supplier
-            # invoice number stays in Supabase receipts.vendor_billno only.
 
             conn.execute(
                 text(
@@ -616,7 +653,7 @@ def post_vendor_receive(
     return {
         "status": "confirmed",
         "dry_run": False,
-        "kcw_billno": billno,
+        "kcw_billno": kcw_billno,
         "pimas_billno": billno,
         "cn_billno": cn_billno,
         "credit_note": cn_plan,

@@ -195,7 +195,7 @@ def test_pimas_guards_paid_noted_closed(patch, code):
 
 
 def test_pimas_amendable_allows_empty_noteno_when_vendor_invoice_in_supabase():
-    """New HQ-receive posts leave NOTENO null; vendor invoice is overlay-only."""
+    """New HQ-receive posts leave NOTENO null; vendor invoice is BILLNO / overlay."""
     row = {
         "CANCELED": "N",
         "ACCTNO": "V1",
@@ -209,6 +209,25 @@ def test_pimas_amendable_allows_empty_noteno_when_vendor_invoice_in_supabase():
         "DONE": "N",
     }
     assert_pimas_amendable(row, old_noteno="INV-1", acctno="V1")
+
+
+def test_amend_refuses_changing_truncated_vendor_billno_identity(memory, monkeypatch):
+    """When PARTS9 BILLNO is the trunc vendor, that identity cannot be renamed."""
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    old = {
+        **old,
+        "pimas_billno": "INV-1",
+        "kcw_billno": BILLNO,
+        "vendor_billno": "INV-1",
+    }
+    memory._MEMORY[old["receipt_id"]] = old
+    conn = _conn_for(old, BILLNO="INV-1", NOTENO="")
+    _wire_writer(monkeypatch, conn)
+    new = {**_amended(old, lambda ls: ls), "vendor_billno": "INV-OTHER-99"}
+    with pytest.raises(HqReceiveError) as e:
+        receive_amend.amend_vendor_receive(old, new, operator="t")
+    assert e.value.code == "vendor_billno_locked"
 
 
 def test_period_lock_setting(monkeypatch):

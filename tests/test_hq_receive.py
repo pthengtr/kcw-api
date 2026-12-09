@@ -774,15 +774,18 @@ def test_post_vendor_receive_updates_icmas_vendor_with_costlast(monkeypatch):
     }
     out = receive_pimas.post_vendor_receive(receipt, operator="tester")
     assert out["status"] == "confirmed"
+    assert out["pimas_billno"] == "INV-CRRK-1"
+    assert str(out["kcw_billno"]).startswith("BN")
+    assert out["kcw_billno"] != out["pimas_billno"]
     icmas_updates = [p for s, p in conn.log if "UPDATE dbo.ICMAS" in s and "VENDOR" in s]
     assert icmas_updates
     assert icmas_updates[0]["vendor"] == "CRRK"
     pimas_inserts = [(s, p) for s, p in conn.log if "INSERT INTO dbo.PIMAS" in s]
     assert pimas_inserts
     insert_sql, insert_params = pimas_inserts[0]
+    assert insert_params["billno"] == "INV-CRRK-1"
     assert ", NULL, :remarks" in " ".join(insert_sql.split()) or ", NULL, :remarks" in insert_sql
     assert "noteno" not in insert_params
-    assert "INV-CRRK-1" not in insert_params.values()
     assert not any("NOTEDATE" in s for s, _ in conn.log)
     assert icmas_updates[0]["bcode"] == "30050833"
     assert conn.icmas["30050833"]["VENDOR"] == "CRRK"
