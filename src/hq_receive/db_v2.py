@@ -139,6 +139,47 @@ def find_duplicate_vendor_bill(vendor_acctno: str, vendor_billno: str) -> dict[s
     return None
 
 
+def vendor_billnos_for_pimas(billnos: list[str]) -> dict[str, str]:
+    """Map ``PIMAS.BILLNO`` → Supabase ``receipts.vendor_billno`` for HQ-receive bills.
+
+    Best-effort: empty dict when Supabase is down or memory mode is active.
+    Used by purchase history so BN* rows still show the supplier invoice after
+    HQ receive stopped writing that value into ``PIMAS.NOTENO``.
+    """
+    keys = sorted({str(b or "").strip() for b in billnos if str(b or "").strip()})
+    if not keys:
+        return {}
+    out: dict[str, str] = {}
+    for rid, row in _MEMORY.items():
+        bn = str(row.get("pimas_billno") or "").strip()
+        vb = str(row.get("vendor_billno") or "").strip()
+        if bn in keys and vb and str(row.get("status") or "") in {
+            "confirmed",
+            "confirming",
+        }:
+            out[bn] = vb
+    if _use_memory():
+        return out
+    try:
+        client = get_hq_receive_supabase_client()
+        # PostgREST ``in`` is fine for history page sizes (<< 100).
+        rows = _rows(
+            _table(client, "receipts")
+            .select("pimas_billno,vendor_billno,status")
+            .in_("pimas_billno", keys)
+            .in_("status", ["confirmed", "confirming"])
+            .execute()
+        )
+        for r in rows:
+            bn = str(r.get("pimas_billno") or "").strip()
+            vb = str(r.get("vendor_billno") or "").strip()
+            if bn and vb:
+                out[bn] = vb
+    except Exception:
+        pass
+    return out
+
+
 # ---- PO line ledger (ordered orig qty preserved) ----
 _MEMORY_PO_LEDGER: dict[int, dict[str, Any]] = {}
 

@@ -215,11 +215,13 @@ def assert_pimas_amendable(row: dict[str, Any], *, old_noteno: str, acctno: str)
             "payable_paid",
             "บิลนี้ชำระเจ้าหนี้แล้ว — แก้ไขไม่ได้ (ต้องยกเลิกการชำระก่อน)",
         )
+    # NOTENO is pay-notes-owned. Empty = free. Matching the stored supplier
+    # invoice (legacy HQ-receive write) is also free. Anything else is a stamp.
     current_note = str(row.get("NOTENO") or "").strip()
-    if current_note != old_noteno:
+    if current_note and current_note != old_noteno:
         raise HqReceiveError(
             "payable_noted",
-            f"บิลนี้ถูกผูกกับใบวางบิล/ใบชำระ ({current_note or 'เลขที่เจ้าหนี้ถูกล้าง'}) แล้ว — "
+            f"บิลนี้ถูกผูกกับใบวางบิล/ใบชำระ ({current_note}) แล้ว — "
             "แก้ไขไม่ได้ (ยกเลิกใบวางบิลก่อน)",
         )
     if any(_flag(row.get(k)) == "Y" for k in ("POSTED1", "POSTED2", "DONE")):
@@ -380,10 +382,11 @@ def amend_vendor_receive(
         }
 
     acctno = str(old_receipt.get("vendor_acctno") or "").strip()
-    # Match the value historically written to PIMAS.NOTENO (left-fit to col width).
-    # New writes use right-13 via clean_vendor_billno — do not re-normalize old.
+    # Legacy HQ-receive put supplier invoice in PIMAS.NOTENO (left-fit). New
+    # posts leave NOTENO null — compare with the historical width so old rows
+    # still amend; do not re-normalize those stored values.
     old_noteno = clean_text(old_receipt.get("vendor_billno"), NOTENO_COL_LEN)
-    new_noteno = clean_vendor_billno(new_receipt.get("vendor_billno"))
+    new_vendor_doc = clean_vendor_billno(new_receipt.get("vendor_billno"))
     old_lines = plan["old_lines"]
     new_lines = plan["lines"]
     old_stock = stock_by_bcode(old_lines)
@@ -393,8 +396,6 @@ def amend_vendor_receive(
     now = datetime.now()
     day = _day(new_receipt.get("receive_date")) or now.date()
     billdate = datetime(day.year, day.month, day.day)
-    doc_date = _day(new_receipt.get("vendor_bill_date"))
-    doc_date_dt = datetime(doc_date.year, doc_date.month, doc_date.day) if doc_date else None
     old_day = _day(old_receipt.get("receive_date"))
     date_changed = old_day is not None and old_day != day
 
@@ -491,26 +492,36 @@ def amend_vendor_receive(
                     f"ไม่ตรงกับระบบใหม่ ({float(old_plan_after):,.2f}) — แก้ไขไม่ได้ กรุณาแจ้งทีมไอที",
                 )
 
-            if new_noteno and new_noteno != old_noteno:
+            if new_vendor_doc and new_vendor_doc != old_noteno:
                 dup = conn.execute(
                     text(
                         """
                         SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO
                         FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
                         WHERE LTRIM(RTRIM(ACCTNO)) = :a
-                          AND LTRIM(RTRIM(COALESCE(NOTENO,''))) = :n
+                          AND (
+                            LTRIM(RTRIM(COALESCE(NOTENO,''))) = :n
+                            OR LTRIM(RTRIM(BILLNO)) = :n
+                          )
                           AND BILLDATE = :d
                           AND LTRIM(RTRIM(BILLNO)) <> :bn
                           AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
                           AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
                         """
                     ),
-                    {"a": acctno, "n": new_noteno, "d": billdate, "bn": billno, "bt": BILLTYPE},
+                    {
+                        "a": acctno,
+                        "n": new_vendor_doc,
+                        "d": billdate,
+                        "bn": billno,
+                        "bt": BILLTYPE,
+                    },
                 ).mappings().first()
                 if dup:
                     raise HqReceiveError(
                         "duplicate_vendor_bill",
-                        f"บิลเจ้าหนี้ {new_noteno} ถูกบันทึกเป็น {dup.get('BILLNO')} ในระบบเก่าแล้ว — ไม่บันทึกซ้ำ",
+                        f"บิลเจ้าหนี้ {new_vendor_doc} ถูกบันทึกเป็น {dup.get('BILLNO')} "
+                        "ในระบบเก่าแล้ว — ไม่บันทึกซ้ำ",
                     )
 
             for line in new_lines:
@@ -524,7 +535,7 @@ def amend_vendor_receive(
                 b: _locked_qtyoh2(conn, b) for b in sorted(set(old_stock) | set(new_stock))
             }
 
-            # ---- PIMAS header (same BILLNO) ----
+            # ---- PIMAS header (same BILLNO); do not touch NOTENO/NOTEDATE ----
             updated = conn.execute(
                 text(
                     """
@@ -534,7 +545,7 @@ def amend_vendor_receive(
                         DISCOUNT = :discount, BEFORETAX = :beforetax, VAT = :vat,
                         TAX = :tax, AFTERTAX = :aftertax,
                         CASHED = :cashed, DUEAMT = :dueamt,
-                        NOTENO = :noteno, REMARKS = :remarks
+                        REMARKS = :remarks
                     WHERE LTRIM(RTRIM(BILLNO)) = :bn
                       AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
                     """
@@ -551,7 +562,6 @@ def amend_vendor_receive(
                     "aftertax": after,
                     "cashed": cashed,
                     "dueamt": 0 if cashed == "Y" else after,
-                    "noteno": new_noteno or None,
                     "remarks": remarks,
                     "bn": billno,
                     "bt": BILLTYPE,
@@ -559,13 +569,6 @@ def amend_vendor_receive(
             )
             if updated.rowcount != 1:
                 raise HqReceiveError("pimas_update_failed", f"แก้ไขหัวบิล {billno} ในระบบเก่าไม่สำเร็จ")
-            try:
-                conn.execute(
-                    text("UPDATE dbo.PIMAS SET NOTEDATE = :nd WHERE LTRIM(RTRIM(BILLNO)) = :bn"),
-                    {"nd": doc_date_dt, "bn": billno},
-                )
-            except Exception:
-                pass  # NOTEDATE column may not exist on all KSS builds
 
             # ---- PIDET rows by LINE (update / insert / soft-cancel surplus) ----
             by_line = {int(r["LINE"]): r for r in rows}

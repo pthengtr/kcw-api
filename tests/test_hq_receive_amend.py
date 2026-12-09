@@ -194,6 +194,23 @@ def test_pimas_guards_paid_noted_closed(patch, code):
     assert e.value.code == code
 
 
+def test_pimas_amendable_allows_empty_noteno_when_vendor_invoice_in_supabase():
+    """New HQ-receive posts leave NOTENO null; vendor invoice is overlay-only."""
+    row = {
+        "CANCELED": "N",
+        "ACCTNO": "V1",
+        "PAID": "N",
+        "VOUCNO2": "",
+        "CASHAMT": 0,
+        "CHKAMT": 0,
+        "NOTENO": "",
+        "POSTED1": "N",
+        "POSTED2": "N",
+        "DONE": "N",
+    }
+    assert_pimas_amendable(row, old_noteno="INV-1", acctno="V1")
+
+
 def test_period_lock_setting(monkeypatch):
     live = SimpleNamespace(hq_receive_period_lock_through="2026-11-30")
     monkeypatch.setattr(receive_amend, "get_hq_receive_settings", lambda: live)
@@ -487,8 +504,10 @@ def test_amend_writes_difference_only(memory, monkeypatch):
     assert out["pimas_billno"] == BILLNO
     # same BILLNO is rewritten, never inserted again (no second AP invoice)
     assert not conn.sql("INSERT INTO dbo.PIMAS")
-    ((_, p),) = conn.sql("UPDATE dbo.PIMAS SET JOURMODE")
+    ((upd_sql, p),) = conn.sql("UPDATE dbo.PIMAS SET JOURMODE")
     assert p["bn"] == BILLNO and p["aftertax"] == pytest.approx(383.5) and p["dueamt"] == pytest.approx(383.5)
+    assert "NOTENO" not in upd_sql and "noteno" not in p
+    assert not conn.sql("NOTEDATE")
     # PIDET rows updated in place by LINE (no duplicate rows)
     pidet_updates = conn.sql("UPDATE dbo.PIDET SET JOURMODE")
     assert len(pidet_updates) == 2

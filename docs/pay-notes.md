@@ -142,9 +142,9 @@ Blocked once proof is attached, or if the voucher is `DONE`/`POSTED`.
 
 ### HQ-receive bills (BN*) and pickable list
 
-HQ goods receive writes the **vendor invoice number** into `PIMAS.NOTENO` (and `NOTEDATE`) when confirming a purchase bill. Pay-notes later reuses the same column for the billing-note stamp.
+HQ goods receive keeps the **vendor invoice number** in Supabase `hq_receive.receipts.vendor_billno` and leaves `PIMAS.NOTENO` / `NOTEDATE` null for pay-notes. Older BN* rows may still have a vendor invoice sitting in `NOTENO` from before that change.
 
-Pickable / stampable bills are therefore **not** limited to empty `NOTENO`. A bill is free when `PAID=N`, `VOUCNO2` empty, not canceled, and its current `NOTENO` is either blank **or** does not match a live (non-canceled) `PVMAS` row for that vendor. Creating a note overwrites vendor-invoice `NOTENO` with the pay-note label (same as the legacy PARTS9 stamp).
+Pickable / stampable bills are therefore **not** limited to empty `NOTENO`. A bill is free when `PAID=N`, `VOUCNO2` empty, not canceled, and its current `NOTENO` is either blank **or** does not match a live (non-canceled) `PVMAS` row for that vendor. Creating a note stamps the pay-note label into `NOTENO` (and overwrites any leftover vendor-invoice value on legacy rows).
 
 Remediate existing open notes with paid+open PIMAS on one label:
 

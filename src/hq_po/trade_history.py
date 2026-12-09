@@ -75,12 +75,41 @@ def _clean_row(row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def annotate_purchase_bill_labels(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Prefer creditor bill no. (PIMAS.NOTENO) for display; keep BILLNO for links.
+def _overlay_vendor_billnos(rows: list[dict[str, Any]]) -> None:
+    """Fill empty vendor_billno on BN* rows from hq_receive.receipts (best-effort)."""
+    need = [
+        str(row.get("billno") or "").strip()
+        for row in rows
+        if str(row.get("billno") or "").strip().upper().startswith("BN")
+        and not str(row.get("vendor_billno") or row.get("noteno") or "").strip()
+    ]
+    if not need:
+        return
+    try:
+        from src.hq_receive.db_v2 import vendor_billnos_for_pimas
 
-    PARTS9 purchase-history "เลขบิล" should show the supplier invoice when we have
-    it, without renaming PIMAS.BILLNO (BN) or breaking RCVDNO / CN / amend links.
+        mapping = vendor_billnos_for_pimas(need)
+    except Exception:
+        _log.debug("hq_receive vendor_billno overlay failed", exc_info=True)
+        return
+    if not mapping:
+        return
+    for row in rows:
+        billno = str(row.get("billno") or "").strip()
+        if str(row.get("vendor_billno") or row.get("noteno") or "").strip():
+            continue
+        vb = mapping.get(billno)
+        if vb:
+            row["vendor_billno"] = vb
+
+
+def annotate_purchase_bill_labels(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Prefer supplier invoice for display; keep BILLNO for links.
+
+    Order: existing vendor_billno / NOTENO → Supabase overlay for BN* → BILLNO.
+    HQ receive no longer writes the invoice into PIMAS.NOTENO (pay-notes owns it).
     """
+    _overlay_vendor_billnos(rows)
     for row in rows:
         billno = str(row.get("billno") or "").strip()
         vendor = str(
