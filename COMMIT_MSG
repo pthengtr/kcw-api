@@ -1,3 +1,3 @@
-support: แสดงเลขที่บิลเจ้าหนี้ในประวัติซื้อ PARTS9
+fix(hq-receive): widen product-key table to use desktop screen width
 
-Show PIMAS.NOTENO (creditor invoice) as the purchase-history bill label in explorer/HQ PO/receive history, while keeping BN as BILLNO for drill-down and data links.
+The receive tab stayed at max-width 960px while other tabs already expanded, so staff had to scroll horizontally despite unused screen space. Expand the receive layout on wide viewports and keep overflow-x for mobile.

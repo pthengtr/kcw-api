@@ -134,7 +134,11 @@ dialog h3{margin:0 0 10px;font-size:16px}
 #queueList .row .q-title{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 #queueList .row .q-title strong{font-size:14px}
 #queueList .row .act .bar{margin-top:6px}
-@media (min-width:1000px){main:has(#tab-history:not([hidden])),main:has(#tab-stickers:not([hidden])),main:has(#tab-queue:not([hidden])){max-width:1100px}}
+@media (min-width:1000px){
+  main:has(#tab-history:not([hidden])),main:has(#tab-stickers:not([hidden])),main:has(#tab-queue:not([hidden])){max-width:1100px}
+  /* product-key table has many columns — use leftover screen width so desktop avoids horizontal scroll */
+  main:has(#tab-receive:not([hidden])){max-width:min(1680px,calc(100vw - 24px))}
+}
 .subtabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:8px}
 .subtabs button{background:transparent;color:var(--muted);border:0;border-bottom:2px solid transparent;border-radius:0;padding:8px 14px;font-size:13px;font-weight:600}
 .subtabs button.on{color:var(--bronze);border-bottom-color:var(--bronze)}
@@ -152,6 +156,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
 .line-filter button{padding:5px 10px;font-size:12px;border-radius:999px;background:#fff;color:#475467;border:1px solid #d0d5dd}
 .line-filter button.on{background:#F0FDF4;color:#166534;border-color:#86efac;font-weight:650}
 .line-seq{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.draft-lines-wrap{overflow-x:auto;margin-top:10px;-webkit-overflow-scrolling:touch}
 .sticker-tbl .empty{color:var(--muted);font-size:12px;padding:8px 0}
 .sticker-tbl td.nowrap{white-space:nowrap}
 :root{--acc:var(--bronze);--chip:#f2f4f7;--inset:#fff;--ok:var(--green);--down:var(--bad);--card:#fff}
@@ -303,7 +308,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
         <button type="button" data-lf="pending">ยังไม่ตรวจ <span data-n="pending">0</span></button>
         <button type="button" data-lf="skip">ไม่รับรอบนี้ <span data-n="skip">0</span></button>
       </div>
-      <div style="overflow:auto;margin-top:10px">
+      <div class="draft-lines-wrap">
         <table>
           <thead>
             <tr>
