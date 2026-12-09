@@ -35,11 +35,12 @@ def clean_text(value: object, max_len: int) -> str:
 
 
 def clean_vendor_billno(value: object) -> str:
-    """Normalize vendor invoice no. for new HQ receive writes (max 13, keep the end).
+    """Normalize vendor invoice no. for PARTS9 ``BILLNO`` / overlay (max 13, keep the end).
 
     Example: ``ID-O-261200113`` → ``D-O-261200113`` so the running number is kept.
-    Do not use this to re-derive an already-stored PIMAS.NOTENO for matching —
-    use ``clean_text(..., NOTENO_COL_LEN)`` so pre-change left-fitted values still match.
+    New HQ-receive posts use this value as ``PIMAS.BILLNO``. Do not use it to
+    re-derive an already-stored legacy ``PIMAS.NOTENO`` for matching — use
+    ``clean_text(..., NOTENO_COL_LEN)`` so pre-change left-fitted values still match.
     """
     raw = unicodedata.normalize("NFC", str(value or ""))
     raw = " ".join(_CTRL.sub(" ", raw).split())

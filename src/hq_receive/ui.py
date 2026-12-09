@@ -2010,7 +2010,7 @@ async function confirmDraft(){
     const cn = data.credit_note || w.credit_note || {};
     let msg = w.dry_run
       ? 'Dry-run ผ่าน (ยังไม่เขียน PARTS9) — เปิด HQ_RECEIVE_PIMAS_WRITE_ENABLED เมื่อพร้อม'
-      : ('รับเข้าแล้ว · บิล ' + (w.pimas_billno || w.kcw_billno));
+      : ('รับเข้าแล้ว · บิล ' + (w.kcw_billno || w.pimas_billno));
     msg += ' · ยอดสุทธิ ' + money(calc.net);
     if(w.cn_billno || cn.cn_billno) msg += ' · ใบลดหนี้ ' + (w.cn_billno || cn.cn_billno);
     if((data.warnings||[]).length) msg += ' · ' + data.warnings.join(' · ');
@@ -2572,7 +2572,14 @@ const HIST_SORT_VAL = {
   status: r => histStatusLabel(r.status),
 };
 function histStatusLabel(s){ return HIST_STATUS[s] || s || '-'; }
-function histBillNo(r){ return r.pimas_billno || r.kcw_billno || ''; }
+function histBillNo(r){
+  // เลข BN column: prefer Supabase kcw_billno (BN…) over PARTS9 BILLNO (trunc vendor).
+  const k = String(r.kcw_billno || '').trim();
+  const p = String(r.pimas_billno || '').trim();
+  if(/^BN/i.test(k)) return k;
+  if(/^BN/i.test(p)) return p;
+  return k || p || '';
+}
 /* Primary bill column: creditor invoice for search/verify; BN stays as link key. */
 function histVendorBillNo(r){ return String(r.vendor_billno || '').trim() || histBillNo(r); }
 function histDate(r){ return String(r.receive_date || r.confirmed_at || r.updated_at || '').slice(0,10); }

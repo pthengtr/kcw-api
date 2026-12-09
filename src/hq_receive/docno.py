@@ -12,12 +12,12 @@ def buddhist_yymm(when: date | datetime | None = None) -> str:
 
 
 def bn_prefix(when: date | datetime | None = None) -> str:
-    """KCW purchase bill prefix used on HQ PARTS9 (BN + Buddhist YYMM)."""
+    """KCW purchase bill prefix (BN + Buddhist YYMM) for Supabase ``kcw_billno``."""
     return f"BN{buddhist_yymm(when)}"
 
 
 def format_bn(seq: int, when: date | datetime | None = None) -> str:
-    """BN691100001 style — 5-digit sequence, max 15 chars for PIMAS.BILLNO."""
+    """BN691100001 style — 5-digit sequence (Supabase ``kcw_billno``; max 15 chars)."""
     n = max(1, int(seq))
     return f"{bn_prefix(when)}{n:05d}"
 

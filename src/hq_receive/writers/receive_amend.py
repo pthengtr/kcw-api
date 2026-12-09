@@ -1,9 +1,11 @@
 """Amend an already-posted vendor receive on HQ PARTS9 (PIMAS/PIDET) *in place*.
 
-A confirmed receive owns one purchase invoice (``PIMAS.BILLNO`` = ``BNyymmnnnnn``)
-that ICLOW (``RCVDNO``), pay notes (``PIMAS.NOTENO``/``VOUCNO2``) and credit notes
-(``PO`` = BN billno) all point at. Editing therefore keeps the *same* BILLNO and
-applies only the **difference** to everything that the first post already touched:
+A confirmed receive owns one purchase invoice (``PIMAS.BILLNO`` = truncated supplier
+invoice for new posts, or legacy ``BNyymmnnnnn``) that ICLOW (``RCVDNO``), pay notes
+(``PIMAS.NOTENO``/``VOUCNO2``) and credit notes (``PO`` = that BILLNO) all point at.
+The KCW ``BN…`` id lives in Supabase ``kcw_billno`` only. Editing keeps the *same*
+PARTS9 ``BILLNO`` and applies only the **difference** to everything the first post
+already touched:
 
 - ``PIMAS`` header + ``PIDET`` rows are rewritten by LINE (surplus rows are
   soft-canceled, never deleted — the writer has no DELETE grant).
@@ -383,10 +385,21 @@ def amend_vendor_receive(
 
     acctno = str(old_receipt.get("vendor_acctno") or "").strip()
     # Legacy HQ-receive put supplier invoice in PIMAS.NOTENO (left-fit). New
-    # posts leave NOTENO null — compare with the historical width so old rows
-    # still amend; do not re-normalize those stored values.
+    # posts leave NOTENO null and use the truncated invoice as BILLNO — compare
+    # with the historical width so old rows still amend.
     old_noteno = clean_text(old_receipt.get("vendor_billno"), NOTENO_COL_LEN)
     new_vendor_doc = clean_vendor_billno(new_receipt.get("vendor_billno"))
+    # New-shape bills: PARTS9 BILLNO *is* the trunc vendor — cannot rename it.
+    if (
+        new_vendor_doc
+        and not billno.upper().startswith("BN")
+        and new_vendor_doc != billno
+    ):
+        raise HqReceiveError(
+            "vendor_billno_locked",
+            f"เลขที่บิลเจ้าหนี้ในระบบเก่าคือ {billno} — เปลี่ยนเลขที่บิลไม่ได้ "
+            "(ต้องยกเลิกบิลแล้วรับเข้าใหม่)",
+        )
     old_lines = plan["old_lines"]
     new_lines = plan["lines"]
     old_stock = stock_by_bcode(old_lines)
