@@ -1432,6 +1432,12 @@ function scanUsageText(usage) {
   if (!totalTok) return '';
   return ` · โทเคน in ${fmtTokens(inTok)} · out ${fmtTokens(outTok)} · รวม ${fmtTokens(totalTok)}`;
 }
+function billOpenAmt(b) {
+  // Prefer OPENAMT / DUEAMT (remaining AR) over AFTERTAX (full bill).
+  if (b && b.OPENAMT != null && b.OPENAMT !== '') return Number(b.OPENAMT) || 0;
+  if (b && b.DUEAMT != null && b.DUEAMT !== '') return Number(b.DUEAMT) || 0;
+  return Number(b && b.AFTERTAX) || 0;
+}
 function fmtDate(iso, short) {
   const s = String(iso || '').slice(0, 10);
   if (!s || s.length < 10) return '—';
@@ -2330,7 +2336,7 @@ function renderDetBills(det) {
   const rows = bills.map(b => `<tr class="bill-row">
       <td data-label="วันที่บิล">${fmtDate(b.BILLDATE)}</td>
       <td data-label="เลขที่บิล">${esc(b.BILLNO)}</td>
-      <td class="num" data-label="จำนวนเงิน">${fmtMoney(b.AFTERTAX)}</td>
+      <td class="num" data-label="จำนวนเงิน">${fmtMoney(billOpenAmt(b))}</td>
       <td data-label="กำหนดชำระ">${fmtDate(due)}</td>
     </tr>`).join('');
   $('detBills').innerHTML = `
@@ -2405,7 +2411,7 @@ function fillPrintSheet(det, row) {
     return `<tr>
       <td>${esc(fmtDate(b.BILLDATE))}</td>
       <td>${esc(b.BILLNO || '')}</td>
-      <td class="num">${fmtMoney(b.AFTERTAX)}</td>
+      <td class="num">${fmtMoney(billOpenAmt(b))}</td>
       <td>${esc(fmtDate(due))}</td>
       <td>${esc(billRemark)}</td>
     </tr>`;
@@ -3625,10 +3631,10 @@ async function loadBills() {
     // Fresh list for current debtor — previous selections are cleared.
     $('billList').innerHTML = rows.map(b =>
       `<tr>
-        <td data-label=""><input type="checkbox" value="${esc(b.BILLNO)}" data-amt="${Number(b.AFTERTAX)||0}" data-billdate="${esc(String(b.BILLDATE||'').slice(0,10))}" aria-label="เลือกบิล ${esc(b.BILLNO)}"/></td>
+        <td data-label=""><input type="checkbox" value="${esc(b.BILLNO)}" data-amt="${billOpenAmt(b)}" data-billdate="${esc(String(b.BILLDATE||'').slice(0,10))}" aria-label="เลือกบิล ${esc(b.BILLNO)}"/></td>
         <td data-label="เลขที่บิล">${esc(b.BILLNO)}</td>
         <td data-label="วันที่">${fmtDate(b.BILLDATE)}</td>
-        <td class="num" data-label="ยอด (บาท)">${fmtMoney(b.AFTERTAX)}</td>
+        <td class="num" data-label="ยอด (บาท)">${fmtMoney(billOpenAmt(b))}</td>
       </tr>`
     ).join('') || `<tr><td colspan="4" class="empty">ไม่มีบิลว่าง (บิลที่ผูกโน้ตแล้วจะไม่แสดง)</td></tr>`;
     billSelectBoxes().forEach(cb => {
@@ -3880,10 +3886,10 @@ async function loadEditBills() {
   const rows = await api('/bills?acctno=' + encodeURIComponent(editTarget.acctno) + '&noteno=' + encodeURIComponent(editTarget.noteno));
   $('editBillList').innerHTML = rows.map(b =>
     `<tr>
-      <td data-label=""><input type="checkbox" value="${esc(b.BILLNO)}" data-amt="${Number(b.AFTERTAX)||0}" data-billdate="${esc(String(b.BILLDATE||'').slice(0,10))}" ${b.attached ? 'checked' : ''} aria-label="เลือกบิล ${esc(b.BILLNO)}"/></td>
+      <td data-label=""><input type="checkbox" value="${esc(b.BILLNO)}" data-amt="${billOpenAmt(b)}" data-billdate="${esc(String(b.BILLDATE||'').slice(0,10))}" ${b.attached ? 'checked' : ''} aria-label="เลือกบิล ${esc(b.BILLNO)}"/></td>
       <td data-label="เลขที่บิล">${esc(b.BILLNO)}</td>
       <td data-label="วันที่">${fmtDate(b.BILLDATE)}</td>
-      <td class="num" data-label="ยอด (บาท)">${fmtMoney(b.AFTERTAX)}</td>
+      <td class="num" data-label="ยอด (บาท)">${fmtMoney(billOpenAmt(b))}</td>
     </tr>`
   ).join('') || `<tr><td colspan="4" class="empty">ไม่มีบิล</td></tr>`;
   $('editBillList').querySelectorAll('input[type=checkbox]').forEach(cb => cb.addEventListener('change', updateEditBillSelectStatus));

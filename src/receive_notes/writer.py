@@ -143,7 +143,7 @@ def create_receive_note(
     if not settings.receive_notes_write_enabled:
         raise ReceiveNoteWriteError("RECEIVE_NOTES_WRITE_ENABLED is false", code="write_disabled")
 
-    from src.receive_notes.parts9 import fetch_bills_for_receive
+    from src.receive_notes.parts9 import bill_open_amount, fetch_bills_for_receive
 
     acct = (acctno or "").strip()
     name = (acctname or "").strip()
@@ -164,7 +164,7 @@ def create_receive_note(
                 code="mixed_jourmode",
             )
         jourmode = jourmodes.pop()
-        billamt = round(sum(float(b.get("AFTERTAX") or 0) for b in bills), 2)
+        billamt = round(sum(bill_open_amount(b) for b in bills), 2)
         billcnt = len(bills)
         notedate = datetime.now(_BKK).replace(hour=0, minute=0, second=0, microsecond=0)
 
@@ -376,7 +376,9 @@ def update_receive_note(
                     },
                 )
 
-            billamt = sum(float(b.get("AFTERTAX") or 0) for b in all_bills)
+            from src.receive_notes.parts9 import bill_open_amount as _open_amt
+
+            billamt = sum(_open_amt(b) for b in all_bills)
             billcnt = len(all_bills)
             conn.execute(
                 text(
@@ -610,42 +612,45 @@ def create_receipt_voucher(
         )
     jourmode = jourmodes.pop()
 
+    from src.receive_notes.parts9 import bill_open_amount
+
     alloc_rows: list[dict[str, Any]] = []
     billamt = 0.0
     for alloc in bill_allocations:
         bno = str(alloc.get("billno") or "").strip()
         bill = by_no[bno]
-        aftertax = round(float(bill.get("AFTERTAX") or 0), 2)
-        amount = round(float(alloc.get("allocate_amt") or aftertax), 2)
-        # Sale bills: positive allocate up to AFTERTAX.
-        # Credit notes (ใบลดหนี้): negative AFTERTAX is a valid allocate, not a discount.
-        if aftertax >= 0:
+        # Cap against remaining due (DUEAMT), not full AFTERTAX — partial CASHED=M.
+        open_amt = bill_open_amount(bill)
+        amount = round(float(alloc.get("allocate_amt") or open_amt), 2)
+        # Sale bills: positive allocate up to open amount.
+        # Credit notes (ใบลดหนี้): negative open amount is a valid allocate, not a discount.
+        if open_amt >= 0:
             if amount <= 0:
                 raise ReceiveNoteWriteError(
                     f"allocate_amt must be > 0 for {bno}", code="validation"
                 )
-            if amount - aftertax > 1e-6:
+            if amount - open_amt > 1e-6:
                 raise ReceiveNoteWriteError(
-                    f"allocate_amt exceeds AFTERTAX for {bno}",
+                    f"allocate_amt exceeds open amount for {bno}",
                     code="validation",
                 )
-            fully = amount + 1e-6 >= aftertax
+            fully = amount + 1e-6 >= open_amt
         else:
             if amount >= 0:
                 raise ReceiveNoteWriteError(
                     f"allocate_amt must be < 0 for credit bill {bno}",
                     code="validation",
                 )
-            if amount < aftertax - 1e-6:
+            if amount < open_amt - 1e-6:
                 raise ReceiveNoteWriteError(
-                    f"allocate_amt exceeds AFTERTAX for {bno}",
+                    f"allocate_amt exceeds open amount for {bno}",
                     code="validation",
                 )
-            fully = amount - 1e-6 <= aftertax
+            fully = amount - 1e-6 <= open_amt
         alloc_rows.append(
             {
                 "billno": bno,
-                "aftertax": aftertax,
+                "aftertax": open_amt,
                 "allocate_amt": amount,
                 "fully_paid": fully,
             }

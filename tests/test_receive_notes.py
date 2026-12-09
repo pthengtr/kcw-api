@@ -1419,3 +1419,64 @@ def test_ui_voucher_table_has_received_and_issue_date_columns():
     assert 'data-vsort="date"' in html and "วันที่รับชำระ" in html
     assert 'data-vsort="issue"' in html and "วันที่ออกใบเสร็จ" in html
     assert "r.received_at || r.VOUCDATE" in html
+
+
+def test_bill_open_amount_prefers_dueamt():
+    from src.receive_notes.parts9 import bill_open_amount, _format_bill_rows
+
+    assert bill_open_amount({"AFTERTAX": 21320.0, "DUEAMT": 6320.0}) == 6320.0
+    assert bill_open_amount({"AFTERTAX": None, "DUEAMT": 3743.0}) == 3743.0
+    assert bill_open_amount({"AFTERTAX": 100.0, "DUEAMT": None}) == 100.0
+    assert bill_open_amount({"AFTERTAX": -500.0}) == -500.0
+    assert bill_open_amount({}) == 0.0
+
+    rows = _format_bill_rows(
+        [
+            {
+                "BILLNO": "5K63-03640",
+                "BILLDATE": None,
+                "DUEDATE": None,
+                "AFTERTAX": 21320.0,
+                "DUEAMT": 6320.0,
+            },
+            {
+                "BILLNO": "&6902-039",
+                "BILLDATE": None,
+                "DUEDATE": None,
+                "AFTERTAX": None,
+                "DUEAMT": 3743.0,
+            },
+        ]
+    )
+    assert rows[0]["OPENAMT"] == 6320.0
+    assert rows[1]["AFTERTAX"] == 0.0
+    assert rows[1]["OPENAMT"] == 3743.0
+
+
+def test_debtor_summary_sums_open_amount(monkeypatch):
+    from src.receive_notes import parts9 as rn_parts9
+
+    monkeypatch.setattr(
+        rn_parts9,
+        "list_pickable_bills",
+        lambda *_a, **_k: [
+            {"BILLNO": "A", "AFTERTAX": 21320.0, "DUEAMT": 6320.0, "OPENAMT": 6320.0},
+            {"BILLNO": "B", "AFTERTAX": 0.0, "DUEAMT": 3743.0, "OPENAMT": 3743.0},
+            {"BILLNO": "C", "AFTERTAX": 0.0, "DUEAMT": 3743.0, "OPENAMT": 3743.0},
+        ],
+    )
+    monkeypatch.setattr(rn_parts9, "list_pending_notes_raw", lambda *_a, **_k: [])
+    monkeypatch.setattr(rn_parts9, "list_vouchered", lambda *_a, **_k: [])
+
+    summary = rn_parts9.debtor_summary("HQ", "ชน")
+    assert summary["open_bill_count"] == 3
+    assert summary["open_bill_amount"] == 13806.0
+
+
+def test_ui_bill_pick_uses_open_amount():
+    from src.receive_notes import ui as rn_ui
+
+    html = rn_ui.page(user_name="Test", site="HQ", write_enabled=True)
+    assert "function billOpenAmt(b)" in html
+    assert "data-amt=\"${billOpenAmt(b)}\"" in html
+    assert "fmtMoney(billOpenAmt(b))" in html
