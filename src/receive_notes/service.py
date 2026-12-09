@@ -35,6 +35,7 @@ from src.receive_notes.db import (
 )
 from src.receive_notes.parts9 import (
     assess_receive_edit_gate,
+    bill_open_amount,
     fetch_bills_for_receive,
     get_note_header,
     infer_settle_method,
@@ -345,24 +346,24 @@ def prepare_receive(
     client = get_receive_notes_supabase_client()
     prior = prior_allocations_for_bills(client, billnos)
 
-    # Attach JOURMODE + remaining
+    # Attach JOURMODE + remaining (open due, not full AFTERTAX)
     enriched: list[dict[str, Any]] = []
     for alloc in allocations:
         bno = str(alloc.get("billno") or "").strip()
         bill = by_no[bno]
-        aftertax = round(float(bill.get("AFTERTAX") or 0), 2)
+        open_amt = bill_open_amount(bill)
         prior_amt = float(prior.get(bno, 0.0))
-        remaining = round(aftertax - prior_amt, 2)
+        remaining = round(open_amt - prior_amt, 2)
         amount = round(float(alloc.get("allocate_amt") or remaining), 2)
         # Sale: remaining > 0. Credit note (ใบลดหนี้): remaining < 0 is still open.
-        if aftertax >= 0:
+        if open_amt >= 0:
             if remaining <= 0:
                 raise ReceiveServiceError(
                     f"bill {bno} already fully allocated", code="already_paid"
                 )
             if amount <= 0 or amount - remaining > 1e-6:
                 raise ReceiveServiceError(f"invalid allocate for {bno}", code="validation")
-            fully = amount + prior_amt + 1e-6 >= aftertax
+            fully = amount + prior_amt + 1e-6 >= open_amt
         else:
             if remaining >= 0:
                 raise ReceiveServiceError(
@@ -370,11 +371,11 @@ def prepare_receive(
                 )
             if amount >= 0 or amount < remaining - 1e-6:
                 raise ReceiveServiceError(f"invalid allocate for {bno}", code="validation")
-            fully = amount + prior_amt - 1e-6 <= aftertax
+            fully = amount + prior_amt - 1e-6 <= open_amt
         enriched.append(
             {
                 "billno": bno,
-                "aftertax": aftertax,
+                "aftertax": open_amt,
                 "allocate_amt": amount,
                 "JOURMODE": str(bill.get("JOURMODE") or "1").strip() or "1",
                 "fully_paid": fully,
@@ -1096,20 +1097,20 @@ def _allocate_refund_bills(
         if remaining_target >= -1e-9:
             break
         bno = str(bill.get("BILLNO") or "").strip()
-        aftertax = round(float(bill.get("AFTERTAX") or 0), 2)
-        if aftertax >= 0:
+        open_amt = bill_open_amount(bill)
+        if open_amt >= 0:
             continue
         prior_amt = float(prior.get(bno, 0.0))
-        bill_remaining = round(aftertax - prior_amt, 2)  # still negative when open
+        bill_remaining = round(open_amt - prior_amt, 2)  # still negative when open
         if bill_remaining >= -1e-9:
             continue
         # Allocate as much negative as min(|remaining_target|, |bill_remaining|)
         take = round(max(remaining_target, bill_remaining), 2)
-        fully = take + prior_amt - 1e-6 <= aftertax
+        fully = take + prior_amt - 1e-6 <= open_amt
         enriched.append(
             {
                 "billno": bno,
-                "aftertax": aftertax,
+                "aftertax": open_amt,
                 "allocate_amt": take,
                 "JOURMODE": str(bill.get("JOURMODE") or "1").strip() or "1",
                 "fully_paid": fully,

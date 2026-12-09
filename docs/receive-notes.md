@@ -61,7 +61,7 @@ Mixed VAT/Non-VAT bills → reject (`mixed_jourmode`). Voucher is **note-first o
 | Role | Table |
 |------|-------|
 | Note / voucher header | `RVMAS` (`NR` note → `CR` voucher) |
-| Sales bills | `SIMAS` (`CASHED=N`, unpaid) |
+| Sales bills | `SIMAS` (`CASHED` in `N`/`M`, unpaid, remaining `DUEAMT`/`AFTERTAX`) |
 | Instruments | `BRDET` |
 | Debtor master | `ARMAS` |
 

@@ -13,9 +13,13 @@ from src.parts9_explorer.db import format_sql_error, get_site_engine
 _BKK = ZoneInfo("Asia/Bangkok")
 
 _BILL_COLS = (
-    "BILLNO, BILLDATE, ACCTNO, ACCTNAME, AFTERTAX, PAID, NOTENO, VOUCNO2, "
+    "BILLNO, BILLDATE, ACCTNO, ACCTNAME, AFTERTAX, DUEAMT, PAID, NOTENO, VOUCNO2, "
     "BILLTYPE, CANCELED, REMARKS, DUEDATE, CASHED, JOURMODE, PAYSTAT"
 )
+
+# Unpaid / partially paid credit bills still open on the AR ledger.
+_OPEN_CASHED_SQL = "UPPER(LTRIM(RTRIM(ISNULL(CASHED, 'Y')))) IN ('N', 'M')"
+_OPEN_DUE_SQL = "ABS(COALESCE(DUEAMT, AFTERTAX, 0)) > 0.009"
 
 
 def _site_key(site: str) -> str:
@@ -39,6 +43,20 @@ def _to_float(val: Any, default: float = 0.0) -> float:
         return default
 
 
+def bill_open_amount(bill: dict[str, Any] | None) -> float:
+    """Remaining AR amount for a SIMAS row.
+
+    Prefer ``DUEAMT`` when set (matches PARTS9 ค้างชำระ, including partial
+    ``CASHED='M'`` bills). Fall back to ``AFTERTAX`` for rows that never
+    populated due.
+    """
+    if not bill:
+        return 0.0
+    if bill.get("DUEAMT") is not None:
+        return round(_to_float(bill.get("DUEAMT")), 2)
+    return round(_to_float(bill.get("AFTERTAX")), 2)
+
+
 def _format_bill_rows(rows) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for row in rows:
@@ -47,6 +65,9 @@ def _format_bill_rows(rows) -> list[dict[str, Any]]:
         item["DUEDATE"] = _iso_date(item.get("DUEDATE"))
         if "AFTERTAX" in item:
             item["AFTERTAX"] = _to_float(item.get("AFTERTAX"))
+        if "DUEAMT" in item and item.get("DUEAMT") is not None:
+            item["DUEAMT"] = _to_float(item.get("DUEAMT"))
+        item["OPENAMT"] = bill_open_amount(item)
         out.append(item)
     return out
 
@@ -139,7 +160,7 @@ def list_pickable_bills(
     limit: int = 200,
     include_noted: bool = True,
 ) -> list[dict[str, Any]]:
-    """Open credit bills (CASHED=N, unpaid, unvouchered)."""
+    """Open credit bills (CASHED N/M, unpaid, unvouchered, due remaining)."""
     acct = (acctno or "").strip()
     if not acct:
         return []
@@ -152,7 +173,8 @@ def list_pickable_bills(
         SELECT TOP (:lim) {_BILL_COLS}
         FROM dbo.SIMAS
         WHERE LTRIM(RTRIM(ACCTNO)) = :acctno
-          AND ISNULL(CASHED, 'Y') = 'N'
+          AND {_OPEN_CASHED_SQL}
+          AND {_OPEN_DUE_SQL}
           AND ISNULL(LTRIM(RTRIM(VOUCNO2)), '') = ''
           AND ISNULL(PAID, 'N') = 'N'
           AND ISNULL(CANCELED, 'N') <> 'Y'
@@ -202,7 +224,8 @@ def fetch_bills_for_receive(
         WHERE LTRIM(RTRIM(ACCTNO)) = :acctno
           AND LTRIM(RTRIM(BILLNO)) IN ({placeholders})
           {noteno_clause}
-          AND ISNULL(CASHED, 'Y') = 'N'
+          AND {_OPEN_CASHED_SQL}
+          AND {_OPEN_DUE_SQL}
           AND ISNULL(LTRIM(RTRIM(VOUCNO2)), '') = ''
           AND ISNULL(PAID, 'N') = 'N'
           AND ISNULL(CANCELED, 'N') <> 'Y'
@@ -766,7 +789,7 @@ def assess_receive_edit_gate(
 def debtor_summary(site: str, acctno: str) -> dict[str, Any]:
     acct = (acctno or "").strip()
     bills = list_pickable_bills(site, acct, limit=500)
-    open_amt = sum(_to_float(b.get("AFTERTAX")) for b in bills)
+    open_amt = sum(bill_open_amount(b) for b in bills)
     notes = [
         n
         for n in list_pending_notes_raw(site, limit=500)
