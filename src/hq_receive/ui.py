@@ -80,7 +80,9 @@ dialog h3{margin:0 0 10px;font-size:16px}
 .num input[type=text]{width:5.5rem;text-align:right;font:inherit;border:1px solid #d0d5dd;border-radius:8px;padding:6px 8px}
 .thumb{width:44px;height:44px;object-fit:cover;border-radius:8px;background:#e2e8f0;display:block;flex:none}
 .thumb-btn{padding:0;border:0;background:transparent;border-radius:8px;flex:none;cursor:zoom-in;line-height:0}
-.po-lines{margin:8px 0 0 28px;display:grid;gap:6px}
+/* PO rows: title then line items stacked (not side-by-side on wide screens) */
+#openPos .row{flex-direction:column;gap:0}
+.po-lines{margin:8px 0 0 28px;display:grid;gap:6px;width:100%;max-width:42rem}
 .po-line{display:flex;gap:8px;align-items:flex-start;padding:6px 8px;border:1px solid #eef2f7;border-radius:10px;background:#f8fafc;font-size:12px}
 .po-line .grow{flex:1;min-width:0}
 .po-line .bits{color:var(--muted);margin-top:2px;line-height:1.35}
@@ -138,6 +140,8 @@ dialog h3{margin:0 0 10px;font-size:16px}
   main:has(#tab-history:not([hidden])),main:has(#tab-stickers:not([hidden])),main:has(#tab-queue:not([hidden])){max-width:1100px}
   /* product-key table has many columns — use leftover screen width so desktop avoids horizontal scroll */
   main:has(#tab-receive:not([hidden])){max-width:min(1680px,calc(100vw - 24px))}
+  /* PO/vendor pickers stay compact; draft/keying panel uses full main width */
+  #tab-receive > .panel:not(#draftPanel){max-width:960px}
 }
 .subtabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:8px}
 .subtabs button{background:transparent;color:var(--muted);border:0;border-bottom:2px solid transparent;border-radius:0;padding:8px 14px;font-size:13px;font-weight:600}
