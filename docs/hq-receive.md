@@ -148,7 +148,7 @@ Until migrations are applied, the service keeps drafts / extractions / jobs in p
 When the flag is on, `writers/receive_pimas.py`:
 
 1. Allocates next `BN` + Buddhist YYMM billno on HQ `PIMAS`
-2. Inserts `PIMAS` + `PIDET` (vendor invoice → `NOTENO`, HQ PO → `PO`) using **PI qty** (bill qty on credit-note path; received qty on wait-rest). Header writes `JOURMODE` (`1` VAT / `2` Non-VAT), `BOOKNO` (`1` credit / `2` cash), `PIMAS.VAT` (`7.0` / `0.0`), `TAXIC`, `NOTEDATE` (best-effort), `SALE`/`RE` = operator.
+2. Inserts `PIMAS` + `PIDET` (vendor invoice → `NOTENO`, HQ PO → `PO`, creditor → `PIMAS.ACCTNO` and `PIDET.ACCTNO` / PARTS9 Supp No.) using **PI qty** (bill qty on credit-note path; received qty on wait-rest). Header writes `JOURMODE` (`1` VAT / `2` Non-VAT), `BOOKNO` (`1` credit / `2` cash), `PIMAS.VAT` (`7.0` / `0.0`), `TAXIC`, `NOTEDATE` (best-effort), `SALE`/`RE` = operator.
 3. Bumps `ICMAS.QTYOH2` by **stock qty** (received, incl. same-SKU free once), updates `ICMAS.COSTLAST` to the blended unit cost, and sets `ICMAS.VENDOR` to the bill's creditor (`APMAS` acctno) — same last-purchase rule as cost
 4. For each ICLOW: `received < open` → reduce `ICLOW.QTY` (keep remainder as ค้างรับ, including `bill == received < open` and any partial without an explicit close); `received >= open` or `po_close_remaining` → stamp `RECEIVED='Y'`, `RCVDNO=billno`
 5. If shortfall lines chose **ทำใบลดหนี้**, same transaction inserts `KCCN` / `7KCCN` (`BILLTYPE=2`, `BOOKNO=5`) with negative qty linked via `PO` = BN billno, then records `hq_receive.credit_notes` (VAT stays `awaiting_vendor_doc` until vendor doc is filled)

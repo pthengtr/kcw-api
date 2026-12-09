@@ -248,19 +248,21 @@ def insert_credit_note(
         },
     )
 
+    # PIDET.ACCTNO (nvarchar 10) = Supp No. in PARTS9 purchase history.
+    vendor_acct = (acctno or "")[:10] or None
     pidet_insert = text(
         """
         INSERT INTO dbo.PIDET (
           JOURMODE, JOURTYPE, JOURDATE, BILLTYPE, BILLDATE, BILLNO,
           LINE, ITEMNO, BCODE, PCODE, MCODE, DETAIL, WHNUMBER, LOCATION1,
           STATUS, SERIAL, TAXIC, EXMPT, ISVAT,
-          QTY, UI, MTP, PRICE, XPRICE, VAT, AMOUNT,
+          QTY, UI, MTP, PRICE, XPRICE, VAT, AMOUNT, ACCTNO,
           PAID, DONE, CANCELED
         ) VALUES (
           :jourmode, 'PJ', :billdate, :billtype, :billdate, :billno,
           :line, 1, :bcode, :pcode, :mcode, :detail, 'Y', :location1,
           1, 'N', 'N', 'N', :isvat,
-          :qty, :ui, :mtp, :price, :xprice, :vat, :amount,
+          :qty, :ui, :mtp, :price, :xprice, :vat, :amount, :acctno,
           'N', 'N', 'N'
         )
         """
@@ -306,6 +308,7 @@ def insert_credit_note(
                 "xprice": price,
                 "vat": line_vat,
                 "amount": amount,
+                "acctno": vendor_acct,
             },
         )
         new_qty = float(product.get("QTYOH2") or 0) + stock_delta
@@ -333,6 +336,7 @@ def insert_credit_note(
             "xprice": None,
             "vat": 0.0,
             "amount": 0.0,
+            "acctno": vendor_acct,
         },
     )
     return billno

@@ -498,13 +498,13 @@ def post_vendor_receive(
                   JOURMODE, JOURTYPE, JOURDATE, BILLTYPE, BILLDATE, BILLNO,
                   LINE, ITEMNO, BCODE, PCODE, MCODE, DETAIL, WHNUMBER, LOCATION1,
                   STATUS, SERIAL, TAXIC, EXMPT, ISVAT,
-                  QTY, UI, MTP, PRICE, XPRICE, VAT, AMOUNT,
+                  QTY, UI, MTP, PRICE, XPRICE, VAT, AMOUNT, ACCTNO,
                   PAID, DONE, CANCELED
                 ) VALUES (
                   :jourmode, 'PJ', :billdate, :billtype, :billdate, :billno,
                   :line, 1, :bcode, :pcode, :mcode, :detail, 'Y', :location1,
                   1, 'N', 'N', 'N', :isvat,
-                  :qty, :ui, :mtp, :price, :xprice, :vat, :amount,
+                  :qty, :ui, :mtp, :price, :xprice, :vat, :amount, :acctno,
                   'N', 'N', 'N'
                 )
                 """
@@ -517,6 +517,7 @@ def post_vendor_receive(
                 WHERE LTRIM(RTRIM(BCODE)) = :bcode
                 """
             )
+            # PIDET.ACCTNO (nvarchar 10) = Supp No. in PARTS9 purchase history.
             vendor_acct = (acctno or "")[:10] or None
             for i, line in enumerate(plan["lines"], start=1):
                 bcode = str(line.get("bcode") or "").strip()
@@ -550,6 +551,7 @@ def post_vendor_receive(
                         "xprice": price,
                         "vat": line_vat,
                         "amount": amount,
+                        "acctno": vendor_acct,
                     },
                 )
                 new_qty = float(product.get("QTYOH2") or 0) + stock_qty
