@@ -12,7 +12,13 @@ from sqlalchemy.exc import DBAPIError, ProgrammingError
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.docno import cn_prefix, format_cn
 from src.hq_receive.guards import HqReceiveError
-from src.hq_receive.legacy_text import ACCTNAME_LEN, SALE_LEN, clean_text, legacy_staff_name
+from src.hq_receive.legacy_text import (
+    ACCTNAME_LEN,
+    SALE_LEN,
+    clean_text,
+    legacy_staff_name,
+    rcvdno_for_billno,
+)
 from src.hq_receive.rules import credit_note_lines, qty_tolerance, resolve_line_mtp
 from src.transfer.writers._engine import (
     _fetch_icmas_row,
@@ -374,7 +380,7 @@ def _reopen_iclow_for_return(conn, *, iclow_id: int, qty: float, billno: str) ->
         )
     if _flag(row.get("RECEIVED")) == "Y":
         rcvdno = str(row.get("RCVDNO") or "").strip()
-        if rcvdno and rcvdno != billno[:40]:
+        if rcvdno and rcvdno != rcvdno_for_billno(billno):
             raise HqReceiveError(
                 "iclow_conflict",
                 f"รายการ PO (ICLOW {iclow_id}) ถูกรับปิดโดยบิล {rcvdno} แล้ว — เปิดยอดค้างรับไม่ได้",
@@ -392,7 +398,7 @@ def _reopen_iclow_for_return(conn, *, iclow_id: int, qty: float, billno: str) ->
                   )
                 """
             ),
-            {"iclow_id": int(iclow_id), "bn": billno[:40], "qty": qty},
+            {"iclow_id": int(iclow_id), "bn": rcvdno_for_billno(billno), "qty": qty},
         )
         if res.rowcount != 1:
             raise HqReceiveError("iclow_conflict", f"เปิดยอดค้างรับ ICLOW {iclow_id} ไม่สำเร็จ")

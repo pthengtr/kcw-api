@@ -23,6 +23,7 @@ from src.hq_receive.legacy_text import (
     clean_text,
     clean_vendor_billno,
     legacy_staff_name,
+    rcvdno_for_billno,
 )
 from src.hq_receive.rules import (
     VARIANCE_CREDIT_NOTE,
@@ -290,7 +291,7 @@ def _apply_iclow_receive(
             """
         ),
         {
-            "rcvdno": rcvdno[:40],
+            "rcvdno": rcvdno_for_billno(rcvdno),
             "rcvddate": rcvddate,
             "iclow_id": int(iclow_id),
         },
@@ -626,7 +627,7 @@ def post_vendor_receive(
                         conn,
                         iclow_id=int(iclow_id),
                         line=working,
-                        rcvdno=billno[:40],
+                        rcvdno=rcvdno_for_billno(billno),
                         rcvddate=billdate,
                     )
 
