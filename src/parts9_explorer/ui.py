@@ -2648,13 +2648,18 @@ function purchaseRowsHtml(data, limit) {
     +"<th>วันที่</th><th>เลขบิล</th><th>เจ้าหนี้</th><th class='num'>จำนวน</th>"
     +(CAN_SEE_COST ? "<th class='num'>ทุน/หน่วย</th>" : "")
     +"</tr></thead><tbody>"
-    +view.map(row => "<tr>"
+    +view.map(row => {
+      const label = row.bill_label || row.vendor_billno || row.billno || "—";
+      const tip = (row.vendor_billno && row.billno && row.vendor_billno !== row.billno)
+        ? (" title=\"BN "+esc(row.billno)+"\"") : "";
+      return "<tr>"
       +"<td>"+esc(row.billdate || "—")+"</td>"
-      +"<td><button type='button' class='bill-link' data-bill-kind='purchase' data-billno='"+esc(row.billno || "")+"'>"+esc(row.billno || "—")+"</button></td>"
+      +"<td><button type='button' class='bill-link' data-bill-kind='purchase' data-billno='"+esc(row.billno || "")+"'"+tip+">"+esc(label)+"</button></td>"
       +"<td>"+esc(partyLabel(row))+"</td>"
       +"<td class='num'>"+esc(histQty(row.qty))+"</td>"
       +(CAN_SEE_COST ? "<td class='num'>"+esc(histMoney(row.unit_cost))+"</td>" : "")
-      +"</tr>").join("")
+      +"</tr>";
+    }).join("")
     +"</tbody></table>"+histMoreBtn(rows.length, view.length);
 }
 function salesRowsHtml(data, limit) {
@@ -2685,7 +2690,10 @@ function billDetailHtml(data) {
   if (!data) return "<div class='hist-empty'>ไม่พบรายละเอียดบิล</div>";
   const lines = data.lines || [];
   const focus = String(data.focus_bcode || "").trim();
-  const head = esc(data.billdate || "—")+" · "+esc(data.billno || "—")
+  const billLabel = data.bill_label || data.vendor_billno || data.billno || "—";
+  const bnTip = (data.vendor_billno && data.billno && data.vendor_billno !== data.billno)
+    ? (" · BN "+esc(data.billno)) : "";
+  const head = esc(data.billdate || "—")+" · "+esc(billLabel)+bnTip
     +"<div class='meta'>"+esc(partyLabel(data))+"</div>";
   const showCost = CAN_SEE_COST && data.kind === "sales";
   const showBuyPrice = CAN_SEE_COST || data.kind === "sales";

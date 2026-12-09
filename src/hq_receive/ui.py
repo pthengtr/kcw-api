@@ -419,16 +419,16 @@ dialog h3{margin:0 0 10px;font-size:16px}
   <section id="tab-history" hidden>
     <div class="panel">
       <div class="bar">
-        <input id="historyQ" placeholder="ค้นหา เลขที่บิล / บิลเจ้าหนี้ / รหัสบริษัท / สถานะ" style="flex:1;min-width:14rem"/>
+        <input id="historyQ" placeholder="ค้นหา เลขที่บิลเจ้าหนี้ / เลข BN / รหัสบริษัท / สถานะ" style="flex:1;min-width:14rem"/>
         <button type="button" class="ghost" id="btnHistory">รีเฟรช</button>
       </div>
       <div class="hist-wrap">
         <table id="historyTable">
           <thead><tr>
             <th class="sortable" data-sort="date">วันที่<span class="sort-arrow"></span></th>
-            <th class="sortable" data-sort="bill">เลขที่บิล<span class="sort-arrow"></span></th>
-            <th class="sortable" data-sort="vendor">รหัสบริษัท<span class="sort-arrow"></span></th>
             <th class="sortable" data-sort="vendor_billno">เลขที่บิลเจ้าหนี้<span class="sort-arrow"></span></th>
+            <th class="sortable" data-sort="vendor">รหัสบริษัท<span class="sort-arrow"></span></th>
+            <th class="sortable" data-sort="bill">เลข BN<span class="sort-arrow"></span></th>
             <th class="sortable num" data-sort="net">ยอดสุทธิ<span class="sort-arrow"></span></th>
             <th class="sortable" data-sort="status">สถานะ<span class="sort-arrow"></span></th><th></th>
           </tr></thead>
@@ -2538,12 +2538,14 @@ const HIST_SORT_VAL = {
   date: r => histDate(r),
   bill: r => histBillNo(r),
   vendor: r => String(r.vendor_acctno || '').toLowerCase(),
-  vendor_billno: r => String(r.vendor_billno || '').toLowerCase(),
+  vendor_billno: r => String(histVendorBillNo(r) || '').toLowerCase(),
   net: r => Number(r.net || 0),
   status: r => histStatusLabel(r.status),
 };
 function histStatusLabel(s){ return HIST_STATUS[s] || s || '-'; }
 function histBillNo(r){ return r.pimas_billno || r.kcw_billno || ''; }
+/* Primary bill column: creditor invoice for search/verify; BN stays as link key. */
+function histVendorBillNo(r){ return String(r.vendor_billno || '').trim() || histBillNo(r); }
 function histDate(r){ return String(r.receive_date || r.confirmed_at || r.updated_at || '').slice(0,10); }
 function histCmp(a, b){ return a < b ? -1 : (a > b ? 1 : 0); }
 function histVisibleRows(){
@@ -2551,8 +2553,8 @@ function histVisibleRows(){
   let rows = histState.rows.slice();
   if(q){
     rows = rows.filter(r => [
-      histBillNo(r), r.vendor_billno, r.vendor_acctno, r.vendor_name, histStatusLabel(r.status), r.status,
-      isoToDmy(histDate(r)), r.short_id, money(r.net)
+      histVendorBillNo(r), histBillNo(r), r.vendor_billno, r.vendor_acctno, r.vendor_name,
+      histStatusLabel(r.status), r.status, isoToDmy(histDate(r)), r.short_id, money(r.net)
     ].join(' ').toLowerCase().includes(q));
   }
   const {key, dir} = histState.sort;
@@ -2587,12 +2589,12 @@ function renderHistory(){
     const tr = document.createElement('tr');
     const canceled = r.status === 'canceled';
     const cancelable = r.status === 'draft' || r.status === 'dry_run';
-    const label = histBillNo(r) || r.short_id || r.receipt_id;
+    const label = histVendorBillNo(r) || histBillNo(r) || r.short_id || r.receipt_id;
     const chip = r.status==='confirmed' ? 'ok' : (canceled ? 'canceled' : 'hold');
     tr.innerHTML = `<td class="nowrap">${esc(isoToDmy(histDate(r)) || '-')}</td>
-      <td class="nowrap"><strong>${esc(histBillNo(r) || '-')}</strong></td>
+      <td class="nowrap"><strong>${esc(histVendorBillNo(r) || '-')}</strong></td>
       <td title="${esc(r.vendor_name||'')}">${esc(r.vendor_acctno || '-')}</td>
-      <td>${esc(r.vendor_billno || '-')}</td>
+      <td class="nowrap">${esc(histBillNo(r) || '-')}</td>
       <td class="num">${money(r.net)}</td>
       <td><span class="chip ${chip}">${esc(histStatusLabel(r.status))}</span></td>
       <td><div class="acts"><button type="button" class="ghost" data-view>ดู</button>
@@ -2792,11 +2794,11 @@ async function openHistoryDetail(r){
   renderReturnHistory(data.returns);
   const vatMode = {inclusive:'รวม VAT', exclusive:'แยก VAT', non_vat:'ไม่มี VAT'}[h.vat_mode] || (h.vat_mode || '-');
   const fields = [
-    ['เลขที่บิล', histBillNo(h) || '-'],
+    ['เลขที่บิลเจ้าหนี้', histVendorBillNo(h) || '-'],
+    ['เลข BN', histBillNo(h) || '-'],
     ['สถานะ', histStatusLabel(h.status)],
     ['วันที่รับ', isoToDmy(h.receive_date) || '-'],
     ['เจ้าหนี้', ((h.vendor_acctno||'') + (h.vendor_name ? ' · ' + h.vendor_name : '')) || '-'],
-    ['เลขที่บิลเจ้าหนี้', h.vendor_billno || '-'],
     ['วันที่บิลเจ้าหนี้', isoToDmy(h.vendor_bill_date) || '-'],
     ['ผู้รับเข้า', h.receiver || h.created_by || '-'],
     ['VAT', vatMode],

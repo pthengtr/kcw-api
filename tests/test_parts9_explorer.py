@@ -1035,6 +1035,7 @@ def test_explorer_page_has_insight_v12_layout():
     assert "ประวัติขาย" in html
     assert "การสั่งซื้อ" in html
     assert "purchaseRowsHtml" in html
+    assert "bill_label" in html  # creditor bill label; BILLNO kept for drill-down
     assert "salesRowsHtml" in html
     assert "/parts9/api/history/" in html
     assert "hist-table" in html
