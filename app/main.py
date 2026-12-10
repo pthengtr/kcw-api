@@ -36,10 +36,6 @@ from src.bot.line_bot import (
     use_line_channel,
 )
 from src.handlers.router import route_user_text
-from src.handlers.product import (
-    handle_product_search_next_postback,
-    is_product_search_next_postback,
-)
 from src.handlers.expense_cash import (
     handle_expense_cash_postback,
     is_expense_cash_postback,
@@ -49,7 +45,6 @@ from src.handlers.expense_cash_return import (
     is_expense_cash_return_postback,
 )
 from src.handlers.image import handle_line_image_message
-from src.handlers.product_scan import handle_product_scan_image
 from src.handlers.table_printout import (
     handle_table_printout_image,
     build_printout_page,
@@ -237,12 +232,6 @@ async def line_webhook(request: Request):
                     if data.startswith("kb_select:"):
                         result = handle_kb_select_postback(data)
                         reply_payload = openai_result_to_line_response(result)
-                    elif is_product_search_next_postback(data):
-                        reply_payload = handle_product_search_next_postback(
-                            engine,
-                            data,
-                            access=access,
-                        )
                     elif is_expense_cash_return_postback(data):
                         reply_payload = handle_expense_cash_return_postback(
                             engine,
@@ -281,13 +270,6 @@ async def line_webhook(request: Request):
                             message_id=message_id,
                             engine=engine,
                         )
-                        if reply_payload is None:
-                            reply_payload = handle_product_scan_image(
-                                engine=engine,
-                                line_user_id=line_user_id,
-                                message_id=message_id,
-                                access=access,
-                            )
                         if reply_payload is None:
                             reply_payload = handle_line_image_message(
                                 line_user_id=line_user_id,

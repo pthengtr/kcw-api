@@ -3,7 +3,6 @@ from src.handlers.tar_transfer import (
     handle_tar_transfer_command,
     is_tar_transfer_command,
 )
-from src.handlers.product import handle_product_query_response
 from src.handlers.job import handle_job_query, is_job_request
 from src.handlers.history import handle_history_query, is_history_request
 from src.handlers.ai_chat import is_ai_chat_request
@@ -18,13 +17,6 @@ from src.handlers.product_snapshot import is_product_snapshot_request
 from src.access.helper import can_execute
 from src.handlers.location import is_location_request, handle_location_query
 from src.handlers.check import is_check_request, handle_check_response
-from src.handlers.product_scan import (
-    is_product_scan_callback,
-    is_product_scan_command,
-    handle_product_scan_callback,
-    handle_product_scan_command,
-    handle_product_scan_session_text,
-)
 from src.handlers.stock_check_entry import (
     is_stock_check_command,
     handle_stock_check_command,
@@ -111,11 +103,6 @@ def route_user_text(
     if image_session_reply is not None:
         return image_session_reply
 
-    # Product-scan camera session blocks free-text until user cancels / finishes.
-    product_scan_session_reply = handle_product_scan_session_text(line_user_id, text)
-    if product_scan_session_reply is not None:
-        return product_scan_session_reply
-
     # Expense cash request / admin-note sessions (+ needs_info free-text reply).
     expense_cash_session_reply = handle_expense_cash_session_text(
         engine,
@@ -135,15 +122,6 @@ def route_user_text(
     )
     if expense_cash_return_session_reply is not None:
         return expense_cash_return_session_reply
-
-    # Legacy LIFF callback text → product search (same as typing the barcode).
-    if is_product_scan_callback(text):
-        return handle_product_scan_callback(
-            engine,
-            text,
-            access=access,
-            line_user_id=line_user_id,
-        )
 
     if is_services_menu_request(text):
         return handle_services_menu()
@@ -316,9 +294,6 @@ def route_user_text(
     if is_image_command(text):
         return handle_image_command(text, line_user_id=line_user_id)
 
-    # Open LINE camera / photo product scanner ("สแกน", "สแกนสินค้า", …).
-    if is_product_scan_command(text):
-        return handle_product_scan_command(line_user_id=line_user_id)
     if is_job_request(text):
         return handle_job_query(engine, text, access=access)
 
@@ -369,4 +344,13 @@ def route_user_text(
     if is_check_request(text):
         return handle_check_response(engine, text)
 
-    return handle_product_query_response(engine, text, access=access)
+    # Free-text Supabase ICMAS product search / camera scan were retired (stale copy).
+    return {
+        "type": "text",
+        "text": (
+            "เลิกค้นหาสินค้าในแชทแล้วครับ (ข้อมูลสต็อกในนั้นล้าสมัย)\n"
+            "พิมพ์ ค้นหา เพื่อเปิด PARTS9\n"
+            "หรือ เช็ค <รหัส> / สินค้า <รหัส> เพื่อดูซื้อ-ขาย\n"
+            "พิมพ์ help เพื่อดูคำสั่งทั้งหมด"
+        ),
+    }

@@ -104,7 +104,7 @@ def test_router_preserves_return_session_for_short_code():
     """Regression: expense_cash session handler must not clear return sessions.
 
     Before the fix, typing the request number after คืนเงินเบิก fell through
-    to product search and replied ไม่พบสินค้า.
+    to free-text routing instead of the return flow.
     """
     from src.handlers.router import route_user_text
 
