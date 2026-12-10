@@ -14,8 +14,8 @@ Service 1 is fully independent. Services 2 + 3 are connected automatically: Serv
 
 ## Operator flow (Service 2)
 
-1. Choose a vendor that still has ค้างรับ (`ICLOW` `ORDERED='Y'`, not received).
-2. Select one or more open **PO** for that vendor (1 bill ↔ 1 PO, multi-PO, partial PO, out-of-PO all supported). Each PO lists its products (code, name, model, brand, เบอร์แท้ / เบอร์โรงงาน, photo).
+1. Choose a vendor that still has ค้างรับ (`ICLOW` `ORDERED='Y'`, not received). Some AP codes share a PO pool via `hq_receive.vendor_po_groups` (e.g. `7SCL` / `7SCL5`): open-PO lookup expands to the group, but the bill still posts to the selected `vendor_acctno`.
+2. Select one or more open **PO** for that vendor (or PO-group siblings) (1 bill ↔ 1 PO, multi-PO, partial PO, out-of-PO all supported). Each PO lists its products (code, name, model, brand, เบอร์แท้ / เบอร์โรงงาน, photo). When a PO’s ICLOW vendor differs from the bill vendor, the UI labels **PO จาก** that code.
 3. **ดึงรายการจาก PO ที่เลือก** — draft lines come from open ICLOW for those POs, with the PO cost shown only as a hint in the ราคา/หน่วย box (the bill price is keyed). Search also matches `PCODE` (เบอร์แท้). `GET /api/scan?bcode=` does product-first lookup.
 4. Check / type `bill_qty`, `received_qty` and the bill's **ราคา/หน่วย** (or the line **รวม** — either direction), plus the line **ส่วนลด** (฿ or %). When the product has PARTS9 pack units (`UI1`/`UI2`/`MTP2`, e.g. หน่วย and ลัง where 1 ลัง = 10 หน่วย), pick the unit on the draft row — qty and bill price stay in that unit; stock and **ทุน/หน่วย** convert to the primary unit automatically (`qty × MTP`). Prices are keyed exactly as printed on the vendor bill (inc-VAT / ex-VAT / Non-VAT per the header); the page shows ทุน/หน่วย (primary) after discount and VAT removal. **แก้ไข** on a draft line updates HQ `ICMAS` identity fields in place; **ไม่รับ** drops a line so it stays ค้างรับ; shortfall uses **รอของตามมา** / **ทำใบลดหนี้**; overage/wrong-item go to รอจัดการ; `ถอดยอดค้าง` via `po_close_remaining` keeps the remainder open instead of stamping `RECEIVED`. Same-SKU `free_qty` is supported by the API (not yet on this page).
 5. Optional: **สร้างสินค้าใหม่** inserts a HQ `ICMAS` row (manual BCODE, including ที่เก็บ / รหัสคุม / ราคา / ค่า) and adds it to the draft.
@@ -124,7 +124,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 - `discrepancies` — qty/cost/unknown-product follow-ups
 - `barcode_print_jobs` — sticker print/download history
 - `po_line_ledger` — ordered original qty preserved + manual-close audit
-- `vendor_prefs` / `sticker_prefs`
+- `vendor_prefs` / `sticker_prefs` / `vendor_po_groups` (explicit shared-PO AP codes; bill still posts to selected vendor)
 - `tax_invoice_docs` / `tax_invoice_allocations` — DO → Tax Invoice (N:1, 1:N), variance → รอจัดการ, never double stock/AP
 - `follow_ups` — unified รอจัดการ queue
 - `putaway_logs` — partial/batch storing audit (never writes KSS); undone rows keep `undone_at` / `undone_by` / `undo_reason` and are skipped by every reader (migration `20261212090000_hq_putaway_undo.sql`, apply **before** deploying the code)
