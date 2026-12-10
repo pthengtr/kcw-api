@@ -88,9 +88,22 @@ def next_voucno(
     acctno: str | None = None,
     refund: bool = False,
 ) -> str:
+    """Allocate next receipt VOUCNO for the note's JOURMODE.
+
+    Uses MAX across RVMAS and BRDET so canceled receipts (VOUCNO cleared from
+    RVMAS but kept on soft-canceled BRDET) are never reused.
+    """
     stem = voucher_stem(jourmode, when, acctno=acctno, refund=refund)
     row = conn.execute(
-        text("SELECT MAX(VOUCNO) AS max_no FROM dbo.RVMAS WHERE VOUCNO LIKE :pat"),
+        text(
+            """
+            SELECT MAX(v) AS max_no FROM (
+              SELECT LTRIM(RTRIM(VOUCNO)) AS v FROM dbo.RVMAS WHERE VOUCNO LIKE :pat
+              UNION ALL
+              SELECT LTRIM(RTRIM(VOUCNO)) AS v FROM dbo.BRDET WHERE VOUCNO LIKE :pat
+            ) x
+            """
+        ),
         {"pat": stem + "%"},
     ).mappings().first()
     max_no = (row or {}).get("max_no") or ""
@@ -474,6 +487,143 @@ def cancel_unvouchered_receive_note(
         raise _map_write_exc(exc) from exc
 
     return {"acctno": acct, "noteno": note, "canceled": True}
+
+
+def cancel_receipt_voucher(
+    *,
+    settings: ReceiveNotesSettings,
+    acctno: str,
+    noteno: str,
+    engine: Engine | None = None,
+) -> dict[str, Any]:
+    """Undo a receipt voucher: soft-cancel BRDET, clear payment stamps, restore note.
+
+    Keeps the billing note (`RVMAS` + `SIMAS.NOTENO`) so it returns to รอรับชำระ
+    and can be settled again. Canceled BRDET rows remain for KSS history
+    (CANCELED='Y') and to prevent VOUCNO reuse.
+    """
+    if not settings.receive_notes_write_enabled:
+        raise ReceiveNoteWriteError("RECEIVE_NOTES_WRITE_ENABLED is false", code="write_disabled")
+
+    acct = (acctno or "").strip()
+    note = (noteno or "").strip()
+    if not acct or not note:
+        raise ReceiveNoteWriteError("acctno and noteno required", code="validation")
+
+    write_eng = engine or _writer_engine(settings)
+    try:
+        with write_eng.begin() as conn:
+            header = conn.execute(
+                text(
+                    """
+                    SELECT TOP 1
+                      ID, VOUCED, VOUCNO, VOUCDATE, JOURTYPE, DISCOUNT, NETAMT,
+                      PAYAMT, CHKAMT, CASHAMT, PAID, DONE, POSTED1, POSTED2, BILLAMT
+                    FROM dbo.RVMAS
+                    WHERE LTRIM(RTRIM(ACCTNO)) = :acctno
+                      AND LTRIM(RTRIM(NOTENO)) = :noteno
+                      AND NOTED = 'Y'
+                      AND ISNULL(CANCELED, 'N') <> 'Y'
+                    """
+                ),
+                {"acctno": acct, "noteno": note},
+            ).mappings().first()
+            if not header:
+                raise ReceiveNoteWriteError("note not found in KSS", code="not_found")
+
+            voucno = str(header.get("VOUCNO") or "").strip()
+            vouced = str(header.get("VOUCED") or "N").strip().upper() == "Y"
+            if not vouced or not voucno:
+                raise ReceiveNoteWriteError(
+                    "note is not vouchered — nothing to cancel",
+                    code="not_vouchered",
+                )
+            if str(header.get("DONE") or "N").strip().upper() == "Y":
+                raise ReceiveNoteWriteError(
+                    "cannot cancel posted/done voucher",
+                    code="already_done",
+                )
+            if str(header.get("POSTED1") or "N").strip().upper() == "Y" or str(
+                header.get("POSTED2") or "N"
+            ).strip().upper() == "Y":
+                raise ReceiveNoteWriteError(
+                    "cannot cancel posted voucher",
+                    code="already_posted",
+                )
+
+            brdet = conn.execute(
+                text(
+                    """
+                    UPDATE dbo.BRDET
+                    SET CANCELED = 'Y'
+                    WHERE LTRIM(RTRIM(VOUCNO)) = :voucno
+                      AND ISNULL(CANCELED, 'N') <> 'Y'
+                    """
+                ),
+                {"voucno": voucno},
+            )
+            brdet_canceled = int(brdet.rowcount or 0)
+
+            conn.execute(
+                text(
+                    """
+                    UPDATE dbo.SIMAS
+                    SET VOUCNO2 = '',
+                        VOUCDATE2 = NULL,
+                        PAID = 'N',
+                        PAYSTAT = ''
+                    WHERE LTRIM(RTRIM(ACCTNO)) = :acctno
+                      AND LTRIM(RTRIM(NOTENO)) = :noteno
+                      AND LTRIM(RTRIM(COALESCE(VOUCNO2, ''))) = :voucno
+                    """
+                ),
+                {"acctno": acct, "noteno": note, "voucno": voucno},
+            )
+
+            conn.execute(
+                text(
+                    """
+                    UPDATE dbo.RVMAS
+                    SET VOUCED = 'N',
+                        VOUCDATE = NULL,
+                        VOUCNO = '',
+                        RCPTNO = '',
+                        JOURTYPE = 'NR',
+                        DISCOUNT = NULL,
+                        NETAMT = NULL,
+                        PAYAMT = NULL,
+                        CHKAMT = NULL,
+                        CASHAMT = NULL,
+                        PAID = 'N'
+                    WHERE ID = :id
+                      AND VOUCED = 'Y'
+                      AND LTRIM(RTRIM(COALESCE(VOUCNO, ''))) = :voucno
+                    """
+                ),
+                {"id": header["ID"], "voucno": voucno},
+            )
+    except ReceiveNoteWriteError:
+        raise
+    except Exception as exc:
+        raise _map_write_exc(exc) from exc
+
+    voucd = header.get("VOUCDATE")
+    if isinstance(voucd, datetime):
+        voucdate = voucd.date().isoformat()
+    else:
+        voucdate = str(voucd)[:10] if voucd else None
+
+    return {
+        "acctno": acct,
+        "noteno": note,
+        "voucno": voucno,
+        "voucdate": voucdate,
+        "billamt": float(header.get("BILLAMT") or 0),
+        "discount": float(header.get("DISCOUNT") or 0),
+        "netamt": float(header.get("NETAMT") or 0),
+        "brdet_canceled": brdet_canceled,
+        "canceled": True,
+    }
 
 
 def _stamp_simas_paid(conn, *, acctno: str, billno: str, voucno: str, voucd: datetime) -> None:

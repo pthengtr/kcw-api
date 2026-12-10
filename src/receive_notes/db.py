@@ -416,3 +416,35 @@ def list_receipt_edit_audits(
         # Table not migrated / PostgREST schema cache stale must not 500 "ดู".
         return []
     return list(resp.data or [])
+
+
+def insert_receipt_cancel(client: Client, row: dict[str, Any]) -> dict[str, Any]:
+    """Record a canceled AR receipt voucher for audit history."""
+    resp = _table(client, "receipt_cancel").insert(row).select("*").execute()
+    return _first_row(resp)
+
+
+def list_receipt_cancels(
+    client: Client,
+    *,
+    acctno: str,
+    noteno: str,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    acct = (acctno or "").strip()
+    note = (noteno or "").strip()
+    if not acct or not note:
+        return []
+    try:
+        resp = (
+            _table(client, "receipt_cancel")
+            .select("*")
+            .eq("acctno", acct)
+            .eq("noteno", note)
+            .order("canceled_at", desc=True)
+            .limit(max(1, min(int(limit or 20), 100)))
+            .execute()
+        )
+    except Exception:
+        return []
+    return list(resp.data or [])

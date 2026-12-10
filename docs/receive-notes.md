@@ -14,7 +14,7 @@ Template: [`pay-notes.md`](./pay-notes.md) — same Layout / Process / Function 
 |-----|-------------|-----------|----------------|
 | 1. สร้าง | Create note (debtor → bills → discount → save) | yes (new) | `RVMAS` INSERT + `SIMAS` stamp; `receive_note.note` |
 | 2. รอรับชำระ | Pending board; edit note; cancel mistaken note; record receive | yes while unvouchered | unvouchered `RVMAS` + overlay |
-| 3. ใบเสร็จรับเงิน | All successful receives (with or without proof); filters ทั้งหมด / รอแนบหลักฐาน / เรียบร้อย; attach proof in place | proof images; **แก้ไข** receive date / remark / bank | vouchered `RVMAS` + `BRDET` in place; `receive_note.receipt_edit_audit`; `payment/{VOUCNO}/` images |
+| 3. ใบเสร็จรับเงิน | All successful receives (with or without proof); filters ทั้งหมด / รอแนบหลักฐาน / เรียบร้อย; attach proof in place; **admin/exec ยกเลิกใบเสร็จ** → note returns to รอรับชำระ | proof images; **แก้ไข** receive date / remark / bank; cancel receipt (admin/exec) | vouchered `RVMAS` + `BRDET` in place; `receive_note.receipt_edit_audit`; `receive_note.receipt_cancel`; `payment/{VOUCNO}/` images |
 | ค้นหาตามลูกหนี้ | Browse notes/vouchers per AR debtor | edit when รอรับชำระ; meta-edit when vouchered | `GET /api/notes?acctno=` |
 
 ### Tab 1 — create (differs from AP)
@@ -89,7 +89,7 @@ curl -s http://127.0.0.1:8797/health
 ```
 
 SQL grants: `scripts/sql/grant_receive_notes_writer.sql`  
-Supabase: schema `receive_note` (migrations `*_receive_note_*.sql`, including `20261120120000_receive_note_note_reminder_fields.sql` for discount/settle/remark).
+Supabase: schema `receive_note` (migrations `*_receive_note_*.sql`, including `20261120120000_receive_note_note_reminder_fields.sql` for discount/settle/remark and `2026121015*_receive_note_receipt_cancel*.sql` for receipt-cancel audit).
 
 ## Consistency
 
@@ -115,6 +115,21 @@ On **รับชำระ** with settle method **เงินสด**, the serv
 - `PATCH /api/vouchers/meta` — body: `acctno`, `noteno`, optional `received_at`, `remark`, `receive_bank_key`, `accounting_reviewed`.
 - If `RVMAS` is posted/done (`POSTED1`/`POSTED2`/`DONE`) or `BRDET.DONE=Y` (bank reconciled), UI requires accounting ack (`accounting_reviewed=true`) before save.
 - History: `receive_note.receipt_edit_audit` (old/new values, editor, time, gate reasons).
+
+### Cancel receipt (admin / exec)
+
+Restore a vouchered note to **รอรับชำระ** without canceling the billing note (bills stay stamped with `NOTENO`):
+
+1. Soft-cancel `BRDET` for that `VOUCNO` (`CANCELED='Y'`)
+2. Clear `SIMAS.VOUCNO2` / `PAID` / `PAYSTAT` (keep `NOTENO`)
+3. Restore `RVMAS` to note (`JOURTYPE='NR'`, `VOUCED='N'`, clear `VOUCNO`/`RCPTNO`/receive amounts)
+4. Overlay `receive_note.note.status='open'`; insert `receive_note.receipt_cancel` with required reason
+5. New receive allocates a **new** `VOUCNO` (`next_voucno` reads MAX from both `RVMAS` and `BRDET`)
+
+- `POST /api/vouchers/cancel` — body: `acctno`, `noteno`, `reason` (required). **403** unless LINE `ops.line_access.access_group` is `admin` or `exec` (Tailscale-only session denied).
+- Allowed even when proof images are already attached (unlike pay-notes await-proof cancel). Proof files under the canceled `VOUCNO` path stay as history.
+- **409** if not vouchered, or if `DONE` / `POSTED1` / `POSTED2`.
+- UI: **ยกเลิกใบเสร็จ** on receipt detail / ใบเสร็จรับเงิน board when the signed-in user is admin/exec.
 
 ## Deferred (after main process test)
 

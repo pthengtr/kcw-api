@@ -18,6 +18,7 @@ from src.receive_notes.company_banks import (
     resolve_company_receive_account,
     resolve_optional_receive_account,
 )
+from src.receive_notes.access import can_cancel_receive_receipt
 from src.receive_notes.config import get_receive_notes_settings
 from src.receive_notes.db import (
     NoteOverlayConflict,
@@ -26,10 +27,13 @@ from src.receive_notes.db import (
     get_receipt_by_voucno,
     get_receive_notes_supabase_client,
     insert_note,
+    insert_receipt_cancel,
     list_all_service_notes,
     list_open_notes,
+    list_receipt_cancels,
     list_receipt_edit_audits,
     patch_note,
+    patch_receipt,
 )
 from src.receive_notes.net import is_tailscale_cg_nat
 from src.receive_notes.service import (
@@ -73,6 +77,7 @@ from src.receive_notes.storage import (
 from src.receive_notes.ui import APP, SESSION_COOKIE, page
 from src.receive_notes.writer import (
     ReceiveNoteWriteError,
+    cancel_receipt_voucher,
     cancel_unvouchered_receive_note,
     create_receipt_voucher,
     create_receive_note,
@@ -289,6 +294,14 @@ class VoucherMetaEdit(BaseModel):
     remark: str | None = None
     receive_bank_key: str | None = None
     accounting_reviewed: bool = False
+
+
+class VoucherCancel(BaseModel):
+    """Admin/exec cancel of an AR receipt — note returns to รอรับชำระ."""
+
+    acctno: str
+    noteno: str
+    reason: str
 
 
 def _parse_due(raw: str) -> str:
@@ -510,7 +523,13 @@ def _list_voucher_payments(site: str, voucno: str) -> list[dict[str, Any]]:
     return out
 
 
-def _note_detail_response(settings, acctno: str, noteno: str):
+def _note_detail_response(
+    settings,
+    acctno: str,
+    noteno: str,
+    *,
+    line_user_id: str | None = None,
+):
     client = get_receive_notes_supabase_client()
     rem = get_note(client, acctno, noteno)
     rem = _enrich_note_issuer(rem)
@@ -610,6 +629,9 @@ def _note_detail_response(settings, acctno: str, noteno: str):
         "edit_gate": edit_gate,
         "edit_history": edit_history,
         "can_edit_meta": bool(voucno) and not canceled,
+        "can_cancel_receipt": bool(voucno)
+        and not canceled
+        and can_cancel_receive_receipt(line_user_id),
         "received_at": received_at,
         "pay_bank_key": pay_bank_key,
         "issue_date": str(header.get("VOUCDATE") or "").strip()[:10] or None,
@@ -639,12 +661,14 @@ def home(request: Request, t: str | None = None):
     if err:
         return err
     name = ident.display_name if ident else "operator"
+    line_uid = ident.line_user_id if ident else None
     html = shell_page(
         page(
             user_name=name,
             site=settings.site,
             write_enabled=settings.receive_notes_write_enabled,
             ai_enabled=False,
+            can_cancel_receipt=can_cancel_receive_receipt(line_uid),
         ),
         service_id="receive-notes",
         api_base="/receive-notes/_shell",
@@ -963,7 +987,7 @@ def api_create_note(request: Request, body: NoteCreate):
 
 @router.get("/api/notes")
 def api_list_notes(request: Request, acctno: str = "", noteno: str = ""):
-    _, err = _require_api(request)
+    ident, err = _require_api(request)
     if err:
         return err
     if (noteno or "").strip():
@@ -971,7 +995,12 @@ def api_list_notes(request: Request, acctno: str = "", noteno: str = ""):
         if not acct:
             return JSONResponse({"error": "acctno required with noteno"}, status_code=400)
         settings = _settings()
-        return _note_detail_response(settings, acct, noteno.strip())
+        return _note_detail_response(
+            settings,
+            acct,
+            noteno.strip(),
+            line_user_id=ident.line_user_id if ident else None,
+        )
     settings = _settings()
     client = get_receive_notes_supabase_client()
     overlays = list_all_service_notes(client)
@@ -1379,6 +1408,166 @@ def _refund_response(
         "workflow_status": "ใบสำคัญจ่าย",
         "remaining_refund": 0.0,
     }
+
+
+@router.post("/api/vouchers/cancel")
+def api_cancel_voucher(request: Request, body: VoucherCancel):
+    """Cancel an AR receipt: soft-cancel BRDET, restore note to รอรับชำระ.
+
+    Restricted to LINE access_group admin or exec. Allowed even when proof images
+    are already attached (unlike pay-notes await-proof cancel).
+    """
+    ident, err = _require_api(request)
+    if err:
+        return err
+    line_uid = ident.line_user_id if ident else None
+    if not can_cancel_receive_receipt(line_uid):
+        return JSONResponse(
+            {
+                "error": "ยกเลิกใบเสร็จได้เฉพาะ admin หรือ exec",
+                "code": "forbidden",
+            },
+            status_code=403,
+        )
+    settings = _settings()
+    acct = (body.acctno or "").strip()
+    note = (body.noteno or "").strip()
+    reason = (body.reason or "").strip()
+    if not acct or not note:
+        return JSONResponse({"error": "acctno and noteno required"}, status_code=400)
+    if not reason:
+        return JSONResponse(
+            {"error": "reason required", "code": "reason_required"},
+            status_code=400,
+        )
+    if len(reason) > 500:
+        return JSONResponse(
+            {"error": "reason too long (max 500)", "code": "validation"},
+            status_code=400,
+        )
+
+    client = get_receive_notes_supabase_client()
+    rem = get_note(client, acct, note)
+    if not rem:
+        return JSONResponse({"error": "note overlay not found for this note"}, status_code=404)
+
+    header = get_note_header(settings.site, acct, note)
+    if not header:
+        return JSONResponse({"error": "note not found in KSS"}, status_code=404)
+    voucno = (header.get("voucno") or header.get("VOUCNO") or "").strip()
+    if not voucno or str(header.get("VOUCED") or "N").strip().upper() != "Y":
+        return JSONResponse(
+            {"error": "note is not vouchered", "code": "not_vouchered"},
+            status_code=409,
+        )
+
+    try:
+        kss = cancel_receipt_voucher(
+            settings=settings,
+            acctno=acct,
+            noteno=note,
+        )
+    except ReceiveNoteWriteError as exc:
+        status = 409 if exc.code in (
+            "not_vouchered",
+            "already_done",
+            "already_posted",
+            "not_editable",
+        ) else 400
+        if exc.code == "write_disabled":
+            status = 403
+        if exc.code == "not_found":
+            status = 404
+        return JSONResponse({"error": str(exc), "code": exc.code}, status_code=status)
+
+    canceled_voucno = str(kss.get("voucno") or voucno).strip()
+    history: dict[str, Any] | None = None
+    history_error: str | None = None
+    try:
+        history = insert_receipt_cancel(
+            client,
+            {
+                "acctno": acct,
+                "noteno": note,
+                "voucno": canceled_voucno,
+                "reason": reason,
+                "canceled_by": (ident.display_name if ident else None),
+                "canceled_at": datetime.now(_BKK).isoformat(),
+                "snapshot": {
+                    "billamt": kss.get("billamt"),
+                    "discount": kss.get("discount"),
+                    "netamt": kss.get("netamt"),
+                    "voucdate": kss.get("voucdate"),
+                    "settle_method": rem.get("settle_method"),
+                    "receive_bank_key": rem.get("receive_bank_key"),
+                    "brdet_canceled": kss.get("brdet_canceled"),
+                },
+            },
+        )
+    except Exception as exc:
+        history_error = str(exc)
+
+    # Reopen overlay note for รอรับชำระ; keep intended receive_bank_key.
+    rem_patch: dict[str, Any] = {
+        "status": "open",
+        "updated_at": datetime.now(_BKK).isoformat(),
+    }
+    # Clear cash-only voucher confirmation; keep intended transfer|cheque.
+    if str(rem.get("settle_method") or "").strip().lower() == "cash":
+        rem_patch["settle_method"] = "transfer"
+    try:
+        rem = patch_note(client, acct, note, rem_patch) or rem
+    except Exception:
+        pass
+
+    # Mark overlay receipt (if any) so it is not treated as live.
+    try:
+        receipt = get_receipt_by_voucno(client, canceled_voucno)
+        if receipt and receipt.get("id"):
+            patch_receipt(
+                client,
+                str(receipt["id"]),
+                {
+                    "workflow_status": "failed",
+                    "kss_sync_status": "failed",
+                    "kss_sync_error": "receipt canceled by admin/exec",
+                    "voucno": None,
+                },
+            )
+    except Exception:
+        pass
+
+    payload: dict[str, Any] = {
+        **kss,
+        "reason": reason,
+        "reminder": rem,
+        "history": history,
+        **_workflow_meta(),
+        # Keep cancel-success flag; pending workflow_meta would otherwise clear it.
+        "canceled": True,
+    }
+    if history_error:
+        payload["history_error"] = history_error
+        return JSONResponse(payload, status_code=500)
+    return payload
+
+
+@router.get("/api/vouchers/cancel-history")
+def api_voucher_cancel_history(
+    request: Request,
+    acctno: str = "",
+    noteno: str = "",
+):
+    """Cancellation history for a receive note (audit)."""
+    _, err = _require_api(request)
+    if err:
+        return err
+    acct = (acctno or "").strip()
+    note = (noteno or "").strip()
+    if not acct or not note:
+        return JSONResponse({"error": "acctno and noteno required"}, status_code=400)
+    client = get_receive_notes_supabase_client()
+    return {"items": list_receipt_cancels(client, acctno=acct, noteno=note)}
 
 
 @router.patch("/api/vouchers/meta")
@@ -1833,10 +2022,11 @@ def api_tiger_voucher_status(request: Request, receipt_id: str = ""):
 @router.get("/api/vouchered")
 def api_vouchered(request: Request, proof: str = "all"):
     """Vouchered notes from this service. proof=awaiting|done|all."""
-    _, err = _require_api(request)
+    ident, err = _require_api(request)
     if err:
         return err
     settings = _settings()
+    can_cancel = can_cancel_receive_receipt(ident.line_user_id if ident else None)
     client = get_receive_notes_supabase_client()
     overlays = list_all_service_notes(client)
     try:
@@ -1863,6 +2053,7 @@ def api_vouchered(request: Request, proof: str = "all"):
                     **row,
                     "payment_images": proofs,
                     "has_proof": done,
+                    "can_cancel_receipt": bool(voucno) and can_cancel,
                 },
                 has_proof=has_proof,
             )
