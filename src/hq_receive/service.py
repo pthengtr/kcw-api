@@ -546,8 +546,10 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
         amendments = db_v2.list_amendments(rid)
     except Exception:  # noqa: BLE001 - history display only
         amendments = []
-    confirmed = str(receipt.get("status") or "") == "confirmed"
+    status = str(receipt.get("status") or "")
+    confirmed = status == "confirmed"
     can_return = confirmed and any(float(ln.get("returnable_qty") or 0) > qty_tolerance() for ln in lines)
+    can_recover = status == "confirming" and not receipt.get("confirmed_at")
     return {
         "receipt": receipt,
         "lines": lines,
@@ -555,6 +557,143 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
         "returns": returns,
         "can_amend": confirmed,
         "can_return": can_return,
+        "can_recover": can_recover,
+    }
+
+
+def _alloc_kcw_billno_for_sync() -> str:
+    """Next Supabase-only BN… when recovering a PARTS9 bill that never got mark_confirmed."""
+    from datetime import datetime
+
+    from src.hq_receive import db_v2
+    from src.hq_receive.docno import bn_prefix, format_bn
+
+    when = datetime.now()
+    prefix = bn_prefix(when)
+    seq = int(db_v2.max_kcw_bn_seq(prefix) or 0)
+    return format_bn(seq + 1, when)
+
+
+def _receive_billdate(receipt: dict[str, Any]):
+    from datetime import datetime
+
+    now = datetime.now()
+    billdate = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    raw = str(receipt.get("receive_date") or "")[:10]
+    if raw:
+        try:
+            billdate = datetime.strptime(raw, "%Y-%m-%d")
+        except ValueError:
+            pass
+    return billdate
+
+
+def recover_confirming_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
+    """Unstick a receipt left in ``confirming`` without double-posting PARTS9.
+
+    Confirm-path only (never confirmed): check PARTS9 for the vendor bill —
+    if present, finish overlay as confirmed; if absent, release back to draft
+    so the operator can continue keying / confirm again.
+    """
+    from src.hq_receive import db_v2
+    from src.hq_receive.writers.receive_pimas import find_posted_vendor_receive
+
+    rid = str(receipt_id or "").strip()
+    receipt = db.get_receipt(rid)
+    status = str(receipt.get("status") or "")
+    if status != "confirming":
+        raise HqReceiveError(
+            "not_confirming",
+            "กู้ได้เฉพาะบิลที่ค้างสถานะกำลังยืนยัน",
+        )
+    # Amend claim also uses confirming, but keeps confirmed_at from the original post.
+    if receipt.get("confirmed_at"):
+        raise HqReceiveError(
+            "amend_confirming",
+            "บิลนี้ค้างระหว่างแก้ไขบิลที่ยืนยันแล้ว — ห้ามปลดเป็นร่าง กรุณาแจ้งทีมไอที",
+        )
+
+    vendor_billno = clean_vendor_billno(receipt.get("vendor_billno"))
+    acct = str(receipt.get("vendor_acctno") or "").strip()
+    posted = None
+    settings = get_hq_receive_settings()
+    if settings.write_enabled and vendor_billno:
+        try:
+            posted = find_posted_vendor_receive(
+                acct, vendor_billno, billdate=_receive_billdate(receipt)
+            )
+        except Exception as exc:
+            logger.exception("PARTS9 lookup failed while recovering receipt %s", rid)
+            raise HqReceiveError(
+                "parts9_lookup_failed",
+                "ตรวจระบบเก่าไม่สำเร็จ — ยังไม่ปลดบิลเพื่อกันบันทึกซ้ำ กรุณาลองใหม่หรือแจ้งทีมไอที",
+            ) from exc
+        if not posted:
+            raw = str(receipt.get("vendor_billno") or "").strip()
+            if raw and raw != vendor_billno:
+                try:
+                    posted = find_posted_vendor_receive(
+                        acct, raw, billdate=_receive_billdate(receipt)
+                    )
+                except Exception as exc:
+                    logger.exception(
+                        "PARTS9 lookup (raw billno) failed while recovering receipt %s", rid
+                    )
+                    raise HqReceiveError(
+                        "parts9_lookup_failed",
+                        "ตรวจระบบเก่าไม่สำเร็จ — ยังไม่ปลดบิลเพื่อกันบันทึกซ้ำ กรุณาลองใหม่หรือแจ้งทีมไอที",
+                    ) from exc
+
+    if posted and posted.get("pimas_billno"):
+        pimas_billno = str(posted["pimas_billno"])
+        kcw_billno = str(receipt.get("kcw_billno") or "").strip() or _alloc_kcw_billno_for_sync()
+        saved = db.mark_confirmed(
+            rid,
+            kcw_billno=kcw_billno,
+            pimas_billno=pimas_billno,
+            actor=actor,
+            dry_run=False,
+            vendor_billno=vendor_billno or None,
+        )
+        return {
+            "action": "synced_confirmed",
+            "receipt": saved,
+            "pimas_billno": pimas_billno,
+            "kcw_billno": kcw_billno,
+            "message": (
+                f"พบบิลในระบบเก่าแล้ว ({pimas_billno}) — ซิงค์สถานะรับเข้าแล้ว "
+                "ห้ามยืนยันซ้ำ"
+            ),
+        }
+
+    if not db_v2.release_claim(rid, actor=actor):
+        raise HqReceiveError(
+            "release_failed",
+            "ปลดสถานะกำลังยืนยันไม่สำเร็จ — ลองใหม่หรือแจ้งทีมไอที",
+        )
+    patch: dict[str, Any] = {"updated_by": actor}
+    if vendor_billno and vendor_billno != str(receipt.get("vendor_billno") or "").strip():
+        patch["vendor_billno"] = vendor_billno
+        patch["doc_no"] = vendor_billno
+    if len(patch) > 1:
+        try:
+            db.update_receipt(rid, patch)
+        except Exception:
+            logger.exception("cleaned vendor_billno not saved for recovered receipt %s", rid)
+    saved = db.get_receipt(rid)
+    if str(saved.get("status") or "") != "draft":
+        raise HqReceiveError(
+            "release_failed",
+            "ปลดสถานะกำลังยืนยันไม่สำเร็จ — ลองใหม่หรือแจ้งทีมไอที",
+        )
+    return {
+        "action": "released_to_draft",
+        "receipt": saved,
+        "pimas_billno": None,
+        "message": (
+            "ยังไม่พบบิลในระบบเก่า — ปลดเป็นร่างแล้ว สามารถเปิดบิลเดิมคีย์ต่อหรือยืนยันใหม่ได้ "
+            "(จะไม่ซ้ำสต็อก/เจ้าหนี้)"
+        ),
     }
 
 
@@ -564,6 +703,33 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
     receipt = db.get_receipt(receipt_id)
     if receipt.get("status") == "canceled":
         raise HqReceiveError("already_canceled", "บิลนี้ถูกยกเลิกแล้ว ยืนยันรับเข้าไม่ได้")
+    if receipt.get("status") == "confirming" and not receipt.get("confirmed_at"):
+        # Stuck confirm claim: recover first (sync or release), then continue if draft.
+        recovered = recover_confirming_receipt(receipt_id, actor=actor)
+        if recovered.get("action") == "synced_confirmed":
+            return {
+                "receipt": recovered["receipt"],
+                "write": {
+                    "status": "confirmed",
+                    "pimas_billno": recovered.get("pimas_billno"),
+                    "kcw_billno": recovered.get("kcw_billno"),
+                    "recovered": True,
+                },
+                "credit_note": None,
+                "sticker_lines": [
+                    {
+                        "bcode": ln.get("bcode"),
+                        "qty": line_sticker_qty(ln),
+                        "descr": ln.get("descr") or "",
+                    }
+                    for ln in (recovered["receipt"].get("lines") or [])
+                    if str(ln.get("status") or "ok").lower() != "hold"
+                    and line_sticker_qty(ln) > 0
+                ],
+                "write_enabled": get_hq_receive_settings().write_enabled,
+                "warnings": [recovered.get("message") or "กู้บิลจากสถานะกำลังยืนยันแล้ว"],
+            }
+        receipt = recovered["receipt"]
     if receipt.get("status") not in {"draft", "dry_run"}:
         raise HqReceiveError("already_confirmed", "ใบรับนี้ยืนยันแล้ว")
 

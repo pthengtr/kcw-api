@@ -72,6 +72,86 @@ def friendly_sql_error(exc: BaseException) -> str:
     )
 
 
+def _pimas_by_billno(conn, vendor_doc: str, *, lock: bool = False) -> dict[str, Any] | None:
+    hint = "WITH (UPDLOCK, HOLDLOCK)" if lock else "WITH (NOLOCK)"
+    row = conn.execute(
+        text(
+            f"""
+            SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO,
+                   LTRIM(RTRIM(ACCTNO)) AS ACCTNO,
+                   AFTERTAX, BILLDATE
+            FROM dbo.PIMAS {hint}
+            WHERE LTRIM(RTRIM(BILLNO)) = :n
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
+            """
+        ),
+        {"n": vendor_doc, "bt": BILLTYPE},
+    ).mappings().first()
+    return dict(row) if row else None
+
+
+def _pimas_by_legacy_noteno(
+    conn, acctno: str, vendor_doc: str, billdate: datetime, *, lock: bool = False
+) -> dict[str, Any] | None:
+    hint = "WITH (UPDLOCK, HOLDLOCK)" if lock else "WITH (NOLOCK)"
+    row = conn.execute(
+        text(
+            f"""
+            SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO,
+                   LTRIM(RTRIM(ACCTNO)) AS ACCTNO,
+                   AFTERTAX, BILLDATE
+            FROM dbo.PIMAS {hint}
+            WHERE LTRIM(RTRIM(ACCTNO)) = :a
+              AND LTRIM(RTRIM(COALESCE(NOTENO,''))) = :n
+              AND BILLDATE = :d
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
+            """
+        ),
+        {"a": acctno, "n": vendor_doc, "d": billdate, "bt": BILLTYPE},
+    ).mappings().first()
+    return dict(row) if row else None
+
+
+def find_posted_vendor_receive(
+    acctno: str,
+    vendor_doc: str,
+    *,
+    billdate: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Read-only PARTS9 lookup for an already-posted purchase bill (no locks / writes).
+
+    Matches native ``PIMAS.BILLNO`` = truncated vendor invoice, then legacy
+    ``NOTENO`` rows when ``billdate`` is provided.
+    """
+    doc = clean_vendor_billno(vendor_doc) or str(vendor_doc or "").strip()
+    if not doc:
+        return None
+    engine = writer_engine_for_branch("hq")
+    with engine.connect() as conn:
+        taken = _pimas_by_billno(conn, doc, lock=False)
+        if taken:
+            return {
+                "pimas_billno": str(taken.get("BILLNO") or "").strip(),
+                "acctno": str(taken.get("ACCTNO") or "").strip(),
+                "aftertax": taken.get("AFTERTAX"),
+                "billdate": taken.get("BILLDATE"),
+            }
+        if billdate is not None and str(acctno or "").strip():
+            row = _pimas_by_legacy_noteno(
+                conn, str(acctno).strip(), doc, billdate, lock=False
+            )
+            if row:
+                return {
+                    "pimas_billno": str(row.get("BILLNO") or "").strip(),
+                    "acctno": str(row.get("ACCTNO") or "").strip(),
+                    "aftertax": row.get("AFTERTAX"),
+                    "billdate": row.get("BILLDATE"),
+                }
+    return None
+
+
 def _assert_not_already_posted(conn, acctno: str, vendor_doc: str, billdate: datetime) -> None:
     """Refuse to post when the truncated vendor doc already exists on PARTS9.
 
@@ -82,19 +162,7 @@ def _assert_not_already_posted(conn, acctno: str, vendor_doc: str, billdate: dat
     if not vendor_doc:
         return
     # BILLNO is the identity — collision is global (any date / vendor).
-    taken = conn.execute(
-        text(
-            """
-            SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO,
-                   LTRIM(RTRIM(ACCTNO)) AS ACCTNO
-            FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
-            WHERE LTRIM(RTRIM(BILLNO)) = :n
-              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
-              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
-            """
-        ),
-        {"n": vendor_doc, "bt": BILLTYPE},
-    ).mappings().first()
+    taken = _pimas_by_billno(conn, vendor_doc, lock=True)
     if taken:
         raise HqReceiveError(
             "duplicate_vendor_bill",
@@ -103,20 +171,7 @@ def _assert_not_already_posted(conn, acctno: str, vendor_doc: str, billdate: dat
             + " — ไม่บันทึกซ้ำ",
         )
     # Legacy HQ-receive: invoice in NOTENO, BILLNO was BN*.
-    row = conn.execute(
-        text(
-            """
-            SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO
-            FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
-            WHERE LTRIM(RTRIM(ACCTNO)) = :a
-              AND LTRIM(RTRIM(COALESCE(NOTENO,''))) = :n
-              AND BILLDATE = :d
-              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
-              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
-            """
-        ),
-        {"a": acctno, "n": vendor_doc, "d": billdate, "bt": BILLTYPE},
-    ).mappings().first()
+    row = _pimas_by_legacy_noteno(conn, acctno, vendor_doc, billdate, lock=True)
     if row:
         raise HqReceiveError(
             "duplicate_vendor_bill",

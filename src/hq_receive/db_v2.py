@@ -86,24 +86,33 @@ def claim_confirm(receipt_id: str, *, actor: str, token: str | None = None) -> d
     return updated
 
 
-def release_claim(receipt_id: str, *, actor: str) -> None:
-    """Return a 'confirming' receipt to 'draft' (after failed post)."""
+def release_claim(receipt_id: str, *, actor: str) -> bool:
+    """Return a 'confirming' receipt to 'draft' (after failed post).
+
+    Returns True when the row is draft afterwards (including already-draft).
+    """
     rid = str(receipt_id or "").strip()
     if rid in _MEMORY:
-        row = _MEMORY[rid]
+        row = _MEMORY.get(rid)
+        if not row:
+            return False
         if row.get("status") == "confirming":
             row["status"] = "draft"
             row["updated_by"] = actor
             row["updated_at"] = _now()
             _MEMORY[rid] = row
-        return
+        return str(row.get("status") or "") == "draft"
     try:
         client = get_hq_receive_supabase_client()
         _table(client, "receipts").update(
             {"status": "draft", "updated_by": actor, "updated_at": _now()}
         ).eq("receipt_id", rid).eq("status", "confirming").execute()
+        row = _first(
+            _table(client, "receipts").select("status").eq("receipt_id", rid).limit(1).execute()
+        )
+        return bool(row) and str(row.get("status") or "") == "draft"
     except Exception:
-        pass
+        return False
 
 
 def find_duplicate_vendor_bill(vendor_acctno: str, vendor_billno: str) -> dict[str, Any] | None:

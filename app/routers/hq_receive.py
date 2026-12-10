@@ -37,6 +37,7 @@ from src.hq_receive.service import (
     open_pos_payload,
     open_vendors_payload,
     print_credit_note_html,
+    recover_confirming_receipt,
     return_goods,
     save_draft,
     sticker_config,
@@ -673,6 +674,18 @@ def api_confirm(request: Request, receipt_id: str):
         return err
     try:
         return confirm_receipt(receipt_id, actor=_actor(ident))
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/receipts/{receipt_id}/recover")
+def api_recover_confirming(request: Request, receipt_id: str):
+    """Unstick confirming without double-post: sync if PARTS9 has the bill, else draft."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return recover_confirming_receipt(receipt_id, actor=_actor(ident))
     except Exception as exc:
         return _err(exc)
 

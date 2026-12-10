@@ -1,5 +1,5 @@
-fix(receive-notes): remove TOP 200 cap on pickable unpaid bills
+fix(hq-receive): recover stuck confirming receipts without double-post
 
-High-volume debtors/vendors were truncated to the newest 200 open bills,
-so older unpaid rows (e.g. TAD6911-345 for 7ICE) never appeared for
-selection. Same default applied on pay-notes AP bill pick.
+Allow staff to unstick confirm claims by checking PARTS9 first—sync overlay
+if the bill exists, otherwise release to draft—and strip junk prefixes from
+vendor bill numbers.

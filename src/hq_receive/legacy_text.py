@@ -32,6 +32,8 @@ def rcvdno_for_billno(billno: object) -> str:
     return clean_text(billno, RCVDNO_LEN)
 
 _CTRL = re.compile(r"[\x00-\x1f\x7f]+")
+# Leading/trailing Thai vowels, punctuation, etc. (e.g. OCR ``ิBV6912…``).
+_INVOICE_JUNK_EDGE = re.compile(r"^[^A-Za-z0-9]+|[^A-Za-z0-9]+$")
 
 
 def clean_text(value: object, max_len: int) -> str:
@@ -51,6 +53,7 @@ def clean_vendor_billno(value: object) -> str:
     """
     raw = unicodedata.normalize("NFC", str(value or ""))
     raw = " ".join(_CTRL.sub(" ", raw).split())
+    raw = _INVOICE_JUNK_EDGE.sub("", raw)
     return truncate_sql_nvarchar_right(raw, VENDOR_BILLNO_LEN)
 
 
