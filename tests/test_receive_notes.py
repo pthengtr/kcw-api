@@ -1522,3 +1522,302 @@ def test_list_pickable_bills_has_no_default_top_cap(monkeypatch):
     sql_capped = str(seen["sql"]).upper().replace(" ", "")
     assert "SELECTTOP" in sql_capped
     assert seen["params"]["lim"] == 50
+
+
+def test_can_cancel_receive_receipt_admin_exec_only(monkeypatch):
+    from src.receive_notes import access as rn_access
+
+    monkeypatch.setattr(
+        rn_access,
+        "_access_group",
+        lambda uid: {"Uadmin": "admin", "Uexec": "exec", "Ustaff": "staff"}.get(
+            uid or "", ""
+        ),
+    )
+    assert rn_access.can_cancel_receive_receipt("Uadmin") is True
+    assert rn_access.can_cancel_receive_receipt("Uexec") is True
+    assert rn_access.can_cancel_receive_receipt("Ustaff") is False
+    assert rn_access.can_cancel_receive_receipt("tailscale") is False
+    assert rn_access.can_cancel_receive_receipt(None) is False
+
+
+def test_ui_cancel_receipt_gated_by_flag():
+    from src.receive_notes import ui as rn_ui
+
+    denied = rn_ui.page(user_name="Test", site="HQ", write_enabled=True, can_cancel_receipt=False)
+    assert "const CAN_CANCEL_RECEIPT = false;" in denied
+    allowed = rn_ui.page(user_name="Test", site="HQ", write_enabled=True, can_cancel_receipt=True)
+    assert "const CAN_CANCEL_RECEIPT = true;" in allowed
+    assert "ยกเลิกใบเสร็จ" in allowed
+    assert "dlgCancelRcpt" in allowed
+
+
+def test_next_voucno_uses_brdet_max():
+    from unittest.mock import MagicMock
+
+    from src.receive_notes.writer import next_voucno
+
+    conn = MagicMock()
+    conn.execute.return_value.mappings.return_value.first.return_value = {
+        "max_no": "RC6912-011"
+    }
+    when = datetime(2026, 12, 4, tzinfo=ZoneInfo("Asia/Bangkok"))
+    assert next_voucno(conn, jourmode="1", when=when) == "RC6912-012"
+    sql = str(conn.execute.call_args.args[0])
+    assert "BRDET" in sql
+    assert "RVMAS" in sql
+
+
+def test_api_cancel_voucher_requires_reason():
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+    from src.stock_check.auth import StockCheckIdentity
+
+    ident = StockCheckIdentity(
+        line_user_id="Uadmin", display_name="Admin", branch="HQ", app="receive-notes"
+    )
+    with (
+        patch("app.routers.receive_notes._require_api", return_value=(ident, None)),
+        patch(
+            "app.routers.receive_notes.can_cancel_receive_receipt",
+            return_value=True,
+        ),
+    ):
+        from app.receive_notes_app import app
+
+        client = TestClient(app)
+        res = client.post(
+            "/receive-notes/api/vouchers/cancel",
+            json={"acctno": "7พลม", "noteno": "BN6912-016", "reason": "  "},
+        )
+    assert res.status_code == 400
+    assert res.json()["code"] == "reason_required"
+
+
+def test_api_cancel_voucher_forbidden_for_non_admin():
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+    from src.stock_check.auth import StockCheckIdentity
+
+    ident = StockCheckIdentity(
+        line_user_id="Ustaff", display_name="Staff", branch="HQ", app="receive-notes"
+    )
+    with (
+        patch("app.routers.receive_notes._require_api", return_value=(ident, None)),
+        patch(
+            "app.routers.receive_notes.can_cancel_receive_receipt",
+            return_value=False,
+        ),
+    ):
+        from app.receive_notes_app import app
+
+        client = TestClient(app)
+        res = client.post(
+            "/receive-notes/api/vouchers/cancel",
+            json={
+                "acctno": "7พลม",
+                "noteno": "BN6912-016",
+                "reason": "แยกสลิป",
+            },
+        )
+    assert res.status_code == 403
+    assert res.json()["code"] == "forbidden"
+
+
+def test_api_cancel_voucher_success_returns_to_pending():
+    from unittest.mock import MagicMock, patch
+
+    from fastapi.testclient import TestClient
+    from src.stock_check.auth import StockCheckIdentity
+
+    ident = StockCheckIdentity(
+        line_user_id="Uadmin", display_name="Admin", branch="HQ", app="receive-notes"
+    )
+    header = {
+        "acctno": "7พลม",
+        "noteno": "BN6912-016",
+        "voucno": "RC6912-011",
+        "VOUCED": "Y",
+        "BILLAMT": 35073.5,
+    }
+    rem = {
+        "acctno": "7พลม",
+        "noteno": "BN6912-016",
+        "status": "received",
+        "settle_method": "transfer",
+        "receive_bank_key": "kbank_91723",
+    }
+    kss = {
+        "acctno": "7พลม",
+        "noteno": "BN6912-016",
+        "voucno": "RC6912-011",
+        "voucdate": "2026-12-04",
+        "billamt": 35073.5,
+        "discount": 0.0,
+        "netamt": 35073.5,
+        "brdet_canceled": 1,
+        "canceled": True,
+    }
+    history = {
+        "id": "h1",
+        "acctno": "7พลม",
+        "noteno": "BN6912-016",
+        "voucno": "RC6912-011",
+        "reason": "แยกสลิปตาม Bank Statement",
+    }
+    patched_rem = {**rem, "status": "open"}
+    with (
+        patch("app.routers.receive_notes._require_api", return_value=(ident, None)),
+        patch(
+            "app.routers.receive_notes.can_cancel_receive_receipt",
+            return_value=True,
+        ),
+        patch("app.routers.receive_notes.get_note", return_value=rem),
+        patch("app.routers.receive_notes.get_note_header", return_value=header),
+        patch(
+            "app.routers.receive_notes.get_receive_notes_supabase_client",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "app.routers.receive_notes.cancel_receipt_voucher",
+            return_value=kss,
+        ) as cancel_m,
+        patch(
+            "app.routers.receive_notes.insert_receipt_cancel",
+            return_value=history,
+        ) as hist_m,
+        patch(
+            "app.routers.receive_notes.patch_note",
+            return_value=patched_rem,
+        ) as patch_m,
+        patch(
+            "app.routers.receive_notes.get_receipt_by_voucno",
+            return_value=None,
+        ),
+    ):
+        from app.receive_notes_app import app
+
+        client = TestClient(app)
+        res = client.post(
+            "/receive-notes/api/vouchers/cancel",
+            json={
+                "acctno": "7พลม",
+                "noteno": "BN6912-016",
+                "reason": "แยกสลิปตาม Bank Statement",
+            },
+        )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["canceled"] is True
+    assert body["stage"] == "pending"
+    assert body["is_editable"] is True
+    assert body["voucno"] == "RC6912-011"
+    assert body["history"]["reason"] == "แยกสลิปตาม Bank Statement"
+    cancel_m.assert_called_once()
+    hist_m.assert_called_once()
+    assert hist_m.call_args.args[1]["reason"] == "แยกสลิปตาม Bank Statement"
+    patch_m.assert_called_once()
+    assert patch_m.call_args.args[3]["status"] == "open"
+
+
+def test_api_cancel_voucher_rejects_unvouchered_note():
+    from unittest.mock import MagicMock, patch
+
+    from fastapi.testclient import TestClient
+    from src.stock_check.auth import StockCheckIdentity
+
+    ident = StockCheckIdentity(
+        line_user_id="Uadmin", display_name="Admin", branch="HQ", app="receive-notes"
+    )
+    header = {
+        "acctno": "7พลม",
+        "noteno": "BN6912-016",
+        "voucno": "",
+        "VOUCED": "N",
+    }
+    with (
+        patch("app.routers.receive_notes._require_api", return_value=(ident, None)),
+        patch(
+            "app.routers.receive_notes.can_cancel_receive_receipt",
+            return_value=True,
+        ),
+        patch(
+            "app.routers.receive_notes.get_note",
+            return_value={"acctno": "7พลม", "noteno": "BN6912-016", "status": "open"},
+        ),
+        patch("app.routers.receive_notes.get_note_header", return_value=header),
+        patch(
+            "app.routers.receive_notes.get_receive_notes_supabase_client",
+            return_value=MagicMock(),
+        ),
+        patch("app.routers.receive_notes.cancel_receipt_voucher") as cancel_m,
+    ):
+        from app.receive_notes_app import app
+
+        client = TestClient(app)
+        res = client.post(
+            "/receive-notes/api/vouchers/cancel",
+            json={
+                "acctno": "7พลม",
+                "noteno": "BN6912-016",
+                "reason": "แยกสลิป",
+            },
+        )
+    assert res.status_code == 409
+    assert res.json()["code"] == "not_vouchered"
+    cancel_m.assert_not_called()
+
+
+def test_api_cancel_voucher_rejects_posted():
+    from unittest.mock import MagicMock, patch
+
+    from fastapi.testclient import TestClient
+    from src.receive_notes.writer import ReceiveNoteWriteError
+    from src.stock_check.auth import StockCheckIdentity
+
+    ident = StockCheckIdentity(
+        line_user_id="Uadmin", display_name="Admin", branch="HQ", app="receive-notes"
+    )
+    header = {
+        "acctno": "7พลม",
+        "noteno": "BN6912-016",
+        "voucno": "RC6912-011",
+        "VOUCED": "Y",
+    }
+    with (
+        patch("app.routers.receive_notes._require_api", return_value=(ident, None)),
+        patch(
+            "app.routers.receive_notes.can_cancel_receive_receipt",
+            return_value=True,
+        ),
+        patch(
+            "app.routers.receive_notes.get_note",
+            return_value={"acctno": "7พลม", "noteno": "BN6912-016", "status": "received"},
+        ),
+        patch("app.routers.receive_notes.get_note_header", return_value=header),
+        patch(
+            "app.routers.receive_notes.get_receive_notes_supabase_client",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "app.routers.receive_notes.cancel_receipt_voucher",
+            side_effect=ReceiveNoteWriteError(
+                "cannot cancel posted voucher", code="already_posted"
+            ),
+        ),
+    ):
+        from app.receive_notes_app import app
+
+        client = TestClient(app)
+        res = client.post(
+            "/receive-notes/api/vouchers/cancel",
+            json={
+                "acctno": "7พลม",
+                "noteno": "BN6912-016",
+                "reason": "แยกสลิป",
+            },
+        )
+    assert res.status_code == 409
+    assert res.json()["code"] == "already_posted"

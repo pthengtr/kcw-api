@@ -32,10 +32,12 @@ def page(
     site: str = "HQ",
     write_enabled: bool = False,
     ai_enabled: bool = False,
+    can_cancel_receipt: bool = False,
 ) -> str:
     who = (user_name or "operator").strip()
     site_u = (site or "HQ").upper()
     write_flag = "true" if write_enabled else "false"
+    cancel_flag = "true" if can_cancel_receipt else "false"
     ai_flag = "false"  # AR receive-notes: no AI scan
     company_recv = list_company_receive_accounts()
     return (
@@ -43,6 +45,7 @@ def page(
         .replace("__USER__", html_lib.escape(who))
         .replace("__SITE__", site_u)
         .replace("__WRITE__", write_flag)
+        .replace("__CAN_CANCEL_RECEIPT__", cancel_flag)
         .replace("__AI__", ai_flag)
         .replace("__INITIALS__", html_lib.escape(initials(who)))
         .replace("__COMPANY_PAY_JSON__", json.dumps(company_recv, ensure_ascii=False))
@@ -1309,10 +1312,29 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
   <div class="dlg-foot">
     <button type="button" class="btn danger foot-left hidden" id="detCancelNoteBtn">ยกเลิกใบวางบิล</button>
     <button type="button" class="btn ghost" id="btnCloseDetail2">ปิด</button>
+    <button type="button" class="btn danger hidden" id="detCancelRcptBtn">ยกเลิกใบเสร็จ</button>
     <button type="button" class="btn outline hidden" id="detEditNoteBtn">แก้ไข</button>
     <button type="button" class="btn outline hidden" id="detEditMetaBtn">แก้ไข</button>
     <button type="button" class="btn outline" id="btnPrintDetail">พิมพ์</button>
     <button type="button" class="btn primary hidden" id="detPayBtn">รับชำระ</button>
+  </div>
+</dialog>
+
+<dialog id="dlgCancelRcpt" class="dlg">
+  <div class="dlg-head">
+    <h2>ยกเลิกใบเสร็จ</h2>
+    <button type="button" class="dlg-x" id="btnCloseCancelRcpt" aria-label="ปิด">×</button>
+  </div>
+  <div class="dlg-body">
+    <p id="cancelRcptMeta" class="muted" style="margin:0 0 .75rem"></p>
+    <p class="hint" style="margin:0 0 .75rem">ใบเสร็จเดิมจะถูกยกเลิก · ใบวางบิลและยอดค้างกลับไปหน้ารอรับชำระ · ระบุเหตุผลก่อนยืนยัน · เฉพาะ admin/exec</p>
+    <label class="lbl" for="cancelRcptReason">เหตุผลการยกเลิก <span style="color:var(--down)">*</span></label>
+    <textarea class="inp" id="cancelRcptReason" rows="3" maxlength="500" placeholder="เช่น รับชำระรวมหลายสลิป ต้องการแยกใบเสร็จตาม Bank Statement" style="resize:vertical;min-height:4.5rem"></textarea>
+    <div id="cancelRcptMsg"></div>
+  </div>
+  <div class="dlg-foot">
+    <button type="button" class="btn ghost" id="btnCancelRcptDlgClose">ปิด</button>
+    <button type="button" class="btn danger" id="btnConfirmCancelRcpt">ยืนยันยกเลิกใบเสร็จ</button>
   </div>
 </dialog>
 
@@ -1354,6 +1376,7 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
 
 <script>
 const WRITE_ENABLED = __WRITE__;
+const CAN_CANCEL_RECEIPT = __CAN_CANCEL_RECEIPT__;
 const AI_ENABLED = __AI__;
 const USER_NAME = __USER_JSON__;
 const SITE = "__SITE__";
@@ -1999,9 +2022,13 @@ function voucherRowActions(r) {
       ? `<button type="button" class="btn sm primary" data-open="${esc(keyOf(r))}" data-upload="1">แนบหลักฐาน</button>`
       : `<button type="button" class="btn sm outline" data-open="${esc(keyOf(r))}" data-upload="1">อัปเดตรูป</button>`;
   }
+  const cancelBtn = (CAN_CANCEL_RECEIPT && WRITE_ENABLED && r.voucno && !isCanceledRow(r))
+    ? `<button type="button" class="btn sm danger" data-cancel-rcpt="${esc(keyOf(r))}">ยกเลิกใบเสร็จ</button>`
+    : '';
   return `<div class="row-actions">
       <button type="button" class="btn sm outline" data-open="${esc(keyOf(r))}">ดู</button>
       ${uploadBtn}
+      ${cancelBtn}
       <button type="button" class="btn sm outline" data-print="${esc(keyOf(r))}">พิมพ์</button>
     </div>`;
 }
@@ -2068,6 +2095,8 @@ document.querySelectorAll('#voucherProofKpis .kpi[data-proof]').forEach(btn => {
   btn.onclick = () => { voucherProofBucket = btn.dataset.proof; voucherPage = 1; renderVouchers(); };
 });
 $('voucherBody').addEventListener('click', (e) => {
+  const cancelRcpt = e.target.closest('[data-cancel-rcpt]');
+  if (cancelRcpt) { openCancelRcptByKey(cancelRcpt.dataset.cancelRcpt); return; }
   const printBtn = e.target.closest('[data-print]');
   if (printBtn) { openDetailByKey(printBtn.dataset.print, {voucher: true, print: true}); return; }
   const open = e.target.closest('[data-open]');
@@ -2572,6 +2601,8 @@ async function openDetailByKey(key, opts) {
   $('detPayBtn').classList.toggle('hidden', !(opts.canPay && canEditDue && WRITE_ENABLED));
   $('detEditNoteBtn')?.classList.toggle('hidden', !canEditDue);
   $('detCancelNoteBtn')?.classList.toggle('hidden', !(canEditDue && WRITE_ENABLED));
+  const canCancelRcpt = CAN_CANCEL_RECEIPT && WRITE_ENABLED && !!row.voucno && !canceled;
+  $('detCancelRcptBtn')?.classList.toggle('hidden', !canCancelRcpt);
   $('detEditMetaBtn')?.classList.add('hidden');
   $('detReceiveMetaWrap')?.classList.add('hidden');
   $('detEditHistoryWrap')?.classList.add('hidden');
@@ -2625,6 +2656,13 @@ async function openDetailByKey(key, opts) {
       $('detPayBtn').classList.add('hidden');
       $('detEditNoteBtn')?.classList.add('hidden');
       $('detCancelNoteBtn')?.classList.add('hidden');
+      $('detCancelRcptBtn')?.classList.add('hidden');
+    }
+    {
+      const canCancel = CAN_CANCEL_RECEIPT && WRITE_ENABLED
+        && !!row.voucno && !isCanceledRow(row)
+        && det.can_cancel_receipt !== false;
+      $('detCancelRcptBtn')?.classList.toggle('hidden', !canCancel);
     }
     // Re-apply proof UI after detail (cash/RVI may skip proof).
     {
@@ -2886,6 +2924,81 @@ $('detCancelNoteBtn')?.addEventListener('click', () => {
     closeDetail: true,
   });
 });
+
+let cancelRcptTarget = null;
+let cancelRcptCloseDetail = false;
+function openCancelRcptByKey(key, opts) {
+  opts = opts || {};
+  if (!WRITE_ENABLED) { alert('KSS write ปิดอยู่'); return; }
+  if (!CAN_CANCEL_RECEIPT) {
+    alert('ยกเลิกใบเสร็จได้เฉพาะ admin หรือ exec');
+    return;
+  }
+  const row = findRow(key)
+    || voucherRows.find(r => keyOf(r) === key)
+    || pendingRows.find(r => keyOf(r) === key)
+    || (detailRow && keyOf(detailRow) === key ? detailRow : null);
+  if (!row) { alert('ไม่พบรายการ'); return; }
+  if (!row.voucno || isCanceledRow(row)) {
+    alert('ยกเลิกใบเสร็จได้เฉพาะรายการที่มีใบเสร็จแล้ว');
+    return;
+  }
+  cancelRcptTarget = row;
+  cancelRcptCloseDetail = !!opts.closeDetail;
+  const label = notenoReuseMeta(row).display || row.noteno;
+  $('cancelRcptMeta').textContent =
+    `${row.acctno} · ใบวางบิล ${label} · ใบเสร็จ ${row.voucno || '—'}`;
+  $('cancelRcptReason').value = '';
+  $('cancelRcptMsg').innerHTML = '';
+  $('btnConfirmCancelRcpt').disabled = false;
+  if (opts.closeDetail) {
+    try { $('dlgDetail').close(); } catch (_) {}
+  }
+  $('dlgCancelRcpt').showModal();
+}
+function closeCancelRcptDlg() {
+  try { $('dlgCancelRcpt').close(); } catch (_) {}
+  cancelRcptTarget = null;
+  cancelRcptCloseDetail = false;
+}
+$('btnCloseCancelRcpt')?.addEventListener('click', closeCancelRcptDlg);
+$('btnCancelRcptDlgClose')?.addEventListener('click', closeCancelRcptDlg);
+$('detCancelRcptBtn')?.addEventListener('click', () => {
+  if (!detailRow) return;
+  openCancelRcptByKey(keyOf(detailRow), {closeDetail: true});
+});
+$('btnConfirmCancelRcpt')?.addEventListener('click', async () => {
+  if (!cancelRcptTarget || !WRITE_ENABLED || !CAN_CANCEL_RECEIPT) return;
+  const reason = ($('cancelRcptReason').value || '').trim();
+  if (!reason) {
+    $('cancelRcptMsg').innerHTML = '<p class="err">กรุณาระบุเหตุผลการยกเลิก</p>';
+    $('cancelRcptReason').focus();
+    return;
+  }
+  $('btnConfirmCancelRcpt').disabled = true;
+  $('cancelRcptMsg').innerHTML = '<p class="muted">กำลังยกเลิก…</p>';
+  try {
+    await api('/vouchers/cancel', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        acctno: cancelRcptTarget.acctno,
+        noteno: cancelRcptTarget.noteno,
+        reason,
+      }),
+    });
+    const acct = cancelRcptTarget.acctno;
+    closeCancelRcptDlg();
+    detailRow = null;
+    await Promise.all([loadPending(), loadVouchers()]);
+    if (byApVendor?.acctno === acct) await loadByAp();
+    showTab('pending');
+  } catch (e) {
+    $('btnConfirmCancelRcpt').disabled = false;
+    $('cancelRcptMsg').innerHTML = `<p class="err">${esc(e.message || 'ยกเลิกไม่สำเร็จ')}</p>`;
+  }
+});
+
 function wireDropZone(dropEl, inputEl, onFiles) {
   if (!dropEl || !inputEl) return;
   // Overlay .drop-file-input receives taps natively (works on mobile). Fallback click for older markup.
