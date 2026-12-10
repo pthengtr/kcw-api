@@ -92,13 +92,32 @@ def test_purchase_history_bill_label_prefers_vendor_billno(monkeypatch):
         [
             {"billno": "BN691200351", "vendor_billno": "IV2612-0397"},
             {"billno": "BN691200099", "noteno": "CHA6900662"},
-            {"billno": "IV6951213", "vendor_billno": ""},
+            {"billno": "IV6951213", "noteno": ""},
+            # Modern: BILLNO is vendor invoice; pay-note NOTENO must not win.
+            {"billno": "D-H-261100129", "noteno": "BIL-H-261200135"},
+            {"billno": "D-H-261100295", "noteno": "BN-20261200099"},
         ]
     )
     assert rows[0]["bill_label"] == "IV2612-0397"
     assert rows[0]["billno"] == "BN691200351"  # link key unchanged
     assert rows[1]["bill_label"] == "CHA6900662"
     assert rows[2]["bill_label"] == "IV6951213"
+    assert rows[3]["bill_label"] == "D-H-261100129"
+    assert rows[3]["noteno"] == "BIL-H-261200135"
+    assert rows[4]["bill_label"] == "D-H-261100295"
+
+
+def test_purchase_history_ignores_pay_note_on_legacy_bn(monkeypatch):
+    from src.hq_po import trade_history
+    from src.hq_po.trade_history import annotate_purchase_bill_labels
+
+    monkeypatch.setattr(trade_history, "_overlay_vendor_billnos", lambda rows: None)
+    rows = annotate_purchase_bill_labels(
+        [{"billno": "BN691200303", "noteno": "BIL-H-261200135", "vendor_billno": ""}]
+    )
+    # Pay-note stamp is not a supplier invoice; fall back to BILLNO.
+    assert rows[0]["bill_label"] == "BN691200303"
+    assert rows[0]["noteno"] == "BIL-H-261200135"
 
 
 def test_purchase_history_overlay_fills_bn_vendor_billno(monkeypatch):
@@ -110,11 +129,12 @@ def test_purchase_history_overlay_fills_bn_vendor_billno(monkeypatch):
         lambda billnos: {"BN691200442": "D-0-261200239"},
     )
     rows = annotate_purchase_bill_labels(
-        [{"billno": "BN691200442", "vendor_billno": ""}]
+        [{"billno": "BN691200442", "noteno": "BIL-H-261200001"}]
     )
     assert rows[0]["vendor_billno"] == "D-0-261200239"
     assert rows[0]["bill_label"] == "D-0-261200239"
     assert rows[0]["billno"] == "BN691200442"
+    assert rows[0]["noteno"] == "BIL-H-261200001"
 
 
 def test_release_badge_names_the_old_vendor():

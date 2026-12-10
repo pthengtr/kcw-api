@@ -2332,8 +2332,9 @@ function purchaseRowsHtml(data, limit){
   return `<table class="hist-table"><thead><tr><th>วันที่</th><th>เลขบิล</th><th>เจ้าหนี้</th><th class="num">จำนวน</th><th class="num">ทุน/หน่วย</th></tr></thead><tbody>
     ${view.map(row => {
       const label = row.bill_label || row.vendor_billno || row.billno || "—";
-      const tip = (row.vendor_billno && row.billno && row.vendor_billno !== row.billno)
-        ? ` title="BN ${esc(row.billno)}"` : "";
+      const bn = String(row.billno || "");
+      const tip = (/^BN\d{9}$/i.test(bn) && label !== bn)
+        ? ` title="BN ${esc(bn)}"` : "";
       return `<tr>
       <td>${esc(row.billdate || "—")}</td>
       <td><button type="button" class="bill-link" data-bill-kind="purchase" data-billno="${esc(row.billno || "")}"${tip}>${esc(label)}</button></td>
@@ -2366,9 +2367,12 @@ function billDetailHtml(data){
   const lines = data.lines || [];
   const focus = String(data.focus_bcode || "").trim();
   const billLabel = data.bill_label || data.vendor_billno || data.billno || "—";
-  const bnTip = (data.vendor_billno && data.billno && data.vendor_billno !== data.billno)
-    ? ` · BN ${esc(data.billno)}` : "";
-  const head = `${esc(data.billdate || "—")} · ${esc(billLabel)}${bnTip}<div class="meta">${esc(partyLabel(data))}</div>`;
+  const bn = String(data.billno || "");
+  const bnTip = (/^BN\d{9}$/i.test(bn) && billLabel !== bn)
+    ? ` · BN ${esc(bn)}` : "";
+  const note = String(data.noteno || "").trim();
+  const noteTip = (note && note !== billLabel) ? ` · โน้ต ${esc(note)}` : "";
+  const head = `${esc(data.billdate || "—")} · ${esc(billLabel)}${bnTip}${noteTip}<div class="meta">${esc(partyLabel(data))}</div>`;
   const body = lines.length
     ? `<table class="hist-table"><thead><tr><th>รหัส</th><th>รายละเอียด</th><th class="num">จำนวน</th><th class="num">${data.kind === "sales" ? "ราคา" : "ทุน/หน่วย"}</th><th class="num">รวม</th>${data.kind === "sales" ? '<th class="num">ต้นทุน</th><th class="num">กำไร</th>' : ""}</tr></thead><tbody>
       ${lines.map(line => {
