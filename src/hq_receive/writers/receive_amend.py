@@ -3,7 +3,7 @@
 A confirmed receive owns one purchase invoice (``PIMAS.BILLNO`` = truncated supplier
 invoice for new posts, or legacy ``BNyymmnnnnn``) that ICLOW (``RCVDNO``), pay notes
 (``PIMAS.NOTENO``/``VOUCNO2``) and credit notes (``PO`` = that BILLNO) all point at.
-The KCW ``BN…`` id lives in Supabase ``kcw_billno`` only. Editing keeps the *same*
+The KCW ``KBN…`` / legacy ``BN…`` id lives in Supabase ``kcw_billno`` only. Editing keeps the *same*
 PARTS9 ``BILLNO`` and applies only the **difference** to everything the first post
 already touched:
 
@@ -395,11 +395,12 @@ def amend_vendor_receive(
     old_noteno = clean_text(old_receipt.get("vendor_billno"), NOTENO_COL_LEN)
     new_vendor_doc = clean_vendor_billno(new_receipt.get("vendor_billno"))
     # New-shape bills: PARTS9 BILLNO *is* the trunc vendor — cannot rename it.
-    if (
-        new_vendor_doc
-        and not billno.upper().startswith("BN")
-        and new_vendor_doc != billno
-    ):
+    # Detect via separate Supabase kcw_billno (KBN… / legacy BN…) ≠ PARTS9 key,
+    # so real vendor invoices that start with BN stay locked too.
+    kcw_id = str(old_receipt.get("kcw_billno") or "").strip()
+    separate_kcw = bool(kcw_id) and kcw_id.upper() != billno.upper()
+    legacy_parts9_bn = billno.upper().startswith("BN") and not separate_kcw
+    if new_vendor_doc and new_vendor_doc != billno and not legacy_parts9_bn:
         raise HqReceiveError(
             "vendor_billno_locked",
             f"เลขที่บิลเจ้าหนี้ในระบบเก่าคือ {billno} — เปลี่ยนเลขที่บิลไม่ได้ "

@@ -578,7 +578,7 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
 
 
 def _alloc_kcw_billno_for_sync() -> str:
-    """Next Supabase-only BN… when recovering a PARTS9 bill that never got mark_confirmed."""
+    """Next Supabase-only KBN… when recovering a PARTS9 bill that never got mark_confirmed."""
     from datetime import datetime
 
     from src.hq_receive import db_v2

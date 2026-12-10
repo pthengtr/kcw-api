@@ -149,10 +149,10 @@ def find_duplicate_vendor_bill(vendor_acctno: str, vendor_billno: str) -> dict[s
 
 
 def max_kcw_bn_seq(prefix: str) -> int:
-    """Highest numeric tail for ``kcw_billno`` / legacy ``pimas_billno`` under ``prefix``.
+    """Highest numeric tail for ``kcw_billno`` (and legacy ``pimas_billno``) under ``prefix``.
 
-    Used when allocating the next Supabase-only ``BN…`` id after PARTS9 ``BILLNO``
-    switched to the truncated vendor invoice.
+    Used when allocating the next Supabase-only ``KBN…`` id. New posts no longer
+    seed from PARTS9; scanning ``pimas_billno`` remains harmless for older rows.
     """
     pfx = str(prefix or "").strip()
     if not pfx:

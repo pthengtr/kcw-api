@@ -12,12 +12,16 @@ def buddhist_yymm(when: date | datetime | None = None) -> str:
 
 
 def bn_prefix(when: date | datetime | None = None) -> str:
-    """KCW purchase bill prefix (BN + Buddhist YYMM) for Supabase ``kcw_billno``."""
-    return f"BN{buddhist_yymm(when)}"
+    """KCW-only purchase bill prefix (KBN + Buddhist YYMM) for Supabase ``kcw_billno``.
+
+    Distinct from vendor invoices that may start with ``BN``; legacy overlay rows
+    may still hold ``BN…`` ids allocated before this prefix change.
+    """
+    return f"KBN{buddhist_yymm(when)}"
 
 
 def format_bn(seq: int, when: date | datetime | None = None) -> str:
-    """BN691100001 style — 5-digit sequence (Supabase ``kcw_billno``; max 15 chars)."""
+    """KBN691200001 style — 5-digit sequence (Supabase ``kcw_billno``; max 15 chars)."""
     n = max(1, int(seq))
     return f"{bn_prefix(when)}{n:05d}"
 
