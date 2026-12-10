@@ -75,13 +75,33 @@ def _clean_row(row: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _is_legacy_parts9_bn(billno: str) -> bool:
+    """True for old HQ-receive PARTS9 keys ``BN`` + Buddhist YYMM + 5-digit seq.
+
+    Distinct from pay-note ``BN-YYYYMM#####``, modern truncated vendor invoices
+    (may also start with ``BN``), and Supabase-only ``KBN…`` ids.
+    """
+    s = str(billno or "").strip().upper()
+    return len(s) == 11 and s.startswith("BN") and s[2:].isdigit()
+
+
+def _looks_like_pay_note(noteno: str) -> bool:
+    """Pay-notes / ใบวางบิล stamps in PIMAS.NOTENO (not a supplier invoice)."""
+    n = str(noteno or "").strip().upper()
+    if not n:
+        return False
+    if n.startswith("BN-") or n.startswith("BIL-"):
+        return True
+    return False
+
+
 def _overlay_vendor_billnos(rows: list[dict[str, Any]]) -> None:
-    """Fill empty vendor_billno on BN* rows from hq_receive.receipts (best-effort)."""
+    """Fill vendor_billno on legacy PARTS9 ``BN*`` rows from hq_receive.receipts."""
     need = [
         str(row.get("billno") or "").strip()
         for row in rows
-        if str(row.get("billno") or "").strip().upper().startswith("BN")
-        and not str(row.get("vendor_billno") or row.get("noteno") or "").strip()
+        if _is_legacy_parts9_bn(str(row.get("billno") or ""))
+        and not str(row.get("vendor_billno") or "").strip()
     ]
     if not need:
         return
@@ -96,7 +116,7 @@ def _overlay_vendor_billnos(rows: list[dict[str, Any]]) -> None:
         return
     for row in rows:
         billno = str(row.get("billno") or "").strip()
-        if str(row.get("vendor_billno") or row.get("noteno") or "").strip():
+        if str(row.get("vendor_billno") or "").strip():
             continue
         vb = mapping.get(billno)
         if vb:
@@ -106,15 +126,25 @@ def _overlay_vendor_billnos(rows: list[dict[str, Any]]) -> None:
 def annotate_purchase_bill_labels(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Prefer supplier invoice for display; keep BILLNO for links.
 
-    Order: existing vendor_billno / NOTENO → Supabase overlay for BN* → BILLNO.
-    HQ receive no longer writes the invoice into PIMAS.NOTENO (pay-notes owns it).
+    Modern HQ-receive: ``BILLNO`` is the truncated supplier invoice; ``NOTENO`` is
+    pay-notes-owned and must not become the bill label (that caused
+    ``BIL-H-… · BN D-H-…`` swaps in purchase history).
+
+    Legacy PARTS9 ``BN######``: ``BILLNO`` is the KCW id; supplier invoice comes
+    from Supabase overlay, else leftover ``NOTENO`` when it is not a pay-note.
     """
     _overlay_vendor_billnos(rows)
     for row in rows:
         billno = str(row.get("billno") or "").strip()
-        vendor = str(
-            row.get("vendor_billno") or row.get("noteno") or ""
-        ).strip()
+        noteno = str(row.get("noteno") or "").strip()
+        row["noteno"] = noteno
+        if _is_legacy_parts9_bn(billno):
+            overlay = str(row.get("vendor_billno") or "").strip()
+            legacy_note = noteno if noteno and not _looks_like_pay_note(noteno) else ""
+            vendor = overlay or legacy_note or billno
+        else:
+            # BILLNO already holds the truncated vendor invoice.
+            vendor = billno
         row["vendor_billno"] = vendor
         row["bill_label"] = vendor or billno
     return rows
@@ -169,7 +199,7 @@ def _purchase_warehouse(bcode: str, *, months: int) -> dict[str, Any]:
             select
                 trim(coalesce(p."BILLDATE", '')) as billdate,
                 trim(coalesce(p."BILLNO", '')) as billno,
-                trim(coalesce(m."NOTENO", '')) as vendor_billno,
+                trim(coalesce(m."NOTENO", '')) as noteno,
                 trim(coalesce(p."ACCTNO", '')) as acctno,
                 trim(coalesce(a."ACCTNAME", '')) as acctname,
                 cast(nullif(replace(coalesce(p."QTY", '0'), ',', ''), '') as numeric) as qty,
@@ -299,7 +329,7 @@ def _purchase_bill_warehouse(billno: str, *, bcode: str = "") -> dict[str, Any]:
         select
             trim(coalesce(p."BILLDATE", '')) as billdate,
             trim(coalesce(p."BILLNO", '')) as billno,
-            trim(coalesce(m."NOTENO", '')) as vendor_billno,
+            trim(coalesce(m."NOTENO", '')) as noteno,
             trim(coalesce(p."ACCTNO", '')) as acctno,
             trim(coalesce(a."ACCTNAME", '')) as acctname,
             trim(coalesce(p."BCODE", '')) as bcode,
@@ -332,6 +362,7 @@ def _purchase_bill_warehouse(billno: str, *, bcode: str = "") -> dict[str, Any]:
         "billno": billno,
         "bill_label": head.get("bill_label") or billno,
         "vendor_billno": head.get("vendor_billno") or "",
+        "noteno": head.get("noteno") or "",
         "focus_bcode": str(bcode or "").strip(),
         "billdate": head.get("billdate") or "",
         "acctno": head.get("acctno") or "",
@@ -446,7 +477,7 @@ def _purchase_live(
         SELECT TOP {int(lim)}
           d.BILLDATE AS billdate,
           LTRIM(RTRIM(CONVERT(nvarchar(40), d.BILLNO))) AS billno,
-          LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(h.NOTENO, '')))) AS vendor_billno,
+          LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(h.NOTENO, '')))) AS noteno,
           LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(h.ACCTNO, '')))) AS acctno,
           LTRIM(RTRIM(CONVERT(nvarchar(120), COALESCE(h.ACCTNAME, '')))) AS acctname,
           CONVERT(float, d.QTY) AS qty,
@@ -561,7 +592,7 @@ def _purchase_bill_parts9(billno: str, *, site: str, bcode: str = "") -> dict[st
         SELECT TOP 200
           CONVERT(varchar(10), d.BILLDATE, 23) AS billdate,
           LTRIM(RTRIM(CONVERT(nvarchar(40), d.BILLNO))) AS billno,
-          LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(h.NOTENO, '')))) AS vendor_billno,
+          LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(h.NOTENO, '')))) AS noteno,
           LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(h.ACCTNO, '')))) AS acctno,
           LTRIM(RTRIM(CONVERT(nvarchar(120), COALESCE(h.ACCTNAME, '')))) AS acctname,
           LTRIM(RTRIM(CONVERT(nvarchar(40), d.BCODE))) AS bcode,
@@ -594,6 +625,7 @@ def _purchase_bill_parts9(billno: str, *, site: str, bcode: str = "") -> dict[st
         "billno": billno,
         "bill_label": head.get("bill_label") or billno,
         "vendor_billno": head.get("vendor_billno") or "",
+        "noteno": head.get("noteno") or "",
         "focus_bcode": str(bcode or "").strip(),
         "billdate": head.get("billdate") or "",
         "acctno": head.get("acctno") or "",
