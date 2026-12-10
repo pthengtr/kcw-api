@@ -131,9 +131,9 @@ def handle_expense_cash_session_text(
             return None
         needs = repos.get_open_needs_info_for_user(engine, line_user_id)
         if needs and raw and not raw.startswith("/"):
-            # Avoid hijacking product searches: only short-ish replies or
-            # when user explicitly continues. Require they are not looking
-            # like a product barcode (all digits 6+).
+            # Avoid hijacking other free-text commands: only short-ish replies
+            # when user explicitly continues. Skip bare product barcodes
+            # (all digits 6+).
             if raw.isdigit() and len(raw) >= 6:
                 return None
             try:
@@ -157,7 +157,7 @@ def handle_expense_cash_session_text(
 
     # Return flow is owned by expense_cash_return (checked next in router).
     # Must not clear the session here — otherwise short-code input falls through
-    # to product search ("ไม่พบสินค้า").
+    # to the unknown-command reply.
     if session.get("kind") == "return":
         return None
 
