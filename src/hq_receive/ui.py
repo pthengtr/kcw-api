@@ -212,6 +212,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
         <strong id="vendorTitle" style="flex:1"></strong>
         <button type="button" class="ghost" id="btnReloadPos">รีเฟรช PO</button>
       </div>
+      <p class="meta" id="vendorPoHint" hidden></p>
       <p class="meta">เลือก PO ที่ตรงกับบิล (เลือกได้หลายใบ) — ดูรายการสินค้าในแต่ละใบด้านล่าง แล้วดึงรายการค้างรับมาตรวจ</p>
       <div id="openPos" class="list"></div>
       <div class="bar" style="margin-top:10px">
@@ -885,8 +886,9 @@ async function loadVendors(){
   (data.vendors||[]).forEach(v=>{
     const row = document.createElement('div');
     row.className = 'row' + (state.vendor && state.vendor.acctno===v.acctno ? ' on' : '');
+    const shared = v.po_shared ? ' · ใช้ PO ร่วมกลุ่ม' : '';
     row.innerHTML = `<div style="flex:1"><div><strong>${v.name||v.acctno}</strong> <span class="chip">${v.acctno}</span></div>
-      <div class="meta">ค้างรับ ${v.line_count||0} รายการ · ${(v.qty_total||0).toLocaleString('th-TH')} ชิ้น</div></div>`;
+      <div class="meta">ค้างรับ ${v.line_count||0} รายการ · ${(v.qty_total||0).toLocaleString('th-TH')} ชิ้น${shared}</div></div>`;
     row.onclick = ()=> selectVendor(v);
     box.appendChild(row);
   });
@@ -905,6 +907,8 @@ async function selectVendor(v){
   resetConfirmedState();
   resetBillFields();
   el('vendorTitle').textContent = (v.name||v.acctno) + ' (' + v.acctno + ')';
+  const hint = el('vendorPoHint');
+  if(hint){ hint.hidden = true; hint.textContent = ''; }
   el('openPanel').hidden = false;
   el('draftPanel').hidden = true;
   el('aiMeta').textContent = '';
@@ -984,16 +988,33 @@ async function loadOpenPos(){
   if(!state.vendor) return;
   const data = await api('/open-pos?acctno=' + encodeURIComponent(state.vendor.acctno));
   state.openPos = data.pos || [];
+  const bill = String(state.vendor.acctno || '').toUpperCase();
+  const pool = (data.po_vendor_pool || []).map(a => String(a||'').toUpperCase()).filter(Boolean);
+  const hint = el('vendorPoHint');
+  if(hint){
+    const siblings = pool.filter(a => a !== bill);
+    if(siblings.length){
+      hint.hidden = false;
+      hint.textContent = 'บิลลง ' + bill + ' · ดึง PO ร่วมกับ ' + siblings.join(', ') + ' (ตัดค้างรับจาก PO เดิม)';
+    }else{
+      hint.hidden = true;
+      hint.textContent = '';
+    }
+  }
   const box = el('openPos');
   box.innerHTML = '';
   state.openPos.forEach(po=>{
     const id = String(po.po_docno || '');
+    const poVendor = String(po.vendor || '').toUpperCase();
+    const cross = poVendor && poVendor !== bill
+      ? (' · PO จาก ' + poVendor)
+      : '';
     const row = document.createElement('div');
     row.className = 'row' + (state.selectedPos.has(id) ? ' on' : '');
     row.innerHTML = `<label style="display:flex;gap:10px;align-items:flex-start;flex:1;cursor:pointer">
         <input type="checkbox" ${state.selectedPos.has(id)?'checked':''}/>
         <div style="flex:1"><div><strong>${esc(id)}</strong></div>
-        <div class="meta">ค้างรับ ${po.line_count||0} รายการ · ${(po.qty_total||0).toLocaleString('th-TH')} ชิ้น${po.docdate ? ' · ' + esc(po.docdate) : ''}</div></div>
+        <div class="meta">ค้างรับ ${po.line_count||0} รายการ · ${(po.qty_total||0).toLocaleString('th-TH')} ชิ้น${po.docdate ? ' · ' + esc(po.docdate) : ''}${esc(cross)}</div></div>
       </label>
       ${renderPoLines(po)}`;
     const cb = row.querySelector('input[type=checkbox]');
@@ -1026,7 +1047,9 @@ function lineFromOpen(ln){
     ui, ui1: pack.ui1, ui2: pack.ui2, mtp2: pack.mtp2, mtp: mtpForUi({...pack, ui}, ui),
     cost: cost, po_cost: cost,
     bill_price: null, line_total: null, drv: 'price', disc_type: 'pct', disc_value: 0, price_auto: cost > 0,
-    po_docno: ln.hq_po_docno || ln.docno || '', status: 'ok', flags: [],
+    po_docno: ln.hq_po_docno || ln.docno || '',
+    po_vendor: String(ln.vendor || '').trim(),
+    status: 'ok', flags: [],
     selected: true, verified: false, po_seq: null
   };
 }
@@ -1542,7 +1565,7 @@ function renderDraft(){
         <div style="display:flex;gap:8px;align-items:flex-start">
           ${thumbHtml(ln)}
           <div><strong>${esc(ln.bcode||'')}</strong>
-            <div class="meta">${esc(ln.po_docno||'')}${ln.flags&&ln.flags.includes('new_product')?' · สินค้าใหม่':''}${ln.open_qty!=null?' · ค้าง '+ln.open_qty:''}</div>
+            <div class="meta">${esc(ln.po_docno||'')}${ln.po_vendor && state.vendor && String(ln.po_vendor).toUpperCase() !== String(state.vendor.acctno||'').toUpperCase() ? ' · PO จาก ' + esc(ln.po_vendor) : ''}${ln.flags&&ln.flags.includes('new_product')?' · สินค้าใหม่':''}${ln.open_qty!=null?' · ค้าง '+ln.open_qty:''}</div>
           </div>
         </div>
       </td>

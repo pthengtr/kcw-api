@@ -318,13 +318,29 @@ def open_lines_payload(
     q: str = "",
     po_docnos: list[str] | None = None,
 ) -> dict[str, Any]:
+    from src.hq_receive.db_v2 import po_vendor_pool
+
+    bill = (acctno or "").strip().upper()
     lines = list_open_lines(acctno=acctno, q=q, po_docnos=po_docnos)
-    return {"lines": lines, "count": len(lines)}
+    return {
+        "lines": lines,
+        "count": len(lines),
+        "bill_vendor": bill,
+        "po_vendor_pool": po_vendor_pool(bill) if bill else [],
+    }
 
 
 def open_pos_payload(*, acctno: str = "") -> dict[str, Any]:
+    from src.hq_receive.db_v2 import po_vendor_pool
+
+    bill = (acctno or "").strip().upper()
     pos = list_open_pos(acctno=acctno)
-    return {"pos": pos, "count": len(pos)}
+    return {
+        "pos": pos,
+        "count": len(pos),
+        "bill_vendor": bill,
+        "po_vendor_pool": po_vendor_pool(bill) if bill else [],
+    }
 
 
 def create_product_payload(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:

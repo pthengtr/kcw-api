@@ -339,6 +339,71 @@ def save_vendor_pref(payload: dict[str, Any]) -> dict[str, Any]:
     return dict(row)
 
 
+# ---- Vendor PO share groups (lookup pool only; bill ACCTNO stays selected) ----
+_MEMORY_VENDOR_PO_GROUPS: dict[str, str] = {}  # acctno -> group_key
+_VENDOR_PO_GROUPS_OVERRIDE = False
+
+
+def set_vendor_po_groups_for_tests(mapping: dict[str, str] | None) -> None:
+    """Replace in-memory vendor→group_key map (tests / dry-run).
+
+    Pass ``None`` to clear the override and resume normal Supabase/memory reads.
+    """
+    global _VENDOR_PO_GROUPS_OVERRIDE
+    _MEMORY_VENDOR_PO_GROUPS.clear()
+    if mapping is None:
+        _VENDOR_PO_GROUPS_OVERRIDE = False
+        return
+    _VENDOR_PO_GROUPS_OVERRIDE = True
+    for acct, group in mapping.items():
+        key = str(acct or "").strip().upper()
+        gk = str(group or "").strip()
+        if key and gk:
+            _MEMORY_VENDOR_PO_GROUPS[key] = gk
+
+
+def list_vendor_po_groups() -> dict[str, str]:
+    """Return vendor_acctno → group_key (uppercase acct keys)."""
+    if _use_memory() or _VENDOR_PO_GROUPS_OVERRIDE:
+        return dict(_MEMORY_VENDOR_PO_GROUPS)
+    try:
+        client = get_hq_receive_supabase_client()
+        rows = _rows(
+            _table(client, "vendor_po_groups")
+            .select("vendor_acctno,group_key")
+            .execute()
+        )
+        out: dict[str, str] = {}
+        for row in rows:
+            acct = str(row.get("vendor_acctno") or "").strip().upper()
+            group = str(row.get("group_key") or "").strip()
+            if acct and group:
+                out[acct] = group
+        if out:
+            _MEMORY_VENDOR_PO_GROUPS.clear()
+            _MEMORY_VENDOR_PO_GROUPS.update(out)
+        return out
+    except Exception:
+        return dict(_MEMORY_VENDOR_PO_GROUPS)
+
+
+def po_vendor_pool(acctno: str) -> list[str]:
+    """Vendors whose open ICLOW/PO may be pulled when billing ``acctno``.
+
+    Always includes ``acctno`` itself. Siblings come only from explicit
+    ``hq_receive.vendor_po_groups`` rows sharing the same ``group_key``.
+    """
+    key = (acctno or "").strip().upper()
+    if not key:
+        return []
+    groups = list_vendor_po_groups()
+    group = groups.get(key)
+    if not group:
+        return [key]
+    members = sorted({a for a, gk in groups.items() if gk == group} | {key})
+    return members
+
+
 def get_sticker_pref(bcode: str) -> dict[str, Any] | None:
     key = (bcode or "").strip()
     if _use_memory():

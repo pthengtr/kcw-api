@@ -78,13 +78,30 @@ def _enrich_costs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _po_vendor_pool(acctno: str) -> set[str]:
+    """Bill vendor plus explicit PO-share siblings (uppercase)."""
+    acct = (acctno or "").strip().upper()
+    if not acct:
+        return set()
+    try:
+        from src.hq_receive.db_v2 import po_vendor_pool
+
+        return {a.strip().upper() for a in po_vendor_pool(acct) if str(a or "").strip()}
+    except Exception:
+        return {acct}
+
+
 def list_open_lines(
     *,
     acctno: str = "",
     q: str = "",
     po_docnos: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Ordered-not-received HQ ICLOW lines, optionally filtered by vendor / PO / search."""
+    """Ordered-not-received HQ ICLOW lines, optionally filtered by vendor / PO / search.
+
+    When ``acctno`` is in a vendor PO group, open lines from sibling AP codes in
+    the same group are included. The bill still posts to the selected acctno.
+    """
     acct = (acctno or "").strip().upper()
     needle = (q or "").strip().lower()
     wanted_pos = {
@@ -94,7 +111,8 @@ def list_open_lines(
     }
     rows = fetch_incoming_lines()
     if acct:
-        rows = [r for r in rows if (r.get("vendor") or "").strip().upper() == acct]
+        pool = _po_vendor_pool(acct)
+        rows = [r for r in rows if (r.get("vendor") or "").strip().upper() in pool]
     if needle:
         rows = [
             r
@@ -184,11 +202,15 @@ def list_open_pos(*, acctno: str = "") -> list[dict[str, Any]]:
 
 
 def list_open_vendors(*, q: str = "") -> list[dict[str, Any]]:
-    """Vendors that still have ค้างรับ lines, with counts."""
+    """Vendors that still have ค้างรับ lines, with counts.
+
+    Also lists PO-group siblings that have no own ICLOW rows so ops can pick the
+    bill AP code (e.g. 7SCL5) while POs live under another member (7SCL).
+    """
     lines = list_open_lines()
     by: dict[str, dict[str, Any]] = {}
     for line in lines:
-        acct = (line.get("vendor") or "").strip()
+        acct = (line.get("vendor") or "").strip().upper()
         if not acct:
             continue
         bucket = by.setdefault(
@@ -198,12 +220,52 @@ def list_open_vendors(*, q: str = "") -> list[dict[str, Any]]:
                 "name": line.get("vendor_name") or acct,
                 "line_count": 0,
                 "qty_total": 0.0,
+                "po_group": None,
+                "po_shared": False,
             },
         )
         bucket["line_count"] += 1
         bucket["qty_total"] += float(line.get("qty") or 0)
         if line.get("vendor_name"):
             bucket["name"] = line["vendor_name"]
+
+    try:
+        from src.hq_receive.db_v2 import list_vendor_po_groups
+
+        groups = list_vendor_po_groups()
+    except Exception:
+        groups = {}
+
+    if groups:
+        for acct_key in list(by.keys()):
+            group = groups.get(acct_key)
+            if not group:
+                continue
+            siblings = [a for a, gk in groups.items() if gk == group]
+            shared = len(siblings) > 1
+            by[acct_key]["po_group"] = group
+            by[acct_key]["po_shared"] = shared
+            for sibling in siblings:
+                if sibling in by:
+                    by[sibling]["po_group"] = group
+                    by[sibling]["po_shared"] = shared
+                    continue
+                by[sibling] = {
+                    "acctno": sibling,
+                    "name": sibling,
+                    "line_count": 0,
+                    "qty_total": 0.0,
+                    "po_group": group,
+                    "po_shared": shared,
+                }
+        # Names for siblings that never appeared on ICLOW rows.
+        missing = [a for a, row in by.items() if not row.get("name") or row["name"] == a]
+        if missing:
+            cards = fetch_vendor_cards(missing)
+            for acct, card in cards.items():
+                key = str(acct or "").strip().upper()
+                if key in by and card.get("name"):
+                    by[key]["name"] = card["name"]
 
     needle = (q or "").strip().lower()
     rows = list(by.values())
@@ -220,7 +282,7 @@ def list_open_vendors(*, q: str = "") -> list[dict[str, Any]]:
 
 def search_vendors(q: str, *, limit: int = 30) -> list[dict[str, Any]]:
     """Open-vendor list when q is empty; otherwise APMAS search + open counts."""
-    open_map = {r["acctno"]: r for r in list_open_vendors()}
+    open_map = {str(r["acctno"]).strip().upper(): r for r in list_open_vendors()}
     if not (q or "").strip():
         return list(open_map.values())[:limit]
 
@@ -228,7 +290,7 @@ def search_vendors(q: str, *, limit: int = 30) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
     for hit in hits:
-        acct = str(hit.get("acctno") or hit.get("ACCTNO") or "").strip()
+        acct = str(hit.get("acctno") or hit.get("ACCTNO") or "").strip().upper()
         name = str(hit.get("name") or hit.get("ACCTNAME") or "").strip()
         if not acct or acct in seen:
             continue
@@ -241,6 +303,8 @@ def search_vendors(q: str, *, limit: int = 30) -> list[dict[str, Any]]:
                 "line_count": int(open_row.get("line_count") or 0),
                 "qty_total": float(open_row.get("qty_total") or 0),
                 "has_open": bool(open_row),
+                "po_group": open_row.get("po_group"),
+                "po_shared": bool(open_row.get("po_shared")),
             }
         )
         if len(out) >= limit:
