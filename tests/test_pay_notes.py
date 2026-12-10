@@ -1806,3 +1806,45 @@ def test_billing_note_print_footer_has_three_sign_boxes():
     assert blank.count('<span class="line"></span>') == 9
     assert "ผู้ใช้ปัจจุบัน" not in blank
     assert "A &amp; B &lt;C&gt;" in out["escaped"]
+
+
+def test_list_pickable_bills_has_no_default_top_cap(monkeypatch):
+    """Create-note bill pick must return every open PIMAS row, not TOP 200."""
+    from src.pay_notes import parts9 as pn_parts9
+
+    seen: dict[str, object] = {}
+
+    class _Result:
+        def mappings(self):
+            return self
+
+        def all(self):
+            return []
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, sql, params=None):
+            seen["sql"] = str(sql)
+            seen["params"] = dict(params or {})
+            return _Result()
+
+    class _Eng:
+        def connect(self):
+            return _Conn()
+
+    monkeypatch.setattr(pn_parts9, "get_site_engine", lambda *_a, **_k: _Eng())
+
+    pn_parts9.list_pickable_bills("HQ", "VENDOR1")
+    sql = str(seen["sql"]).upper().replace(" ", "")
+    assert "SELECTTOP" not in sql
+    assert "lim" not in seen["params"]
+
+    pn_parts9.list_pickable_bills("HQ", "VENDOR1", limit=50)
+    sql_capped = str(seen["sql"]).upper().replace(" ", "")
+    assert "SELECTTOP" in sql_capped
+    assert seen["params"]["lim"] == 50

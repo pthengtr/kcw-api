@@ -1,5 +1,5 @@
-fix(hq-receive): balance PO picker with full-width keying table
+fix(receive-notes): remove TOP 200 cap on pickable unpaid bills
 
-Widening the receive tab left the PO selector stretched and line items
-pushed right. Keep vendor/PO panels compact and stack PO lines under each
-title; leave the draft keying table on the full desktop width.
+High-volume debtors/vendors were truncated to the newest 200 open bills,
+so older unpaid rows (e.g. TAD6911-345 for 7ICE) never appeared for
+selection. Same default applied on pay-notes AP bill pick.
