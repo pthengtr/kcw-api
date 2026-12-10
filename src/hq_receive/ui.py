@@ -2598,11 +2598,11 @@ const HIST_SORT_VAL = {
 };
 function histStatusLabel(s){ return HIST_STATUS[s] || s || '-'; }
 function histBillNo(r){
-  // เลข BN column: prefer Supabase kcw_billno (BN…) over PARTS9 BILLNO (trunc vendor).
+  // เลข BN column: prefer Supabase kcw_billno (KBN… / legacy BN…) over PARTS9 BILLNO.
   const k = String(r.kcw_billno || '').trim();
   const p = String(r.pimas_billno || '').trim();
-  if(/^BN/i.test(k)) return k;
-  if(/^BN/i.test(p)) return p;
+  if(/^(KBN|BN)/i.test(k)) return k;
+  if(/^(KBN|BN)/i.test(p)) return p;
   return k || p || '';
 }
 /* Primary bill column: creditor invoice for search/verify; BN stays as link key. */

@@ -29,8 +29,8 @@ from unittest.mock import MagicMock
 
 def test_docno_bn_sequence():
     assert buddhist_yymm(date(2026, 11, 7)) == "6911"
-    assert bn_prefix(date(2026, 11, 7)) == "BN6911"
-    assert format_bn(450, date(2026, 11, 7)) == "BN691100450"
+    assert bn_prefix(date(2026, 11, 7)) == "KBN6911"
+    assert format_bn(450, date(2026, 11, 7)) == "KBN691100450"
     assert cn_prefix(is_vat=False, when=date(2026, 11, 7)) == "KCCN6911-"
     assert cn_prefix(is_vat=True, when=date(2026, 11, 7)) == "7KCCN6911-"
     assert format_cn(3, is_vat=False, when=date(2026, 11, 7)) == "KCCN6911-003"
@@ -742,7 +742,7 @@ def test_recover_confirming_syncs_when_parts9_already_posted(memory_receipts, mo
     saved = db.get_receipt(rid)
     assert saved["status"] == "confirmed"
     assert saved["pimas_billno"] == "BV6912000006"
-    assert str(saved.get("kcw_billno") or "").startswith("BN")
+    assert str(saved.get("kcw_billno") or "").startswith("KBN")
 
 
 def test_recover_confirming_refuses_amend_claim(memory_receipts):
@@ -868,7 +868,7 @@ def test_post_vendor_receive_updates_icmas_vendor_with_costlast(monkeypatch):
     out = receive_pimas.post_vendor_receive(receipt, operator="tester")
     assert out["status"] == "confirmed"
     assert out["pimas_billno"] == "INV-CRRK-1"
-    assert str(out["kcw_billno"]).startswith("BN")
+    assert str(out["kcw_billno"]).startswith("KBN")
     assert out["kcw_billno"] != out["pimas_billno"]
     icmas_updates = [p for s, p in conn.log if "UPDATE dbo.ICMAS" in s and "VENDOR" in s]
     assert icmas_updates

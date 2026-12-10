@@ -191,39 +191,21 @@ def _is_vat(receipt_tax: float, receipt: dict[str, Any]) -> bool:
     return vat in (7, "7", 7.0, True, "Y", "y")
 
 
-def _bn_seq_from_value(value: object, prefix: str) -> int:
-    last = str(value or "").strip()
-    if last.startswith(prefix):
-        tail = last[len(prefix) :]
-        if tail.isdigit():
-            return int(tail)
-    return 0
+def _next_bn(_conn, when: datetime) -> str:
+    """Allocate the next KCW ``KBN…`` id (Supabase ``kcw_billno`` only).
 
-
-def _next_bn(conn, when: datetime) -> str:
-    """Allocate the next KCW ``BN…`` id (Supabase ``kcw_billno`` only).
-
-    New posts no longer write ``BN…`` into ``PIMAS.BILLNO`` (that column holds the
-    truncated vendor invoice). Sequence is max(legacy PIMAS BN*, Supabase kcw_billno).
+    PARTS9 ``BILLNO`` holds the truncated vendor invoice (which may itself start
+    with ``BN``). Sequence is Supabase/memory ``kcw_billno`` under the KBN prefix
+    only — never seeded from PARTS9.
     """
     prefix = bn_prefix(when)
-    row = conn.execute(
-        text(
-            """
-            SELECT MAX(LTRIM(RTRIM(BILLNO))) AS BILLNO
-            FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
-            WHERE LTRIM(RTRIM(BILLNO)) LIKE :pfx
-            """
-        ),
-        {"pfx": prefix + "%"},
-    ).mappings().first()
-    seq = _bn_seq_from_value((row or {}).get("BILLNO"), prefix)
+    seq = 0
     try:
         from src.hq_receive.db_v2 import max_kcw_bn_seq
 
-        seq = max(seq, int(max_kcw_bn_seq(prefix) or 0))
+        seq = int(max_kcw_bn_seq(prefix) or 0)
     except Exception:
-        logger.debug("max_kcw_bn_seq unavailable; using PIMAS BN sequence only", exc_info=True)
+        logger.debug("max_kcw_bn_seq unavailable; starting KBN sequence at 1", exc_info=True)
     return format_bn(seq + 1, when)
 
 

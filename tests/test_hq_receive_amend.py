@@ -230,6 +230,25 @@ def test_amend_refuses_changing_truncated_vendor_billno_identity(memory, monkeyp
     assert e.value.code == "vendor_billno_locked"
 
 
+def test_amend_refuses_renaming_when_vendor_invoice_starts_with_bn(memory, monkeypatch):
+    """Real supplier invoices that start with BN are still new-shape (KBN ≠ PARTS9)."""
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    old = {
+        **old,
+        "pimas_billno": "BN691299999",
+        "kcw_billno": "KBN691200001",
+        "vendor_billno": "BN691299999",
+    }
+    memory._MEMORY[old["receipt_id"]] = old
+    conn = _conn_for(old, BILLNO="BN691299999", NOTENO="")
+    _wire_writer(monkeypatch, conn)
+    new = {**_amended(old, lambda ls: ls), "vendor_billno": "BN691288888"}
+    with pytest.raises(HqReceiveError) as e:
+        receive_amend.amend_vendor_receive(old, new, operator="t")
+    assert e.value.code == "vendor_billno_locked"
+
+
 def test_period_lock_setting(monkeypatch):
     live = SimpleNamespace(hq_receive_period_lock_through="2026-11-30")
     monkeypatch.setattr(receive_amend, "get_hq_receive_settings", lambda: live)
