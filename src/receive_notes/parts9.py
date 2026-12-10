@@ -157,10 +157,14 @@ def list_pickable_bills(
     site: str,
     acctno: str,
     *,
-    limit: int = 200,
+    limit: int | None = None,
     include_noted: bool = True,
 ) -> list[dict[str, Any]]:
-    """Open credit bills (CASHED N/M, unpaid, unvouchered, due remaining)."""
+    """Open credit bills (CASHED N/M, unpaid, unvouchered, due remaining).
+
+    No row cap by default — high-volume debtors must see every open bill for
+    selection. Pass ``limit`` only for bounded previews.
+    """
     acct = (acctno or "").strip()
     if not acct:
         return []
@@ -168,9 +172,10 @@ def list_pickable_bills(
     note_clause = ""
     if not include_noted:
         note_clause = "AND ISNULL(LTRIM(RTRIM(NOTENO)), '') = ''"
+    top_clause = "TOP (:lim) " if limit is not None else ""
     sql = text(
         f"""
-        SELECT TOP (:lim) {_BILL_COLS}
+        SELECT {top_clause}{_BILL_COLS}
         FROM dbo.SIMAS
         WHERE LTRIM(RTRIM(ACCTNO)) = :acctno
           AND {_OPEN_CASHED_SQL}
@@ -183,9 +188,12 @@ def list_pickable_bills(
         ORDER BY BILLDATE DESC, BILLNO DESC
         """
     )
+    params: dict[str, Any] = {"acctno": acct}
+    if limit is not None:
+        params["lim"] = int(limit)
     try:
         with eng.connect() as conn:
-            rows = conn.execute(sql, {"acctno": acct, "lim": limit}).mappings().all()
+            rows = conn.execute(sql, params).mappings().all()
     except Exception as exc:
         raise RuntimeError(format_sql_error(exc, site=site)) from exc
     return _format_bill_rows(rows)
@@ -708,7 +716,7 @@ def list_bills_for_edit(site: str, acctno: str, noteno: str) -> list[dict[str, A
     """Attached bills (attached=true) plus pickable unnoted bills for edit UI."""
     attached = list_note_bills(site, acctno, noteno)
     attached_nos = {str(b.get("BILLNO") or "").strip() for b in attached}
-    pickable = list_pickable_bills(site, acctno, include_noted=False, limit=200)
+    pickable = list_pickable_bills(site, acctno, include_noted=False)
     out: list[dict[str, Any]] = []
     for bill in attached:
         item = dict(bill)
@@ -788,7 +796,7 @@ def assess_receive_edit_gate(
 
 def debtor_summary(site: str, acctno: str) -> dict[str, Any]:
     acct = (acctno or "").strip()
-    bills = list_pickable_bills(site, acct, limit=500)
+    bills = list_pickable_bills(site, acct)
     open_amt = sum(bill_open_amount(b) for b in bills)
     notes = [
         n

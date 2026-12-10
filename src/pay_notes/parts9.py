@@ -88,15 +88,23 @@ def search_vendors(site: str, q: str, *, limit: int = 30) -> list[dict[str, Any]
     return [dict(r) for r in rows]
 
 
-def list_pickable_bills(site: str, acctno: str, *, limit: int = 200) -> list[dict[str, Any]]:
+def list_pickable_bills(
+    site: str, acctno: str, *, limit: int | None = None
+) -> list[dict[str, Any]]:
+    """Open unpaid AP bills free for a new pay note.
+
+    No row cap by default — high-volume vendors must see every open bill for
+    selection. Pass ``limit`` only for bounded previews.
+    """
     acct = (acctno or "").strip()
     if not acct:
         return []
     eng = get_site_engine(_site_key(site))
     free = not_on_live_pay_note_sql("i")
+    top_clause = "TOP (:lim) " if limit is not None else ""
     sql = text(
         f"""
-        SELECT TOP (:lim) {_BILL_COLS}
+        SELECT {top_clause}{_BILL_COLS}
         FROM dbo.PIMAS i
         WHERE LTRIM(RTRIM(i.ACCTNO)) = :acctno
           AND {free}
@@ -106,9 +114,12 @@ def list_pickable_bills(site: str, acctno: str, *, limit: int = 200) -> list[dic
         ORDER BY i.BILLDATE DESC, i.BILLNO DESC
         """
     )
+    params: dict[str, Any] = {"acctno": acct}
+    if limit is not None:
+        params["lim"] = int(limit)
     try:
         with eng.connect() as conn:
-            rows = conn.execute(sql, {"acctno": acct, "lim": limit}).mappings().all()
+            rows = conn.execute(sql, params).mappings().all()
     except Exception as exc:
         raise RuntimeError(format_sql_error(exc, site=site)) from exc
     out: list[dict[str, Any]] = []
