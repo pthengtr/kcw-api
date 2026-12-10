@@ -675,6 +675,99 @@ def test_confirm_retries_mark_confirmed_and_guards_if_supabase_still_fails(monke
     assert released == []
 
 
+def test_recover_confirming_releases_to_draft_when_parts9_missing(memory_receipts, monkeypatch):
+    from types import SimpleNamespace
+
+    from src.hq_receive import service
+
+    db = memory_receipts
+    rid = _draft(db)["receipt_id"]
+    db.update_receipt(
+        rid,
+        {
+            "vendor_billno": "ิBV6912000006",
+            "vendor_bill_date": "2026-12-10",
+            "net": 1565.41,
+            "bill_net": 1565.41,
+            "lines": [
+                {"bcode": "11056440", "qty": 2, "status": "ok"},
+                {"bcode": "11051817", "qty": 2, "status": "ok"},
+                {"bcode": "13052366", "qty": 2, "status": "ok"},
+            ],
+        },
+    )
+    # Simulate stuck confirm claim without going through live write_enabled guards.
+    row = db.get_receipt(rid)
+    row["status"] = "confirming"
+    db._MEMORY[rid] = row
+
+    monkeypatch.setattr(service, "get_hq_receive_settings", lambda: SimpleNamespace(write_enabled=True))
+    monkeypatch.setattr(
+        "src.hq_receive.writers.receive_pimas.find_posted_vendor_receive",
+        lambda *a, **k: None,
+    )
+    out = service.recover_confirming_receipt(rid, actor="tester")
+    assert out["action"] == "released_to_draft"
+    saved = db.get_receipt(rid)
+    assert saved["status"] == "draft"
+    assert saved["vendor_billno"] == "BV6912000006"
+    assert saved["pimas_billno"] is None
+
+
+def test_recover_confirming_syncs_when_parts9_already_posted(memory_receipts, monkeypatch):
+    from types import SimpleNamespace
+
+    from src.hq_receive import service
+
+    db = memory_receipts
+    rid = _draft(db)["receipt_id"]
+    db.update_receipt(
+        rid,
+        {
+            "vendor_billno": "BV6912000006",
+            "vendor_bill_date": "2026-12-10",
+            "lines": [{"bcode": "11056440", "qty": 2, "status": "ok"}],
+        },
+    )
+    row = db.get_receipt(rid)
+    row["status"] = "confirming"
+    db._MEMORY[rid] = row
+    monkeypatch.setattr(service, "get_hq_receive_settings", lambda: SimpleNamespace(write_enabled=True))
+    monkeypatch.setattr(
+        "src.hq_receive.writers.receive_pimas.find_posted_vendor_receive",
+        lambda *a, **k: {"pimas_billno": "BV6912000006", "acctno": "7MSC", "aftertax": 1565.41},
+    )
+    out = service.recover_confirming_receipt(rid, actor="tester")
+    assert out["action"] == "synced_confirmed"
+    saved = db.get_receipt(rid)
+    assert saved["status"] == "confirmed"
+    assert saved["pimas_billno"] == "BV6912000006"
+    assert str(saved.get("kcw_billno") or "").startswith("BN")
+
+
+def test_recover_confirming_refuses_amend_claim(memory_receipts):
+    from src.hq_receive import service
+
+    db = memory_receipts
+    rid = _draft(db)["receipt_id"]
+    db.mark_confirmed(rid, kcw_billno="BN1", pimas_billno="BV1", actor="t", dry_run=False)
+    # Simulate amend claim left confirming while confirmed_at remains.
+    row = db.get_receipt(rid)
+    row["status"] = "confirming"
+    db._MEMORY[rid] = row
+    with pytest.raises(HqReceiveError) as exc:
+        service.recover_confirming_receipt(rid, actor="tester")
+    assert exc.value.code == "amend_confirming"
+    assert db.get_receipt(rid)["status"] == "confirming"
+
+
+def test_ui_has_recover_confirming_controls():
+    html = page(user_name="x", write_enabled=True)
+    assert 'id="hdRecover"' in html
+    assert "กู้บิลค้างยืนยัน" in html
+    assert "/recover" in html or "recoverConfirming" in html
+
+
 def test_post_vendor_receive_updates_icmas_vendor_with_costlast(monkeypatch):
     """Confirm stamps ICMAS.VENDOR from the bill creditor, same as COSTLAST."""
     from contextlib import contextmanager
