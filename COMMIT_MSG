@@ -1,5 +1,4 @@
-fix(hq-receive): recover stuck confirming receipts without double-post
+support: add resume button for draft bills in HQ receive history
 
-Allow staff to unstick confirm claims by checking PARTS9 first—sync overlay
-if the bill exists, otherwise release to draft—and strip junk prefixes from
-vendor bill numbers.
+Draft receipts could only be viewed, so operators canceled and re-keyed.
+Expose ทำรายการต่อ (history list + detail) via resumeDraft() for draft/dry_run only.

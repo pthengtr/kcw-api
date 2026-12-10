@@ -483,6 +483,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
     <div id="hdReturns" style="margin-top:12px;font-size:13px"></div>
     <div id="hdAmendLog" style="margin-top:12px;font-size:13px"></div>
     <div class="bar" style="margin-top:12px;justify-content:flex-end">
+      <button type="button" id="hdResume" hidden>ทำรายการต่อ</button>
       <button type="button" id="hdReturn" hidden>คืนสินค้า</button>
       <button type="button" id="hdAmend" hidden>แก้ไขบิล</button>
       <button type="button" id="hdRecover" hidden>กู้บิลค้างยืนยัน</button>
@@ -2626,6 +2627,7 @@ function renderHistory(){
     const tr = document.createElement('tr');
     const canceled = r.status === 'canceled';
     const cancelable = r.status === 'draft' || r.status === 'dry_run';
+    const resumable = cancelable;
     /* Confirm-stuck has no PARTS9 bill yet; amend-stuck keeps pimas_billno from the original confirm. */
     const recoverable = r.status === 'confirming' && !String(r.pimas_billno || '').trim();
     const label = histVendorBillNo(r) || histBillNo(r) || r.short_id || r.receipt_id;
@@ -2637,10 +2639,13 @@ function renderHistory(){
       <td class="num">${money(r.net)}</td>
       <td><span class="chip ${chip}">${esc(histStatusLabel(r.status))}</span></td>
       <td><div class="acts"><button type="button" class="ghost" data-view>ดู</button>
+        ${resumable ? '<button type="button" data-resume>ทำรายการต่อ</button>' : ''}
         ${canceled ? '' : '<button type="button" class="ghost" data-bc>บาร์โค้ด</button>'}
         ${recoverable ? '<button type="button" data-recover>กู้บิล</button>' : ''}
         ${cancelable ? '<button type="button" class="danger" data-cancel>ยกเลิกบิล</button>' : ''}</div></td>`;
     tr.querySelector('[data-view]').onclick = (e)=>{ e.stopPropagation(); openHistoryDetail(r).catch(err=> showBanner(err.message||String(err), true)); };
+    const resumeBtn = tr.querySelector('[data-resume]');
+    if(resumeBtn) resumeBtn.onclick = (e)=>{ e.stopPropagation(); resumeDraft(r.receipt_id).catch(err=> showBanner(err.message||String(err), true)); };
     const recoverBtn = tr.querySelector('[data-recover]');
     if(recoverBtn) recoverBtn.onclick = (e)=>{ e.stopPropagation(); recoverConfirming(r.receipt_id).catch(err=> showBanner(err.message||String(err), true)); };
     const cancelBtn = tr.querySelector('[data-cancel]');
@@ -2885,12 +2890,17 @@ async function openHistoryDetail(r){
   const data = await api('/receipts/' + encodeURIComponent(r.receipt_id) + '/detail');
   const h = data.receipt || {};
   const confirmed = h.status === 'confirmed';
+  const resumable = h.status === 'draft' || h.status === 'dry_run';
   el('hdTitle').textContent = 'รายละเอียดบิลรับสินค้า ' + (histBillNo(h) || histBillNo(r) || h.short_id || '');
   el('hdNote').textContent = confirmed
     ? 'บิลที่ยืนยันรับเข้าแล้ว — การดูไม่เปลี่ยนแปลงสต็อก PO ทุน หรือเจ้าหนี้ · กด "แก้ไขบิล" เพื่อแก้ไข หรือ "คืนสินค้า" เพื่อตัดสต็อก+ใบลดหนี้ (ไม่แก้บิลเดิม)'
     : (data.can_recover
       ? 'บิลค้างสถานะกำลังยืนยัน — กด "กู้บิลค้างยืนยัน" เพื่อตรวจ PARTS9 แล้วปลดเป็นร่างหรือซิงค์รับเข้า (ไม่ซ้ำสต็อก/เจ้าหนี้)'
-      : 'ดูอย่างเดียว — ไม่เปลี่ยนแปลงสต็อก PO ทุน หรือเจ้าหนี้');
+      : (resumable
+        ? 'บิลร่าง — กด "ทำรายการต่อ" เพื่อกลับไปคีย์และยืนยันบิลเดิม (ไม่สร้างบิลใหม่)'
+        : 'ดูอย่างเดียว — ไม่เปลี่ยนแปลงสต็อก PO ทุน หรือเจ้าหนี้'));
+  el('hdResume').hidden = !resumable;
+  el('hdResume').onclick = ()=> resumeDraft(h.receipt_id || r.receipt_id).catch(err=> showBanner(err.message||String(err), true));
   el('hdAmend').hidden = !data.can_amend;
   el('hdAmend').onclick = ()=> startAmend(h.receipt_id || r.receipt_id).catch(err=> showBanner(err.message||String(err), true));
   el('hdRecover').hidden = !data.can_recover;

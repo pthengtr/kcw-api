@@ -400,6 +400,10 @@ def test_history_ui_has_table_search_sort_and_view():
         "/detail",
         "data-bc",
         "data-cancel",
+        "data-resume",
+        'id="hdResume"',
+        "ทำรายการต่อ",
+        "resumeDraft(",
     ):
         assert token in _HTML
 
