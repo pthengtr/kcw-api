@@ -1139,6 +1139,21 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
         rid, body={**new_body, "header_discounts": head.get("header_discounts")},
         lines=lines, audit=audit, actor=actor, billno=str(result.get("pimas_billno") or ""),
     )
+    # Best-effort: keep VAT invoice/receipt files when date or cash/credit changes.
+    try:
+        from src.hq_receive.vat_evidence import rekey_vat_evidence_after_amend
+
+        rekey_vat_evidence_after_amend(
+            old_receipt=old,
+            new_receipt=new_receipt,
+            pimas_billno=str(result.get("pimas_billno") or ""),
+        )
+    except Exception:
+        logger.warning(
+            "vat evidence rekey after amend failed for %s",
+            result.get("pimas_billno"),
+            exc_info=True,
+        )
     warnings = list(result.get("warnings") or [])
     for c in result.get("cost_changes") or []:
         warnings.append(
