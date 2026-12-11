@@ -133,6 +133,10 @@ dialog h3{margin:0 0 10px;font-size:16px}
 .hist-wrap th .sort-arrow{display:inline-block;min-width:1em;margin-left:3px;color:#1d4ed8}
 .hist-wrap td .acts{display:flex;gap:6px;justify-content:flex-end;white-space:nowrap}
 .hist-wrap td .acts button{padding:5px 10px;font-size:12px}
+.hist-pager{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:10px}
+.hist-pager .pager{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+.hist-pager .pager button{padding:5px 10px;font-size:12px;min-width:2.1rem}
+.hist-pager .pager button.on{border-color:var(--bronze,#b45309);color:var(--bronze,#b45309);font-weight:700}
 .hist-dlg{max-width:min(78rem,calc(100% - 24px))}
 .hist-dlg table{font-size:12px}
 .amend-log details{margin-top:8px;padding:8px 10px;border:1px solid var(--line,#ddd);border-radius:8px;background:#fff}
@@ -466,6 +470,10 @@ dialog h3{margin:0 0 10px;font-size:16px}
         </table>
       </div>
       <div id="historyEmpty" class="meta" hidden>ยังไม่มีประวัติ</div>
+      <div class="hist-pager" id="historyPager" hidden>
+        <span id="historyPageInfo" class="meta" style="margin:0"></span>
+        <div class="pager" id="historyPagerBtns"></div>
+      </div>
     </div>
   </section>
   <dialog id="historyDlg" class="hist-dlg">
@@ -2587,7 +2595,11 @@ function renderStickerJobs(){
 
 const HIST_STATUS = {draft:'ร่าง', dry_run:'ร่าง (ทดสอบ)', confirming:'กำลังยืนยัน', confirmed:'รับเข้าแล้ว', canceled:'ยกเลิก'};
 const STORE_STATUS = {none:'ไม่ต้องจัดเก็บ', waiting:'รอจัดเก็บ', partial:'จัดเก็บบางส่วน', done:'จัดเก็บแล้ว'};
-const histState = {rows: [], loadedQ: '', sort: {key: 'date', dir: 'desc'}};
+const HIST_PAGE_SIZE = 30;
+const histState = {
+  rows: [], loadedQ: '', page: 1, pageSize: HIST_PAGE_SIZE, total: 0,
+  sort: {key: 'date', dir: 'desc'}
+};
 let histSearchTimer = null;
 const HIST_SORT_VAL = {
   date: r => histDate(r),
@@ -2597,6 +2609,50 @@ const HIST_SORT_VAL = {
   net: r => Number(r.net || 0),
   status: r => histStatusLabel(r.status),
 };
+function histPageItems(page, pages){
+  if(pages <= 1) return [1];
+  if(pages <= 7) return [...Array(pages)].map((_, i) => i + 1);
+  const items = [1];
+  const start = Math.max(2, page - 1);
+  const end = Math.min(pages - 1, page + 1);
+  if(start > 2) items.push('…');
+  for(let i = start; i <= end; i++) items.push(i);
+  if(end < pages - 1) items.push('…');
+  items.push(pages);
+  return items;
+}
+function renderHistoryPager(){
+  const pager = el('historyPager');
+  const btns = el('historyPagerBtns');
+  const info = el('historyPageInfo');
+  const total = Number(histState.total || 0);
+  const size = Number(histState.pageSize || HIST_PAGE_SIZE);
+  const pages = Math.max(1, Math.ceil(total / size) || 1);
+  if(histState.page > pages) histState.page = pages;
+  if(histState.page < 1) histState.page = 1;
+  const page = histState.page;
+  const from = total ? (page - 1) * size + 1 : 0;
+  const to = Math.min(page * size, total);
+  info.textContent = total
+    ? `แสดง ${from}-${to} จาก ${total} รายการ · หน้า ${page}/${pages}`
+    : '0 รายการ';
+  pager.hidden = total <= 0;
+  const prev = `<button type="button" class="ghost" data-p="${page-1}" ${page<=1?'disabled':''}>ก่อนหน้า</button>`;
+  const next = `<button type="button" class="ghost" data-p="${page+1}" ${page>=pages?'disabled':''}>ถัดไป</button>`;
+  const nums = histPageItems(page, pages).map(n => n === '…'
+    ? `<span style="padding:0 .2rem;color:var(--muted)">…</span>`
+    : `<button type="button" class="ghost ${n===page?'on':''}" data-p="${n}">${n}</button>`
+  ).join('');
+  btns.innerHTML = prev + nums + next;
+  btns.querySelectorAll('button[data-p]').forEach(btn=>{
+    btn.onclick = ()=>{
+      const p = Number(btn.dataset.p);
+      if(p >= 1 && p <= pages && p !== histState.page){
+        loadHistory({page: p}).catch(e=> showBanner(e.message, true));
+      }
+    };
+  });
+}
 function histStatusLabel(s){ return HIST_STATUS[s] || s || '-'; }
 function histBillNo(r){
   // เลข BN column: prefer Supabase kcw_billno (KBN… / legacy BN…) over PARTS9 BILLNO.
@@ -2647,7 +2703,10 @@ function renderHistory(){
   histSortHeaders();
   const rows = histVisibleRows();
   el('historyEmpty').hidden = rows.length > 0;
-  el('historyEmpty').textContent = histState.rows.length ? 'ไม่พบรายการที่ค้นหา' : 'ยังไม่มีประวัติ';
+  el('historyEmpty').textContent = histState.total || histState.rows.length
+    ? 'ไม่พบรายการที่ค้นหา'
+    : 'ยังไม่มีประวัติ';
+  renderHistoryPager();
   rows.forEach(r=>{
     const tr = document.createElement('tr');
     const canceled = r.status === 'canceled';
@@ -2705,19 +2764,29 @@ function renderHistory(){
     box.appendChild(tr);
   });
 }
-async function loadHistory(){
+async function loadHistory({page} = {}){
   const q = (el('historyQ').value || '').trim();
-  /* Empty q = recent 100 only (fast). Non-empty q searches the full receipts table. */
-  const url = '/history?limit=100' + (q ? '&q=' + encodeURIComponent(q) : '');
-  const data = await api(url);
+  if(page != null) histState.page = Math.max(1, Number(page) || 1);
+  const params = new URLSearchParams({
+    page: String(histState.page),
+    page_size: String(HIST_PAGE_SIZE),
+  });
+  /* Empty q = newest page only. Non-empty q searches the full receipts table. */
+  if(q) params.set('q', q);
+  const data = await api('/history?' + params.toString());
   histState.rows = data.receipts || [];
   histState.loadedQ = q.toLowerCase();
+  histState.total = Number(data.total || 0);
+  histState.page = Number(data.page || histState.page) || 1;
+  histState.pageSize = Number(data.page_size || HIST_PAGE_SIZE) || HIST_PAGE_SIZE;
   renderHistory();
 }
 function scheduleHistorySearch(){
+  /* New search / filter always restarts at page 1. */
+  histState.page = 1;
   renderHistory();
   clearTimeout(histSearchTimer);
-  histSearchTimer = setTimeout(()=> loadHistory().catch(e=> showBanner(e.message, true)), 300);
+  histSearchTimer = setTimeout(()=> loadHistory({page: 1}).catch(e=> showBanner(e.message, true)), 300);
 }
 function histQty(n){ return Number(n||0).toLocaleString('th-TH',{maximumFractionDigits:4}); }
 function histLineDiscount(ln){

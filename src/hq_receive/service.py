@@ -497,8 +497,16 @@ def cancel_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
     return {"receipt": db.cancel_receipt(receipt_id, actor=actor)}
 
 
-def history_payload(*, limit: int = 40, q: str = "") -> dict[str, Any]:
-    return {"receipts": db.list_history(limit=limit, q=q)}
+def history_payload(
+    *,
+    page: int = 1,
+    page_size: int | None = None,
+    limit: int | None = None,
+    q: str = "",
+) -> dict[str, Any]:
+    """Paginated history tab payload. ``limit`` is accepted as an alias for ``page_size``."""
+    size = page_size if page_size is not None else (limit if limit is not None else 30)
+    return db.list_history_page(page=page, page_size=size, q=q)
 
 
 def history_detail_payload(receipt_id: str) -> dict[str, Any]:

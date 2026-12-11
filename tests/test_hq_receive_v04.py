@@ -404,16 +404,22 @@ def test_history_ui_has_table_search_sort_and_view():
         'id="hdResume"',
         "ทำรายการต่อ",
         "resumeDraft(",
-        # Search must hit the DB (not only the recent client window).
-        "&q=",
+        # Search must hit the DB (not only the open page).
+        "params.set('q'",
         "scheduleHistorySearch",
         "histState.loadedQ",
+        # Server-side pagination (30 / page).
+        "HIST_PAGE_SIZE = 30",
+        'id="historyPager"',
+        "renderHistoryPager",
+        "loadHistory({page:",
+        "histState.page = 1",
     ):
         assert token in _HTML
 
 
 def test_list_history_search_finds_older_than_recent_window(monkeypatch):
-    """History tab loads a recent limit; ``q`` must still find older receipts."""
+    """History tab loads a recent page; ``q`` must still find older receipts."""
     from src.hq_receive import db
 
     monkeypatch.setattr(db, "_use_memory", lambda: True)
@@ -462,6 +468,52 @@ def test_list_history_search_finds_older_than_recent_window(monkeypatch):
 
     payload = service.history_payload(limit=100, q="INV-OLD")
     assert [r["receipt_id"] for r in payload["receipts"]] == ["r-old"]
+    assert payload["total"] == 1
+    assert payload["page"] == 1
+    assert payload["page_size"] == 100
+    db._MEMORY.clear()
+
+
+def test_list_history_page_paginates_newest_first(monkeypatch):
+    from src.hq_receive import db
+
+    monkeypatch.setattr(db, "_use_memory", lambda: True)
+    db._MEMORY.clear()
+    for i in range(75):
+        rid = f"r-{i:03d}"
+        db._MEMORY[rid] = {
+            "receipt_id": rid,
+            "short_id": f"S{i:03d}",
+            "status": "confirmed",
+            "vendor_acctno": "V1",
+            "vendor_name": "Vendor",
+            "vendor_billno": f"INV-{i:03d}",
+            "kcw_billno": f"KBN{i:09d}",
+            "pimas_billno": f"KBN{i:09d}",
+            "updated_at": f"2026-12-{(i % 28) + 1:02d}T12:00:00+00:00",
+            "net": i,
+        }
+    page1 = db.list_history_page(page=1, page_size=30)
+    page2 = db.list_history_page(page=2, page_size=30)
+    page3 = db.list_history_page(page=3, page_size=30)
+    assert page1["total"] == 75
+    assert page1["page"] == 1
+    assert page1["page_size"] == 30
+    assert len(page1["receipts"]) == 30
+    assert len(page2["receipts"]) == 30
+    assert len(page3["receipts"]) == 15
+    assert page1["receipts"][0]["receipt_id"] != page2["receipts"][0]["receipt_id"]
+    # Newest first across page boundaries (no overlap).
+    ids1 = {r["receipt_id"] for r in page1["receipts"]}
+    ids2 = {r["receipt_id"] for r in page2["receipts"]}
+    assert not (ids1 & ids2)
+    assert page1["receipts"][0]["updated_at"] >= page1["receipts"][-1]["updated_at"]
+    assert page1["receipts"][-1]["updated_at"] >= page2["receipts"][0]["updated_at"]
+
+    searched = service.history_payload(page=1, page_size=30, q="INV-010")
+    assert searched["total"] == 1
+    assert searched["page"] == 1
+    assert [r["receipt_id"] for r in searched["receipts"]] == ["r-010"]
     db._MEMORY.clear()
 
 
