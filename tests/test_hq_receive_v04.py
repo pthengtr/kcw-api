@@ -404,8 +404,65 @@ def test_history_ui_has_table_search_sort_and_view():
         'id="hdResume"',
         "ทำรายการต่อ",
         "resumeDraft(",
+        # Search must hit the DB (not only the recent client window).
+        "&q=",
+        "scheduleHistorySearch",
+        "histState.loadedQ",
     ):
         assert token in _HTML
+
+
+def test_list_history_search_finds_older_than_recent_window(monkeypatch):
+    """History tab loads a recent limit; ``q`` must still find older receipts."""
+    from src.hq_receive import db
+
+    monkeypatch.setattr(db, "_use_memory", lambda: True)
+    db._MEMORY.clear()
+    # 120 newest rows without the target bill no, then an older match.
+    for i in range(120):
+        rid = f"r-new-{i:03d}"
+        db._MEMORY[rid] = {
+            "receipt_id": rid,
+            "short_id": rid[-8:].upper(),
+            "status": "confirmed",
+            "vendor_acctno": "V1",
+            "vendor_name": "Vendor",
+            "vendor_billno": f"INV-NEW-{i:03d}",
+            "kcw_billno": f"KBN6912{i:05d}",
+            "pimas_billno": f"KBN6912{i:05d}",
+            "updated_at": f"2026-12-11T{i % 24:02d}:00:00+00:00",
+            "net": 100,
+        }
+    db._MEMORY["r-old"] = {
+        "receipt_id": "r-old",
+        "short_id": "OLD00001",
+        "status": "confirmed",
+        "vendor_acctno": "V9",
+        "vendor_name": "Old Vendor",
+        "vendor_billno": "INV-OLD-6DAYS",
+        "kcw_billno": "KBN691100999",
+        "pimas_billno": "KBN691100999",
+        "updated_at": "2026-12-05T08:00:00+00:00",
+        "net": 250,
+    }
+    recent = db.list_history(limit=100)
+    assert len(recent) == 100
+    assert all(r["vendor_billno"] != "INV-OLD-6DAYS" for r in recent)
+
+    found = db.list_history(limit=100, q="INV-OLD-6DAYS")
+    assert [r["receipt_id"] for r in found] == ["r-old"]
+
+    by_bn = db.list_history(limit=100, q="KBN691100999")
+    assert [r["receipt_id"] for r in by_bn] == ["r-old"]
+
+    # Thai status label maps to confirmed; widen limit so older confirmed rows are included.
+    by_status = db.list_history(limit=200, q="รับเข้าแล้ว")
+    assert any(r["receipt_id"] == "r-old" for r in by_status)
+    assert all(r["status"] == "confirmed" for r in by_status)
+
+    payload = service.history_payload(limit=100, q="INV-OLD")
+    assert [r["receipt_id"] for r in payload["receipts"]] == ["r-old"]
+    db._MEMORY.clear()
 
 
 def test_closed_putaway_receipt_leaves_backlog_without_fake_logs():

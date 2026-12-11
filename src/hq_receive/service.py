@@ -497,8 +497,8 @@ def cancel_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
     return {"receipt": db.cancel_receipt(receipt_id, actor=actor)}
 
 
-def history_payload(*, limit: int = 40) -> dict[str, Any]:
-    return {"receipts": db.list_history(limit=limit)}
+def history_payload(*, limit: int = 40, q: str = "") -> dict[str, Any]:
+    return {"receipts": db.list_history(limit=limit, q=q)}
 
 
 def history_detail_payload(receipt_id: str) -> dict[str, Any]:

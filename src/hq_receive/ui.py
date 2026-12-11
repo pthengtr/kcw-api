@@ -2587,7 +2587,8 @@ function renderStickerJobs(){
 
 const HIST_STATUS = {draft:'ร่าง', dry_run:'ร่าง (ทดสอบ)', confirming:'กำลังยืนยัน', confirmed:'รับเข้าแล้ว', canceled:'ยกเลิก'};
 const STORE_STATUS = {none:'ไม่ต้องจัดเก็บ', waiting:'รอจัดเก็บ', partial:'จัดเก็บบางส่วน', done:'จัดเก็บแล้ว'};
-const histState = {rows: [], sort: {key: 'date', dir: 'desc'}};
+const histState = {rows: [], loadedQ: '', sort: {key: 'date', dir: 'desc'}};
+let histSearchTimer = null;
 const HIST_SORT_VAL = {
   date: r => histDate(r),
   bill: r => histBillNo(r),
@@ -2612,7 +2613,8 @@ function histCmp(a, b){ return a < b ? -1 : (a > b ? 1 : 0); }
 function histVisibleRows(){
   const q = (el('historyQ').value || '').trim().toLowerCase();
   let rows = histState.rows.slice();
-  if(q){
+  /* Client filter only while typing before the DB search returns (debounce). */
+  if(q && q !== histState.loadedQ){
     rows = rows.filter(r => [
       histVendorBillNo(r), histBillNo(r), r.vendor_billno, r.vendor_acctno, r.vendor_name,
       histStatusLabel(r.status), r.status, isoToDmy(histDate(r)), r.short_id, money(r.net)
@@ -2704,9 +2706,18 @@ function renderHistory(){
   });
 }
 async function loadHistory(){
-  const data = await api('/history?limit=100');
+  const q = (el('historyQ').value || '').trim();
+  /* Empty q = recent 100 only (fast). Non-empty q searches the full receipts table. */
+  const url = '/history?limit=100' + (q ? '&q=' + encodeURIComponent(q) : '');
+  const data = await api(url);
   histState.rows = data.receipts || [];
+  histState.loadedQ = q.toLowerCase();
   renderHistory();
+}
+function scheduleHistorySearch(){
+  renderHistory();
+  clearTimeout(histSearchTimer);
+  histSearchTimer = setTimeout(()=> loadHistory().catch(e=> showBanner(e.message, true)), 300);
 }
 function histQty(n){ return Number(n||0).toLocaleString('th-TH',{maximumFractionDigits:4}); }
 function histLineDiscount(ln){
@@ -3021,7 +3032,7 @@ el('stickerSelAll').onchange = (e)=>{
   renderStickerLines();
 };
 el('btnHistory').onclick = ()=> loadHistory().catch(e=> showBanner(e.message, true));
-el('historyQ').addEventListener('input', renderHistory);
+el('historyQ').addEventListener('input', scheduleHistorySearch);
 el('stickerQ').addEventListener('input', ()=>{ renderStickerPending(); renderStickerJobs(); });
 document.querySelectorAll('#historyTable th[data-sort]').forEach(th=>{
   th.onclick = ()=> histSetSort(th.dataset.sort);
