@@ -1,0 +1,230 @@
+"""Soft-unlock confirmed bills + admin/exec gate + legacy adopt helpers."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from src.hq_receive import access, db, db_v2, service
+from src.hq_receive.guards import HqReceiveError
+from src.hq_receive.legacy_adopt import adopt_legacy_pimas
+
+
+@pytest.fixture
+def memory(monkeypatch):
+    monkeypatch.setattr(db, "_use_memory", lambda: True)
+    monkeypatch.setattr(db_v2, "_use_memory", lambda: True)
+    cfg = SimpleNamespace(
+        write_enabled=False,
+        hq_receive_require_supabase=False,
+        hq_receive_period_lock_through="",
+    )
+    monkeypatch.setattr(service, "get_hq_receive_settings", lambda: cfg)
+    monkeypatch.setattr(db_v2, "get_hq_receive_settings", lambda: cfg)
+    db._MEMORY.clear()
+    db_v2._MEMORY_AMENDMENTS.clear()
+    yield db
+    db._MEMORY.clear()
+    db_v2._MEMORY_AMENDMENTS.clear()
+
+
+def _payload(**over: Any) -> dict[str, Any]:
+    base = {
+        "vendor_acctno": "V1",
+        "vendor_name": "Vendor One",
+        "vendor_billno": "INV-1",
+        "vendor_bill_date": "2026-12-01",
+        "receive_date": "2026-12-01",
+        "vat_mode": "inclusive",
+        "doc_type": "tax_invoice",
+        "bill_net": 107.0,
+        "lines": [
+            {
+                "bcode": "A1",
+                "descr": "alpha",
+                "ui": "ชิ้น",
+                "bill_qty": 1,
+                "received_qty": 1,
+                "entry_mode": "price",
+                "bill_price": 107,
+            },
+        ],
+    }
+    base.update(over)
+    return base
+
+
+def _confirmed(memory) -> dict[str, Any]:
+    rid = service.create_draft(_payload(), actor="tester")["receipt_id"]
+    memory.mark_confirmed(
+        rid, kcw_billno="BN691200099", pimas_billno="BN691200099", actor="tester", dry_run=False
+    )
+    return memory.get_receipt(rid)
+
+
+def test_access_admin_exec_only(monkeypatch):
+    groups = {"Uadmin": "admin", "Uexec": " EXEC ", "Ustaff": "staff"}
+
+    def fake_access(engine, uid):
+        return {"access_group": groups.get(uid, "")}
+
+    monkeypatch.setattr("src.access.helper.get_line_access", fake_access)
+    monkeypatch.setattr("src.db.engine.get_engine", lambda: object())
+    assert access.can_unlock_receipt("Uadmin") is True
+    assert access.can_unlock_receipt("Uexec") is True
+    assert access.can_unlock_receipt("Ustaff") is False
+    assert access.can_unlock_receipt("tailscale") is False
+    assert access.can_unlock_receipt("lan") is False
+    assert access.can_adopt_legacy_bill("Uadmin") is True
+    assert access.can_adopt_legacy_bill("Ustaff") is False
+
+
+def test_unlock_lock_roundtrip(memory):
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    out = service.unlock_receipt(rid, actor="boss", reason="คีย์ผิด")
+    assert out["unlocked"] is True
+    row = memory.get_receipt(rid)
+    assert row["status"] == "editing"
+    assert row["unlocked_by"] == "boss"
+    assert row["unlock_reason"] == "คีย์ผิด"
+    assert row["pimas_billno"] == "BN691200099"
+    assert row["confirmed_at"]
+    locked = service.lock_receipt(rid, actor="boss")
+    assert locked["locked"] is True
+    assert memory.get_receipt(rid)["status"] == "confirmed"
+
+
+def test_confirm_refuses_editing(memory):
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    service.unlock_receipt(rid, actor="boss", reason="x")
+    with pytest.raises(HqReceiveError) as e:
+        service.confirm_receipt(rid, actor="t")
+    assert e.value.code == "use_amend"
+
+
+def test_cancel_refuses_editing(memory):
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    service.unlock_receipt(rid, actor="boss", reason="x")
+    with pytest.raises(HqReceiveError) as e:
+        service.cancel_receipt(rid, actor="t")
+    assert e.value.code == "not_cancelable"
+
+
+def test_history_detail_flags(memory):
+    old = _confirmed(memory)
+    detail = service.history_detail_payload(old["receipt_id"])
+    assert detail["can_unlock"] is True
+    assert detail["can_amend"] is False
+    assert detail["can_resume_edit"] is False
+    service.unlock_receipt(old["receipt_id"], actor="boss", reason="x")
+    detail = service.history_detail_payload(old["receipt_id"])
+    assert detail["can_unlock"] is False
+    assert detail["can_resume_edit"] is True
+    assert detail["can_lock"] is True
+    assert detail["unlock_reason"] == "x"
+
+
+def test_save_draft_while_editing(memory):
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    service.unlock_receipt(rid, actor="boss", reason="x")
+    saved = service.save_draft(
+        rid,
+        {
+            "vendor_acctno": "V1",
+            "vendor_billno": "INV-1",
+            "vendor_bill_date": "2026-12-01",
+            "receive_date": "2026-12-01",
+            "vat_mode": "inclusive",
+            "doc_type": "tax_invoice",
+            "bill_net": 214.0,
+            "lines": [
+                {
+                    "bcode": "A1",
+                    "descr": "alpha",
+                    "ui": "ชิ้น",
+                    "bill_qty": 2,
+                    "received_qty": 2,
+                    "entry_mode": "price",
+                    "bill_price": 107,
+                },
+            ],
+        },
+        actor="staff",
+    )
+    assert saved["status"] == "editing"
+    assert float(saved["net"]) == pytest.approx(214.0)
+
+
+def test_adopt_maps_pimas_pidet(memory, monkeypatch):
+    header = {
+        "BILLNO": "V69120999",
+        "ACCTNO": "7VP",
+        "ACCTNAME": "Vendor",
+        "NOTENO": "INV-LEGACY-1",
+        "BOOKNO": "1",
+        "JOURMODE": "2",
+        "CASHED": "N",
+        "CANCELED": "N",
+        "BILLTYPE": "1",
+        "BILLDATE": "2026-12-01",
+        "BEFORETAX": 100.0,
+        "TAX": 0.0,
+        "AFTERTAX": 100.0,
+        "DISCOUNT": 0.0,
+        "VAT": 0.0,
+        "PO": "HP6912-1",
+        "RE": "เมย์",
+        "SALE": "เมย์",
+    }
+    lines = [
+        {
+            "LINE": 10,
+            "BCODE": "15011657",
+            "DETAIL": "item",
+            "QTY": 2.0,
+            "UI": "ชิ้น",
+            "MTP": 1.0,
+            "PRICE": 50.0,
+            "AMOUNT": 100.0,
+            "CANCELED": "N",
+        }
+    ]
+
+    class _Conn:
+        def execute(self, *a, **k):
+            sql = str(a[0]) if a else ""
+            if "FROM dbo.PIMAS" in sql:
+                return SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: header))
+            if "FROM dbo.PIDET" in sql:
+                return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: lines))
+            raise AssertionError(sql)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(
+        "src.hq_receive.legacy_adopt.writer_engine_for_branch",
+        lambda branch: SimpleNamespace(connect=lambda: _Conn()),
+    )
+    monkeypatch.setattr("src.hq_receive.legacy_adopt._overlay_pimas_keys", lambda: set())
+    monkeypatch.setattr("src.hq_receive.legacy_adopt._find_overlay_by_pimas", lambda bn: None)
+    monkeypatch.setattr(db_v2, "max_kcw_bn_seq", lambda prefix: 0)
+
+    out = adopt_legacy_pimas("V69120999", actor="admin")
+    receipt = out["receipt"]
+    assert receipt["status"] == "confirmed"
+    assert receipt["pimas_billno"] == "V69120999"
+    assert str(receipt["kcw_billno"]).startswith("KBN")
+    assert receipt["vendor_acctno"] == "7VP"
+    assert receipt["vat_mode"] == "non_vat"
+    assert len(receipt["lines"]) == 1
+    assert receipt["lines"][0]["bcode"] == "15011657"

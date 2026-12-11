@@ -310,7 +310,8 @@ def undo_putaway(*, receipt_id: str, line_nos: list[int], reason: str, undone_by
         raise HqReceiveError("bad_line", "ไม่ได้เลือกรายการที่จะยกเลิกการจัดเก็บ")
     rid = str(receipt_id or "").strip()
     receipt = db.get_receipt(rid)
-    if str(receipt.get("status") or "") != "confirmed":
+    # Allow undo while soft-unlocked (editing) so staff can clear putaway before amend save.
+    if str(receipt.get("status") or "") not in {"confirmed", "editing"}:
         raise HqReceiveError(
             "not_confirmed", "ยกเลิกการจัดเก็บได้เฉพาะบิลที่รับเข้าแล้ว (และไม่อยู่ระหว่างบันทึกการแก้ไข)"
         )

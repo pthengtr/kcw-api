@@ -572,16 +572,23 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
         amendments = []
     status = str(receipt.get("status") or "")
     confirmed = status == "confirmed"
+    editing = status == "editing"
     can_return = confirmed and any(float(ln.get("returnable_qty") or 0) > qty_tolerance() for ln in lines)
     can_recover = status == "confirming" and not receipt.get("confirmed_at")
+    # Unlock is the only edit entry for committed bills (admin/exec). After unlock,
+    # staff resume key-in and save via amend. Direct can_amend on confirmed is false.
     return {
         "receipt": receipt,
         "lines": lines,
         "amendments": amendments,
         "returns": returns,
-        "can_amend": confirmed,
+        "can_amend": False,
+        "can_unlock": confirmed and bool(str(receipt.get("pimas_billno") or "").strip()),
+        "can_resume_edit": editing,
+        "can_lock": editing,
         "can_return": can_return,
         "can_recover": can_recover,
+        "unlock_reason": receipt.get("unlock_reason"),
     }
 
 
@@ -754,6 +761,11 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
                 "warnings": [recovered.get("message") or "กู้บิลจากสถานะกำลังยืนยันแล้ว"],
             }
         receipt = recovered["receipt"]
+    if str(receipt.get("status") or "") == "editing":
+        raise HqReceiveError(
+            "use_amend",
+            "บิลนี้ปลดล็อกแก้ไขแล้ว — กดบันทึกการแก้ไขบิล (ไม่ใช่ยืนยันรับเข้าใหม่)",
+        )
     if receipt.get("status") not in {"draft", "dry_run"}:
         raise HqReceiveError("already_confirmed", "ใบรับนี้ยืนยันแล้ว")
 
@@ -1046,11 +1058,41 @@ def _sticker_totals(lines: list[dict[str, Any]]) -> dict[str, float]:
     return out
 
 
-def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
-    """Edit a confirmed receipt: same PARTS9 bill (BN), money/stock/PO applied as a difference.
+def unlock_receipt(receipt_id: str, *, actor: str, reason: str = "") -> dict[str, Any]:
+    """Admin/exec soft-unlock: confirmed → editing (PARTS9 unchanged until amend save)."""
+    from src.hq_receive import db_v2
 
-    The vendor stays fixed; lines may be removed / swapped / re-quantified and PO ค้างรับ
-    follows. See ``writers/receive_amend.py``.
+    receipt = db_v2.unlock_receipt(receipt_id, actor=actor, reason=reason)
+    return {"receipt": receipt, "unlocked": True}
+
+
+def lock_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
+    """Abandon soft unlock: editing → confirmed without PARTS9 writes."""
+    from src.hq_receive import db_v2
+
+    receipt = db_v2.lock_receipt(receipt_id, actor=actor)
+    return {"receipt": receipt, "locked": True}
+
+
+def search_legacy_bills_payload(
+    *, q: str = "", acctno: str = "", limit: int = 30
+) -> dict[str, Any]:
+    from src.hq_receive.legacy_adopt import search_legacy_pimas
+
+    return {"bills": search_legacy_pimas(q=q, acctno=acctno, limit=limit)}
+
+
+def adopt_legacy_bill(pimas_billno: str, *, actor: str) -> dict[str, Any]:
+    from src.hq_receive.legacy_adopt import adopt_legacy_pimas
+
+    return adopt_legacy_pimas(pimas_billno, actor=actor)
+
+
+def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
+    """Edit an unlocked (editing) receipt: same PARTS9 bill, money/stock/PO as a difference.
+
+    Requires soft-unlock first (confirmed → editing). The vendor stays fixed; lines may be
+    removed / swapped / re-quantified and PO ค้างรับ follows. See ``writers/receive_amend.py``.
     """
     from src.hq_receive import db_v2
 
@@ -1059,11 +1101,12 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
     status = str(old.get("status") or "")
     if status == "canceled":
         raise HqReceiveError("already_canceled", "บิลนี้ถูกยกเลิกแล้ว แก้ไขไม่ได้")
-    if status != "confirmed":
+    if status != "editing":
         raise HqReceiveError(
-            "not_amendable", "แก้ไขบิลได้เฉพาะบิลที่ยืนยันรับเข้าแล้ว (บิลร่างให้แก้ในหน้าคีย์สินค้า)"
+            "not_amendable",
+            "แก้ไขบิลได้เมื่อปลดล็อกแล้วเท่านั้น — ให้ admin/exec ปลดล็อกก่อน (บิลร่างให้แก้ในหน้าคีย์สินค้า)",
         )
-    reason = str(payload.get("reason") or "").strip()
+    reason = str(payload.get("reason") or "").strip() or str(old.get("unlock_reason") or "").strip()
     if not reason:
         raise HqReceiveError("missing_reason", "ระบุเหตุผลการแก้ไขบิล")
     acct = str(old.get("vendor_acctno") or "").strip()
