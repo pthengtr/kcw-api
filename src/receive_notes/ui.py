@@ -748,6 +748,10 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
   color:rgba(180,35,24,.28); font-weight:800; transform:rotate(-12deg); pointer-events:none;
 }
 .badge.b-canceled { background:#fee2e2; color:#b91c1c; border:1px solid #fecaca; font-weight:700; }
+tr.row-receipt-canceled td { background:#fff5f5; }
+tr.row-receipt-canceled td.num { color:#b91c1c; text-decoration:line-through; }
+.cancel-meta { margin:.55rem 0 0; padding:.65rem .75rem; border-radius:10px; background:#fef2f2; border:1px solid #fecaca; color:#991b1b; font-size:.88rem; line-height:1.45; }
+.cancel-meta b { color:#7f1d1d; }
 </style>
 </head>
 <body>
@@ -1259,6 +1263,7 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
   <div class="dlg-body">
     <div id="detMeta" class="muted"></div>
     <div id="detReuseWrap" class="note-reuse-hint hidden"></div>
+    <div id="detCancelInfo" class="cancel-meta hidden"></div>
     <div id="detRemark"></div>
     <div id="detDueWrap" class="hidden" style="margin-top:.75rem">
       <label class="lbl">วันครบกำหนดชำระ</label>
@@ -1635,7 +1640,29 @@ function settleBadge(m) {
   if (method === 'multi') return `<span class="badge b-transfer">หลายช่องทาง</span>`;
   return '—';
 }
-function keyOf(r) { return `${r.acctno}|${r.noteno}`; }
+function keyOf(r) {
+  const base = `${r.acctno}|${r.noteno}`;
+  // Canceled receipt history can share a note with a later live receipt.
+  if (r && r.receipt_canceled && r.voucno) return `${base}|${r.voucno}`;
+  return base;
+}
+function isReceiptCanceledRow(r) {
+  return !!(r && (r.receipt_canceled || (r.canceled && r.cancel_reason && r.voucno)));
+}
+function formatCancelWhen(iso) {
+  const s = String(iso || '').replace('T', ' ');
+  return s ? s.slice(0, 19) : '';
+}
+function cancelMetaHtml(r, det) {
+  const src = det || r || {};
+  if (!(src.receipt_canceled || src.cancel_reason || (r && r.receipt_canceled))) return '';
+  const reason = String(src.cancel_reason || (r && r.cancel_reason) || '').trim() || '—';
+  const when = formatCancelWhen(src.canceled_at || (r && r.canceled_at));
+  const who = String(src.canceled_by || (r && r.canceled_by) || '').trim() || '—';
+  return `<div class="cancel-meta"><b>ใบเสร็จยกเลิกแล้ว</b><br/>เหตุผล: ${esc(reason)}`
+    + (when ? `<br/>วันที่ยกเลิก: ${esc(when)}` : '')
+    + `<br/>ผู้ยกเลิก: ${esc(who)}</div>`;
+}
 function displayNoteno(stored) {
   const s = String(stored || '');
   const m = s.match(/^(.+)_(\d+)$/);
@@ -1970,8 +1997,10 @@ function isAwaitProofRow(r) {
   return !!(r && r.stage === 'await_proof');
 }
 function renderVoucherProofKpis() {
-  const awaiting = voucherRows.filter(isAwaitProofRow);
-  const done = voucherRows.filter(r => !isAwaitProofRow(r));
+  // Canceled receipts stay visible under ทั้งหมด only — never count as live receives.
+  const live = voucherRows.filter(r => !isCanceledRow(r));
+  const awaiting = live.filter(isAwaitProofRow);
+  const done = live.filter(r => !isAwaitProofRow(r));
   if ($('vkpiAll')) $('vkpiAll').textContent = `${voucherRows.length} รายการ`;
   if ($('vkpiAwaiting')) $('vkpiAwaiting').textContent = `${awaiting.length} รายการ`;
   if ($('vkpiDone')) $('vkpiDone').textContent = `${done.length} รายการ`;
@@ -1986,8 +2015,9 @@ function filteredVouchers() {
   const method = $('vfMethod').value;
   const billMonth = ($('vfBillMonth').value || '').trim();
   let rows = voucherRows.filter(r => {
-    if (voucherProofBucket === 'awaiting' && !isAwaitProofRow(r)) return false;
-    if (voucherProofBucket === 'done' && isAwaitProofRow(r)) return false;
+    const canceled = isCanceledRow(r);
+    if (voucherProofBucket === 'awaiting' && (canceled || !isAwaitProofRow(r))) return false;
+    if (voucherProofBucket === 'done' && (canceled || isAwaitProofRow(r))) return false;
     const d = voucDate(r);
     if (from && (!d || d < from)) return false;
     if (to && (!d || d > to)) return false;
@@ -2014,15 +2044,16 @@ function filteredVouchers() {
   return rows;
 }
 function voucherRowActions(r) {
-  const awaitP = isAwaitProofRow(r);
-  const skipProof = r.proof_required === false;
+  const canceled = isCanceledRow(r);
+  const awaitP = !canceled && isAwaitProofRow(r);
+  const skipProof = r.proof_required === false || canceled;
   let uploadBtn = '';
   if (WRITE_ENABLED && !skipProof) {
     uploadBtn = awaitP
       ? `<button type="button" class="btn sm primary" data-open="${esc(keyOf(r))}" data-upload="1">แนบหลักฐาน</button>`
       : `<button type="button" class="btn sm outline" data-open="${esc(keyOf(r))}" data-upload="1">อัปเดตรูป</button>`;
   }
-  const cancelBtn = (CAN_CANCEL_RECEIPT && WRITE_ENABLED && r.voucno && !isCanceledRow(r))
+  const cancelBtn = (CAN_CANCEL_RECEIPT && WRITE_ENABLED && r.voucno && !canceled)
     ? `<button type="button" class="btn sm danger" data-cancel-rcpt="${esc(keyOf(r))}">ยกเลิกใบเสร็จ</button>`
     : '';
   return `<div class="row-actions">
@@ -2064,7 +2095,10 @@ function renderVouchers() {
   $('voucherCount').textContent = pg.total
     ? `แสดง ${pg.start + 1} - ${pg.end} จาก ${pg.total} รายการ`
     : 'แสดง 0 รายการ';
-  $('voucherBody').innerHTML = pg.rows.map(r => `<tr class="${isAwaitProofRow(r) ? 'row-await-proof' : ''}">
+  $('voucherBody').innerHTML = pg.rows.map(r => {
+    const canceled = isCanceledRow(r);
+    const rowCls = canceled ? 'row-receipt-canceled' : (isAwaitProofRow(r) ? 'row-await-proof' : '');
+    return `<tr class="${rowCls}">
     <td data-label="เลขใบเสร็จรับเงิน"><button type="button" class="linkish" data-open="${esc(keyOf(r))}">${esc(r.voucno || '—')}</button></td>
     <td data-label="รหัสลูกหนี้">${esc(r.acctno)}</td>
     <td data-label="เลขใบวางบิล">${notenoCellHtml(r)}</td>
@@ -2075,7 +2109,8 @@ function renderVouchers() {
     <td data-label="วิธีรับชำระ">${esc(settleLabel(r.settle_method))}</td>
     <td data-label="สถานะ">${workflowBadge(r)}</td>
     <td class="td-actions" data-label="">${voucherRowActions(r)}</td>
-  </tr>`).join('');
+  </tr>`;
+  }).join('');
   renderPager($('voucherPager'), pg.page, pg.pages, p => { voucherPage = p; renderVouchers(); });
 }
 function clearVoucherFilters() {
@@ -2320,6 +2355,11 @@ function formatBillMonthDisplay(ym) {
   return `${Number(m)}/${y}`;
 }
 function formatRemarkShort(r) {
+  if (isReceiptCanceledRow(r)) {
+    const reason = String(r.cancel_reason || '').trim();
+    if (reason) return `ยกเลิก: ${reason.length > 36 ? reason.slice(0, 36) + '…' : reason}`;
+    return 'ยกเลิก';
+  }
   const rem = r.reminder || {};
   const acctno = r.acctno || '';
   const bm = remBillMonth(r);
@@ -2338,6 +2378,7 @@ function remarkSearchHay(r) {
   return [
     r.acctno, rem.remark, rem.remark_extra,
     bm, formatBillMonthDisplay(bm),
+    r.cancel_reason, r.canceled_by, r.voucno,
   ].map(x => String(x || '').toLowerCase()).join(' ');
 }
 function wireRemarkForm(prefix, acctnoGetter) {
@@ -2566,18 +2607,24 @@ async function openDetailByKey(key, opts) {
   detailRow = row;
   detailPayload = null;
   const rem = row.reminder || {};
+  const receiptCanceled = isReceiptCanceledRow(row);
   const canceled = isCanceledRow(row);
   const refundRow = isRefundNote(row);
   const voUpper = String(row.voucno || '').toUpperCase();
   $('detTitle').textContent = row.voucno
-    ? `${voUpper.startsWith('PVN') || refundRow ? 'ใบสำคัญจ่าย' : 'ใบเสร็จรับเงิน'} ${row.voucno}`
+    ? `${voUpper.startsWith('PVN') || refundRow ? 'ใบสำคัญจ่าย' : 'ใบเสร็จรับเงิน'} ${row.voucno}${receiptCanceled ? ' · ยกเลิก' : ''}`
     : `ใบวางบิล ${notenoReuseMeta(row).display}${canceled ? ' · ยกเลิก' : ''}${!canceled && refundRow ? ' · รอคืนเงิน' : ''}`;
   $('detMeta').textContent = `${row.acctno} · ${row.acctname || ''} · ${notenoReuseMeta(row).display}`;
   renderNotenoReuseHint($('detReuseWrap'), row);
+  const cancelHtml = cancelMetaHtml(row);
+  if ($('detCancelInfo')) {
+    $('detCancelInfo').classList.toggle('hidden', !cancelHtml);
+    $('detCancelInfo').innerHTML = cancelHtml;
+  }
   const remark = String(rem.remark || '').trim();
   $('detRemark').innerHTML = remark ? `<div class="remark">${esc(remark)}</div>` : '';
   const canEditDue = row.is_editable === true && !canceled;
-  $('detDueWrap').classList.toggle('hidden', !remDue(row));
+  $('detDueWrap').classList.toggle('hidden', !remDue(row) || receiptCanceled);
   $('detDueView').textContent = remDue(row) || '—';
   $('detDueEdit').classList.add('hidden');
   $('detDueInput').classList.add('hidden');
@@ -2607,13 +2654,13 @@ async function openDetailByKey(key, opts) {
   $('detReceiveMetaWrap')?.classList.add('hidden');
   $('detEditHistoryWrap')?.classList.add('hidden');
   // Cash / RVI skip proof tab (stage already voucher even without images).
-  const skipProof = row.proof_required === false;
+  const skipProof = row.proof_required === false || receiptCanceled;
   const hasProofImgs = !!(row.payment_images || []).length;
   $('detProofWrap').classList.toggle('hidden', !row.voucno || (skipProof && !hasProofImgs));
-  const isAwaitProof = row.stage === 'await_proof'
-    || (!!row.voucno && !row.has_proof && row.stage !== 'voucher' && !skipProof);
+  const isAwaitProof = !receiptCanceled && (row.stage === 'await_proof'
+    || (!!row.voucno && !row.has_proof && row.stage !== 'voucher' && !skipProof));
   const isDoneVoucher = row.stage === 'voucher' || !!row.has_proof || skipProof;
-  const canUpload = WRITE_ENABLED && !!row.voucno && !skipProof
+  const canUpload = WRITE_ENABLED && !!row.voucno && !skipProof && !receiptCanceled
     && (opts.canUpload || isAwaitProof);
   $('detUploadWrap').classList.toggle('hidden', !canUpload);
   if ($('detUploadLabel')) {
@@ -2638,16 +2685,44 @@ async function openDetailByKey(key, opts) {
   const dlg = $('dlgDetail');
   if (!dlg.open) dlg.showModal();
   try {
-    const det = await api(`/notes${noteQs(row.acctno, row.noteno)}`);
+    let detailPath = `/notes${noteQs(row.acctno, row.noteno)}`;
+    if (receiptCanceled && row.voucno) {
+      detailPath += `&canceled_voucno=${encodeURIComponent(row.voucno)}`;
+    }
+    const det = await api(detailPath);
     detailPayload = det;
     if (det.stage) row.stage = det.stage;
     if (det.workflow_status) row.workflow_status = det.workflow_status;
     if (det.proof_required != null) row.proof_required = det.proof_required;
     if (det.has_proof != null) row.has_proof = det.has_proof;
     if (det.settle_method) row.settle_method = det.settle_method;
+    if (det.receipt_canceled) row.receipt_canceled = true;
+    if (det.cancel_reason) row.cancel_reason = det.cancel_reason;
+    if (det.canceled_by) row.canceled_by = det.canceled_by;
+    if (det.canceled_at) row.canceled_at = det.canceled_at;
     renderDetBills(det);
     renderNotenoReuseHint($('detReuseWrap'), {...row, ...det});
-    if (det.canceled || det.workflow_status === 'ยกเลิก') {
+    const cancelInfo = cancelMetaHtml(row, det);
+    if ($('detCancelInfo')) {
+      $('detCancelInfo').classList.toggle('hidden', !cancelInfo);
+      $('detCancelInfo').innerHTML = cancelInfo;
+    }
+    if (det.receipt_canceled || (det.canceled && det.voucno) || receiptCanceled) {
+      row.canceled = true;
+      row.receipt_canceled = true;
+      row.stage = 'canceled';
+      row.workflow_status = 'ยกเลิก';
+      row.is_editable = false;
+      const vo = row.voucno || (det.header && det.header.voucno) || '';
+      $('detTitle').textContent = vo
+        ? `ใบเสร็จรับเงิน ${vo} · ยกเลิก`
+        : `ใบวางบิล ${notenoReuseMeta(row).display} · ยกเลิก`;
+      $('detPayBtn').classList.add('hidden');
+      $('detEditNoteBtn')?.classList.add('hidden');
+      $('detCancelNoteBtn')?.classList.add('hidden');
+      $('detCancelRcptBtn')?.classList.add('hidden');
+      $('detUploadWrap')?.classList.add('hidden');
+    } else if (det.canceled || det.workflow_status === 'ยกเลิก') {
       row.canceled = true;
       row.stage = 'canceled';
       row.workflow_status = 'ยกเลิก';
@@ -2666,11 +2741,11 @@ async function openDetailByKey(key, opts) {
     }
     // Re-apply proof UI after detail (cash/RVI may skip proof).
     {
-      const skip = row.proof_required === false;
+      const skip = row.proof_required === false || isReceiptCanceledRow(row);
       const imgs = det.payment_images || row.payment_images || [];
       $('detProofWrap').classList.toggle('hidden', !row.voucno || (skip && !imgs.length));
-      const awaitP = row.stage === 'await_proof'
-        || (!!row.voucno && !row.has_proof && row.stage !== 'voucher' && !skip);
+      const awaitP = !isReceiptCanceledRow(row) && (row.stage === 'await_proof'
+        || (!!row.voucno && !row.has_proof && row.stage !== 'voucher' && !skip));
       const canUp = WRITE_ENABLED && !!row.voucno && !skip && (opts.canUpload || awaitP);
       $('detUploadWrap').classList.toggle('hidden', !canUp);
       if ($('detUploadLabel')) {

@@ -732,18 +732,22 @@ def list_bills_for_edit(site: str, acctno: str, noteno: str) -> list[dict[str, A
     return out
 
 
-def list_brdet(site: str, voucno: str) -> list[dict[str, Any]]:
+def list_brdet(
+    site: str, voucno: str, *, include_canceled: bool = False
+) -> list[dict[str, Any]]:
+    """BRDET payment lines for a voucher. Soft-canceled lines are excluded by default."""
     vno = (voucno or "").strip()
     if not vno:
         return []
     eng = get_site_engine(_site_key(site))
+    cancel_clause = "" if include_canceled else "AND ISNULL(CANCELED, 'N') <> 'Y'"
     sql = text(
-        """
+        f"""
         SELECT ID, VOUCNO, VOUCDATE, CHKNO, CHKDATE, CHKAMT, BANKNAME, ACCTNO,
                PAYTYPE, JOURTYPE, STATUS, DONE, CANCELED
         FROM dbo.BRDET
         WHERE LTRIM(RTRIM(VOUCNO)) = :voucno
-          AND ISNULL(CANCELED, 'N') <> 'Y'
+          {cancel_clause}
         ORDER BY CHKDATE, ID
         """
     )

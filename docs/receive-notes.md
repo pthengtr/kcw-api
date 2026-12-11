@@ -14,7 +14,7 @@ Template: [`pay-notes.md`](./pay-notes.md) — same Layout / Process / Function 
 |-----|-------------|-----------|----------------|
 | 1. สร้าง | Create note (debtor → bills → discount → save) | yes (new) | `RVMAS` INSERT + `SIMAS` stamp; `receive_note.note` |
 | 2. รอรับชำระ | Pending board; edit note; cancel mistaken note; record receive | yes while unvouchered | unvouchered `RVMAS` + overlay |
-| 3. ใบเสร็จรับเงิน | All successful receives (with or without proof); filters ทั้งหมด / รอแนบหลักฐาน / เรียบร้อย; attach proof in place; **admin/exec ยกเลิกใบเสร็จ** → note returns to รอรับชำระ | proof images; **แก้ไข** receive date / remark / bank; cancel receipt (admin/exec) | vouchered `RVMAS` + `BRDET` in place; `receive_note.receipt_edit_audit`; `receive_note.receipt_cancel`; `payment/{VOUCNO}/` images |
+| 3. ใบเสร็จรับเงิน | All successful receives (with or without proof) **plus canceled receipt history**; filters ทั้งหมด / รอแนบหลักฐาน / เรียบร้อย (canceled only under ทั้งหมด, red status, excluded from live totals); attach proof in place; **admin/exec ยกเลิกใบเสร็จ** → note returns to รอรับชำระ | proof images; **แก้ไข** receive date / remark / bank; cancel receipt (admin/exec); open canceled RC from `receipt_cancel` snapshot | vouchered `RVMAS` + `BRDET` in place; `receive_note.receipt_edit_audit`; `receive_note.receipt_cancel`; `payment/{VOUCNO}/` images |
 | ค้นหาตามลูกหนี้ | Browse notes/vouchers per AR debtor | edit when รอรับชำระ; meta-edit when vouchered | `GET /api/notes?acctno=` |
 
 ### Tab 1 — create (differs from AP)
@@ -130,6 +130,8 @@ Restore a vouchered note to **รอรับชำระ** without canceling th
 - Allowed even when proof images are already attached (unlike pay-notes await-proof cancel). Proof files under the canceled `VOUCNO` path stay as history.
 - **409** if not vouchered, or if `DONE` / `POSTED1` / `POSTED2`.
 - UI: **ยกเลิกใบเสร็จ** on receipt detail / ใบเสร็จรับเงิน board when the signed-in user is admin/exec.
+- Board (`GET /api/vouchered?proof=all`) merges `receive_note.receipt_cancel` rows (red **ยกเลิก**, reason / canceled_at / canceled_by). Amounts are historical only — not counted in เรียบร้อย / live receive totals.
+- Detail: `GET /api/notes?acctno=&noteno=&canceled_voucno=` rebuilds the canceled receipt from the audit snapshot + soft-canceled `BRDET` + proof files under the old `VOUCNO`.
 
 ## Deferred (after main process test)
 
