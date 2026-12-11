@@ -1552,6 +1552,17 @@ def test_ui_cancel_receipt_gated_by_flag():
     assert "dlgCancelRcpt" in allowed
 
 
+def test_ui_shows_canceled_receipt_history_helpers():
+    from src.receive_notes import ui as rn_ui
+
+    html = rn_ui.page(user_name="Test", site="HQ", write_enabled=True, can_cancel_receipt=True)
+    assert "isReceiptCanceledRow" in html
+    assert "canceled_voucno=" in html
+    assert "row-receipt-canceled" in html
+    assert "detCancelInfo" in html
+    assert "ใบเสร็จยกเลิกแล้ว" in html
+
+
 def test_next_voucno_uses_brdet_max():
     from unittest.mock import MagicMock
 
@@ -1821,3 +1832,235 @@ def test_api_cancel_voucher_rejects_posted():
         )
     assert res.status_code == 409
     assert res.json()["code"] == "already_posted"
+
+
+def test_api_vouchered_merges_receipt_cancel_history():
+    from unittest.mock import MagicMock, patch
+
+    from fastapi.testclient import TestClient
+    from src.stock_check.auth import StockCheckIdentity
+
+    ident = StockCheckIdentity(
+        line_user_id="Uadmin", display_name="Admin", branch="HQ", app="receive-notes"
+    )
+    live = {
+        "acctno": "7พลม",
+        "acctname": "พลม",
+        "noteno": "BN6912-020",
+        "voucno": "RC6912-020",
+        "VOUCDATE": "2026-12-10",
+        "issue_date": "2026-12-10",
+        "received_at": "2026-12-10",
+        "BILLAMT": 1000.0,
+        "NETAMT": 1000.0,
+        "settle_method": "transfer",
+        "reminder": {"acctno": "7พลม", "noteno": "BN6912-020", "status": "received"},
+    }
+    cancel = {
+        "id": "c1",
+        "acctno": "7พลม",
+        "noteno": "BN6912-016",
+        "voucno": "RC6912-011",
+        "reason": "แยกสลิปตาม Bank Statement",
+        "canceled_by": "Admin",
+        "canceled_at": "2026-12-09T10:00:00+07:00",
+        "snapshot": {
+            "billamt": 35073.5,
+            "discount": 0.0,
+            "netamt": 35073.5,
+            "voucdate": "2026-12-04",
+            "settle_method": "transfer",
+            "acctname": "พลม",
+        },
+    }
+    with (
+        patch("app.routers.receive_notes._require_api", return_value=(ident, None)),
+        patch(
+            "app.routers.receive_notes.can_cancel_receive_receipt",
+            return_value=True,
+        ),
+        patch(
+            "app.routers.receive_notes.get_receive_notes_supabase_client",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "app.routers.receive_notes.list_all_service_notes",
+            return_value=[
+                {"acctno": "7พลม", "noteno": "BN6912-020", "status": "received"},
+                {"acctno": "7พลม", "noteno": "BN6912-016", "status": "open"},
+            ],
+        ),
+        patch(
+            "app.routers.receive_notes.list_vouchered_notes",
+            return_value=[live],
+        ),
+        patch(
+            "app.routers.receive_notes.list_receipt_cancels_recent",
+            return_value=[cancel],
+        ),
+        patch("app.routers.receive_notes.list_folder", return_value=[]),
+    ):
+        from app.receive_notes_app import app
+
+        client = TestClient(app)
+        res = client.get("/receive-notes/api/vouchered?proof=all")
+    assert res.status_code == 200
+    rows = res.json()
+    by_vouc = {str(r.get("voucno") or ""): r for r in rows}
+    assert "RC6912-020" in by_vouc
+    assert "RC6912-011" in by_vouc
+    canceled = by_vouc["RC6912-011"]
+    assert canceled["canceled"] is True
+    assert canceled["receipt_canceled"] is True
+    assert canceled["stage"] == "canceled"
+    assert canceled["workflow_status"] == "ยกเลิก"
+    assert canceled["cancel_reason"] == "แยกสลิปตาม Bank Statement"
+    assert canceled["canceled_by"] == "Admin"
+    assert canceled["NETAMT"] == 35073.5
+    assert canceled["can_cancel_receipt"] is False
+    # Live receipt stays editable for cancel; canceled amount is separate history.
+    assert by_vouc["RC6912-020"]["canceled"] is False
+
+
+def test_api_vouchered_excludes_canceled_from_done_filter():
+    from unittest.mock import MagicMock, patch
+
+    from fastapi.testclient import TestClient
+    from src.stock_check.auth import StockCheckIdentity
+
+    ident = StockCheckIdentity(
+        line_user_id="Uadmin", display_name="Admin", branch="HQ", app="receive-notes"
+    )
+    cancel = {
+        "id": "c1",
+        "acctno": "7พลม",
+        "noteno": "BN6912-016",
+        "voucno": "RC6912-011",
+        "reason": "แยกสลิป",
+        "canceled_by": "Admin",
+        "canceled_at": "2026-12-09T10:00:00+07:00",
+        "snapshot": {"billamt": 100.0, "netamt": 100.0, "voucdate": "2026-12-04"},
+    }
+    with (
+        patch("app.routers.receive_notes._require_api", return_value=(ident, None)),
+        patch(
+            "app.routers.receive_notes.can_cancel_receive_receipt",
+            return_value=True,
+        ),
+        patch(
+            "app.routers.receive_notes.get_receive_notes_supabase_client",
+            return_value=MagicMock(),
+        ),
+        patch("app.routers.receive_notes.list_all_service_notes", return_value=[]),
+        patch("app.routers.receive_notes.list_vouchered_notes", return_value=[]),
+        patch(
+            "app.routers.receive_notes.list_receipt_cancels_recent",
+            return_value=[cancel],
+        ),
+        patch("app.routers.receive_notes.list_folder", return_value=[]),
+    ):
+        from app.receive_notes_app import app
+
+        client = TestClient(app)
+        done = client.get("/receive-notes/api/vouchered?proof=done")
+        all_rows = client.get("/receive-notes/api/vouchered?proof=all")
+    assert done.status_code == 200
+    assert all_rows.status_code == 200
+    assert done.json() == []
+    assert len(all_rows.json()) == 1
+    assert all_rows.json()[0]["voucno"] == "RC6912-011"
+
+
+def test_api_notes_canceled_voucno_returns_snapshot_detail():
+    from unittest.mock import MagicMock, patch
+
+    from fastapi.testclient import TestClient
+    from src.stock_check.auth import StockCheckIdentity
+
+    ident = StockCheckIdentity(
+        line_user_id="Uadmin", display_name="Admin", branch="HQ", app="receive-notes"
+    )
+    cancel = {
+        "id": "c1",
+        "acctno": "7พลม",
+        "noteno": "BN6912-016",
+        "voucno": "RC6912-011",
+        "reason": "แยกสลิปตาม Bank Statement",
+        "canceled_by": "Admin",
+        "canceled_at": "2026-12-09T10:00:00+07:00",
+        "snapshot": {
+            "billamt": 35073.5,
+            "discount": 0.0,
+            "netamt": 35073.5,
+            "voucdate": "2026-12-04",
+            "settle_method": "transfer",
+            "receive_bank_key": "kbank_91723",
+            "acctname": "พลม",
+        },
+    }
+    with (
+        patch("app.routers.receive_notes._require_api", return_value=(ident, None)),
+        patch(
+            "app.routers.receive_notes.get_receive_notes_supabase_client",
+            return_value=MagicMock(),
+        ),
+        patch(
+            "app.routers.receive_notes.get_receipt_cancel_by_voucno",
+            return_value=cancel,
+        ),
+        patch(
+            "app.routers.receive_notes.get_note",
+            return_value={
+                "acctno": "7พลม",
+                "noteno": "BN6912-016",
+                "status": "open",
+                "settle_method": "transfer",
+            },
+        ),
+        patch("app.routers.receive_notes._enrich_note_issuer", side_effect=lambda r: r),
+        patch("app.routers.receive_notes.list_folder", return_value=[]),
+        patch("app.routers.receive_notes.list_note_bills", return_value=[]),
+        patch(
+            "app.routers.receive_notes.list_brdet",
+            return_value=[
+                {
+                    "CHKNO": "โอน",
+                    "CHKDATE": "2026-12-04",
+                    "CHKAMT": 35073.5,
+                    "BANKNAME": "กสิกร",
+                    "ACCTNO": "91723",
+                    "CANCELED": "Y",
+                }
+            ],
+        ),
+        patch(
+            "app.routers.receive_notes.get_debtor",
+            return_value={"acctno": "7พลม", "acctname": "พลม"},
+        ),
+        patch(
+            "app.routers.receive_notes.resolve_optional_receive_account",
+            return_value={"key": "kbank_91723", "label": "กสิกร 917-2-3"},
+        ),
+    ):
+        from app.receive_notes_app import app
+
+        client = TestClient(app)
+        res = client.get(
+            "/receive-notes/api/notes",
+            params={
+                "acctno": "7พลม",
+                "noteno": "BN6912-016",
+                "canceled_voucno": "RC6912-011",
+            },
+        )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["canceled"] is True
+    assert body["receipt_canceled"] is True
+    assert body["cancel_reason"] == "แยกสลิปตาม Bank Statement"
+    assert body["canceled_by"] == "Admin"
+    assert body["can_edit_meta"] is False
+    assert body["can_cancel_receipt"] is False
+    assert body["header"]["voucno"] == "RC6912-011"
+    assert body["totals"]["netamt"] == 35073.5
+    assert body["stage"] == "canceled"

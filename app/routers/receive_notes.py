@@ -25,12 +25,14 @@ from src.receive_notes.db import (
     ensure_open_note,
     get_note,
     get_receipt_by_voucno,
+    get_receipt_cancel_by_voucno,
     get_receive_notes_supabase_client,
     insert_note,
     insert_receipt_cancel,
     list_all_service_notes,
     list_open_notes,
     list_receipt_cancels,
+    list_receipt_cancels_recent,
     list_receipt_edit_audits,
     patch_note,
     patch_receipt,
@@ -509,8 +511,10 @@ def _note_totals(header: dict[str, Any], reminder: dict[str, Any] | None) -> dic
     }
 
 
-def _list_voucher_payments(site: str, voucno: str) -> list[dict[str, Any]]:
-    rows = list_brdet(site, voucno)
+def _list_voucher_payments(
+    site: str, voucno: str, *, include_canceled: bool = False
+) -> list[dict[str, Any]]:
+    rows = list_brdet(site, voucno, include_canceled=include_canceled)
     out: list[dict[str, Any]] = []
     for row in rows:
         item = dict(row)
@@ -521,6 +525,199 @@ def _list_voucher_payments(site: str, voucno: str) -> list[dict[str, Any]]:
         )
         out.append(item)
     return out
+
+
+def _snapshot_dict(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    return {}
+
+
+def _canceled_receipt_board_row(
+    cancel: dict[str, Any],
+    *,
+    overlay: dict[str, Any] | None = None,
+    acctname: str = "",
+) -> dict[str, Any]:
+    """Shape a receipt_cancel audit row like a vouchered board item."""
+    snap = _snapshot_dict(cancel.get("snapshot"))
+    voucno = str(cancel.get("voucno") or "").strip()
+    acct = str(cancel.get("acctno") or "").strip()
+    note = str(cancel.get("noteno") or "").strip()
+    rem = dict(overlay or {})
+    settle = str(
+        snap.get("settle_method") or rem.get("settle_method") or ""
+    ).strip().lower()
+    if settle not in ("transfer", "cheque", "cash", "multi"):
+        settle = ""
+    voucdate = str(snap.get("voucdate") or "").strip()[:10] or None
+    billamt = snap.get("billamt")
+    discount = snap.get("discount")
+    netamt = snap.get("netamt")
+    try:
+        billamt_f = float(billamt) if billamt is not None else None
+    except (TypeError, ValueError):
+        billamt_f = None
+    try:
+        discount_f = float(discount) if discount is not None else None
+    except (TypeError, ValueError):
+        discount_f = None
+    try:
+        netamt_f = float(netamt) if netamt is not None else None
+    except (TypeError, ValueError):
+        netamt_f = None
+    name = (
+        str(snap.get("acctname") or "").strip()
+        or str(acctname or "").strip()
+        or str(rem.get("acctname") or "").strip()
+    )
+    if snap.get("receive_bank_key") and not rem.get("receive_bank_key"):
+        rem["receive_bank_key"] = snap.get("receive_bank_key")
+    if snap.get("remark") and not rem.get("remark"):
+        rem["remark"] = snap.get("remark")
+    return {
+        "acctno": acct,
+        "acctname": name,
+        "noteno": note,
+        "voucno": voucno,
+        "VOUCDATE": voucdate,
+        "issue_date": voucdate,
+        "received_at": voucdate,
+        "BILLAMT": billamt_f,
+        "DISCOUNT": discount_f,
+        "NETAMT": netamt_f,
+        "settle_method": settle,
+        "reminder": rem,
+        "canceled": True,
+        "receipt_canceled": True,
+        "cancel_reason": str(cancel.get("reason") or "").strip(),
+        "canceled_by": cancel.get("canceled_by"),
+        "canceled_at": cancel.get("canceled_at"),
+        "cancel_id": cancel.get("id"),
+        "can_cancel_receipt": False,
+        "has_proof": False,
+        "payment_images": [],
+        "proof_required": False,
+    }
+
+
+def _canceled_receipt_detail_response(
+    settings,
+    *,
+    cancel: dict[str, Any],
+    line_user_id: str | None = None,
+):
+    """Read-only detail for a soft-canceled receipt (from receipt_cancel + KSS history)."""
+    _ = line_user_id
+    client = get_receive_notes_supabase_client()
+    snap = _snapshot_dict(cancel.get("snapshot"))
+    acct = str(cancel.get("acctno") or "").strip()
+    note = str(cancel.get("noteno") or "").strip()
+    voucno = str(cancel.get("voucno") or "").strip()
+    rem = get_note(client, acct, note) or {}
+    rem = _enrich_note_issuer(rem) or rem
+    if snap.get("receive_bank_key") and not rem.get("receive_bank_key"):
+        rem = {**rem, "receive_bank_key": snap.get("receive_bank_key")}
+    if snap.get("remark") and not rem.get("remark"):
+        rem = {**rem, "remark": snap.get("remark")}
+    if snap.get("settle_method") and not rem.get("settle_method"):
+        rem = {**rem, "settle_method": snap.get("settle_method")}
+
+    proofs = list_folder(client, payment_image_prefix(voucno)) if voucno else []
+    try:
+        try:
+            bills = list_note_bills(settings.site, acct, note)
+        except RuntimeError:
+            bills = []
+        payments = (
+            _list_voucher_payments(settings.site, voucno, include_canceled=True)
+            if voucno
+            else []
+        )
+        debtor = get_debtor(settings.site, acct)
+    except RuntimeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=502)
+
+    billamt = float(snap.get("billamt") or 0)
+    disc = float(snap.get("discount") or rem.get("discount_amount") or 0)
+    net = float(snap.get("netamt") if snap.get("netamt") is not None else (billamt - disc))
+    totals = {
+        "billcnt": len(bills) or int(snap.get("billcnt") or 0),
+        "billamt": billamt,
+        "discount": disc,
+        "netamt": net,
+        "net_text": baht_text(net),
+    }
+    pay_methods = [
+        str(p.get("settle_method") or "").strip().lower()
+        for p in payments
+        if str(p.get("settle_method") or "").strip()
+    ]
+    if len(pay_methods) > 1 or len(set(pay_methods)) > 1:
+        settle = "multi"
+    else:
+        settle = str(
+            snap.get("settle_method")
+            or (pay_methods[0] if pay_methods else rem.get("settle_method") or "")
+        ).strip().lower()
+        if settle not in ("transfer", "cheque", "cash", "multi"):
+            settle = ""
+
+    received_at = str(snap.get("voucdate") or "").strip()[:10]
+    if payments:
+        chk = str(payments[0].get("CHKDATE") or "").strip()[:10]
+        if chk:
+            received_at = chk
+    receive_bank = resolve_optional_receive_account(
+        snap.get("receive_bank_key") or rem.get("receive_bank_key")
+    )
+    acctname = (
+        str(snap.get("acctname") or "").strip()
+        or str((debtor or {}).get("acctname") or "").strip()
+    )
+    header = {
+        "acctno": acct,
+        "acctname": acctname,
+        "noteno": note,
+        "voucno": voucno,
+        "VOUCNO": voucno,
+        "VOUCDATE": str(snap.get("voucdate") or "").strip()[:10] or None,
+        "VOUCED": "N",
+        "BILLAMT": billamt,
+        "DISCOUNT": disc,
+        "NETAMT": net,
+        "canceled": True,
+    }
+    return {
+        "header": header,
+        "bills": sort_bills_for_display(bills),
+        "payments": payments,
+        "reminder": rem,
+        "totals": totals,
+        "bill_images": [],
+        "payment_images": proofs,
+        "banks": [],
+        "debtor": debtor,
+        "receive_bank": receive_bank,
+        "canceled": True,
+        "receipt_canceled": True,
+        "cancel_reason": str(cancel.get("reason") or "").strip(),
+        "canceled_by": cancel.get("canceled_by"),
+        "canceled_at": cancel.get("canceled_at"),
+        "cancel_id": cancel.get("id"),
+        "has_proof": bool(proofs),
+        "settle_method": settle,
+        "receipt": None,
+        "edit_gate": {"needs_accounting_review": False, "reasons": []},
+        "edit_history": [],
+        "can_edit_meta": False,
+        "can_cancel_receipt": False,
+        "received_at": received_at,
+        "pay_bank_key": str(snap.get("receive_bank_key") or "").strip(),
+        "issue_date": str(snap.get("voucdate") or "").strip()[:10] or None,
+        **_workflow_meta(voucno=voucno, has_proof=bool(proofs), canceled=True, settle_method=settle),
+        **noteno_meta(note),
+    }
 
 
 def _note_detail_response(
@@ -986,10 +1183,33 @@ def api_create_note(request: Request, body: NoteCreate):
 
 
 @router.get("/api/notes")
-def api_list_notes(request: Request, acctno: str = "", noteno: str = ""):
+def api_list_notes(
+    request: Request,
+    acctno: str = "",
+    noteno: str = "",
+    canceled_voucno: str = "",
+):
     ident, err = _require_api(request)
     if err:
         return err
+    canceled_vo = (canceled_voucno or "").strip()
+    if canceled_vo:
+        client = get_receive_notes_supabase_client()
+        cancel = get_receipt_cancel_by_voucno(client, canceled_vo)
+        if not cancel:
+            return JSONResponse({"error": "canceled receipt not found"}, status_code=404)
+        acct = (acctno or "").strip() or str(cancel.get("acctno") or "").strip()
+        note = (noteno or "").strip() or str(cancel.get("noteno") or "").strip()
+        if acct and str(cancel.get("acctno") or "").strip() != acct:
+            return JSONResponse({"error": "canceled receipt not found"}, status_code=404)
+        if note and str(cancel.get("noteno") or "").strip() != note:
+            return JSONResponse({"error": "canceled receipt not found"}, status_code=404)
+        settings = _settings()
+        return _canceled_receipt_detail_response(
+            settings,
+            cancel=cancel,
+            line_user_id=ident.line_user_id if ident else None,
+        )
     if (noteno or "").strip():
         acct = (acctno or "").strip()
         if not acct:
@@ -1500,6 +1720,8 @@ def api_cancel_voucher(request: Request, body: VoucherCancel):
                     "voucdate": kss.get("voucdate"),
                     "settle_method": rem.get("settle_method"),
                     "receive_bank_key": rem.get("receive_bank_key"),
+                    "remark": rem.get("remark"),
+                    "acctname": header.get("acctname") or header.get("ACCTNAME"),
                     "brdet_canceled": kss.get("brdet_canceled"),
                 },
             },
@@ -2021,7 +2243,12 @@ def api_tiger_voucher_status(request: Request, receipt_id: str = ""):
 
 @router.get("/api/vouchered")
 def api_vouchered(request: Request, proof: str = "all"):
-    """Vouchered notes from this service. proof=awaiting|done|all."""
+    """Vouchered notes from this service. proof=awaiting|done|all.
+
+    Also merges soft-canceled receipts from ``receive_note.receipt_cancel`` so
+    staff can search/open historical RC/RCN rows. Canceled amounts are flagged
+    and must not be treated as live receives.
+    """
     ident, err = _require_api(request)
     if err:
         return err
@@ -2029,6 +2256,14 @@ def api_vouchered(request: Request, proof: str = "all"):
     can_cancel = can_cancel_receive_receipt(ident.line_user_id if ident else None)
     client = get_receive_notes_supabase_client()
     overlays = list_all_service_notes(client)
+    overlay_by_key = {
+        (
+            str(r.get("acctno") or "").strip(),
+            str(r.get("noteno") or "").strip(),
+        ): r
+        for r in overlays
+        if r.get("acctno") and r.get("noteno")
+    }
     try:
         rows = list_vouchered_notes(settings.site, overlays)
     except RuntimeError as exc:
@@ -2037,8 +2272,11 @@ def api_vouchered(request: Request, proof: str = "all"):
     if mode not in ("all", "awaiting", "done"):
         mode = "all"
     out = []
+    live_voucnos: set[str] = set()
     for row in rows:
         voucno = (row.get("voucno") or "").strip()
+        if voucno:
+            live_voucnos.add(voucno)
         proofs = list_folder(client, payment_image_prefix(voucno)) if voucno else []
         has_proof = bool(proofs)
         settle = _settle_method_of(row)
@@ -2058,6 +2296,23 @@ def api_vouchered(request: Request, proof: str = "all"):
                 has_proof=has_proof,
             )
         )
+
+    # Historical canceled receipts (KSS VOUCNO cleared) — list + search only.
+    if mode == "all":
+        for cancel in list_receipt_cancels_recent(client, limit=500):
+            voucno = str(cancel.get("voucno") or "").strip()
+            if not voucno or voucno in live_voucnos:
+                continue
+            acct = str(cancel.get("acctno") or "").strip()
+            note = str(cancel.get("noteno") or "").strip()
+            overlay = overlay_by_key.get((acct, note))
+            board = _canceled_receipt_board_row(cancel, overlay=overlay)
+            if voucno:
+                board["payment_images"] = list_folder(
+                    client, payment_image_prefix(voucno)
+                )
+                board["has_proof"] = bool(board["payment_images"])
+            out.append(_with_workflow(board, has_proof=bool(board.get("has_proof"))))
     return out
 
 

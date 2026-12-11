@@ -448,3 +448,42 @@ def list_receipt_cancels(
     except Exception:
         return []
     return list(resp.data or [])
+
+
+def list_receipt_cancels_recent(
+    client: Client, *, limit: int = 500
+) -> list[dict[str, Any]]:
+    """Canceled receipt history for the ใบเสร็จรับเงิน board (audit trail)."""
+    try:
+        resp = (
+            _table(client, "receipt_cancel")
+            .select("*")
+            .order("canceled_at", desc=True)
+            .limit(max(1, min(int(limit or 500), 1000)))
+            .execute()
+        )
+    except Exception:
+        return []
+    return list(resp.data or [])
+
+
+def get_receipt_cancel_by_voucno(
+    client: Client, voucno: str
+) -> dict[str, Any] | None:
+    """Latest cancel audit row for a voucher number, or None."""
+    vno = (voucno or "").strip()
+    if not vno:
+        return None
+    try:
+        resp = (
+            _table(client, "receipt_cancel")
+            .select("*")
+            .eq("voucno", vno)
+            .order("canceled_at", desc=True)
+            .limit(1)
+            .execute()
+        )
+    except Exception:
+        return None
+    rows = list(resp.data or [])
+    return dict(rows[0]) if rows else None
