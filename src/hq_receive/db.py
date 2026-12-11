@@ -458,25 +458,109 @@ def cancel_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
     return updated
 
 
-def list_history(*, limit: int = 40) -> list[dict[str, Any]]:
+_HISTORY_STATUS_LABELS = {
+    "draft": "ร่าง",
+    "dry_run": "ร่าง (ทดสอบ)",
+    "confirming": "กำลังยืนยัน",
+    "confirmed": "รับเข้าแล้ว",
+    "canceled": "ยกเลิก",
+}
+
+_HISTORY_LIST_COLS = (
+    "receipt_id,short_id,status,vendor_acctno,vendor_name,vendor_billno,"
+    "kcw_billno,pimas_billno,receive_date,net,doc_type,confirmed_at,updated_at,extraction_id"
+)
+
+
+def _history_search_needle(q: str) -> str:
+    # Strip PostgREST ``or`` / like metacharacters so a typed bill no cannot break the filter.
+    return (
+        (q or "")
+        .strip()
+        .replace("%", "")
+        .replace("_", "")
+        .replace("*", "")
+        .replace(",", " ")
+        .replace("(", " ")
+        .replace(")", " ")
+        .strip()
+    )
+
+
+def _history_row_matches(row: dict[str, Any], needle: str) -> bool:
+    n = (needle or "").strip().lower()
+    if not n:
+        return True
+    status = str(row.get("status") or "")
+    hay = " ".join(
+        [
+            str(row.get(k) or "")
+            for k in (
+                "vendor_billno",
+                "kcw_billno",
+                "pimas_billno",
+                "vendor_acctno",
+                "vendor_name",
+                "status",
+                "short_id",
+                "receipt_id",
+            )
+        ]
+        + [_HISTORY_STATUS_LABELS.get(status, "")]
+    ).lower()
+    return n in hay
+
+
+def _history_status_codes_for_needle(needle: str) -> list[str]:
+    n = (needle or "").strip().lower()
+    if not n:
+        return []
+    return [
+        code
+        for code, label in _HISTORY_STATUS_LABELS.items()
+        if n in code.lower() or n in label.lower()
+    ]
+
+
+def list_history(*, limit: int = 40, q: str = "") -> list[dict[str, Any]]:
+    """Recent receipts for the history tab.
+
+    Default (no ``q``): newest ``limit`` rows only — keeps the tab fast.
+    With ``q``: search bill / vendor / status fields across the database (not just
+    the recent window), still capped by ``limit``.
+    """
+    needle = _history_search_needle(q)
     if _use_memory():
         rows = sorted(
             _MEMORY.values(),
             key=lambda r: r.get("updated_at") or "",
             reverse=True,
         )
+        if needle:
+            rows = [r for r in rows if _history_row_matches(r, needle)]
         return [{**r, "_storage": "memory"} for r in rows[:limit]]
     client = get_hq_receive_supabase_client()
-    return _rows(
+    query = (
         _table(client, "receipts")
-        .select(
-            "receipt_id,short_id,status,vendor_acctno,vendor_name,vendor_billno,"
-            "kcw_billno,pimas_billno,receive_date,net,doc_type,confirmed_at,updated_at,extraction_id"
-        )
+        .select(_HISTORY_LIST_COLS)
         .order("updated_at", desc=True)
-        .limit(limit)
-        .execute()
     )
+    if needle:
+        # PostgREST ``or`` + ``ilike``; status Thai labels mapped to ``status.eq``.
+        parts = [
+            f"vendor_billno.ilike.%{needle}%",
+            f"kcw_billno.ilike.%{needle}%",
+            f"pimas_billno.ilike.%{needle}%",
+            f"vendor_acctno.ilike.%{needle}%",
+            f"vendor_name.ilike.%{needle}%",
+            f"short_id.ilike.%{needle}%",
+            f"receipt_id.ilike.%{needle}%",
+            f"status.ilike.%{needle}%",
+        ]
+        for code in _history_status_codes_for_needle(needle):
+            parts.append(f"status.eq.{code}")
+        query = query.or_(",".join(parts))
+    return _rows(query.limit(limit).execute())
 
 
 def _chunked(values: list[str], size: int = 80) -> list[list[str]]:
