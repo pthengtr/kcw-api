@@ -37,6 +37,7 @@ from src.hq_receive.rules import (
     qty_tolerance,
     totals_mismatch,
 )
+from src.hq_receive.writers.claim_pimas import post_claim_receive, post_goods_claim
 from src.hq_receive.writers.credit_note_pimas import (
     post_goods_return,
     stamp_vendor_cn_doc,
@@ -528,10 +529,17 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 - putaway state is informational only
         stored = {}
     returned = db.returned_qty_by_line(rid)
+    claimed = db.claimed_qty_by_line(rid)
+    claim_open = db.claim_open_qty_by_line(rid)
     returns = [
         cn
         for cn in db.list_credit_notes(receipt_id=rid, kind="return", limit=50)
         if str(cn.get("status") or "") != "canceled"
+    ]
+    claims = [
+        c
+        for c in db.list_claims(receipt_id=rid, limit=50)
+        if str(c.get("status") or "") != "canceled"
     ]
     lines: list[dict[str, Any]] = []
     for ln in _enrich_lines_with_packs(list(receipt.get("lines") or [])):
@@ -553,16 +561,24 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
         else:
             stage = "waiting"
         received = line_received_qty(ln)
-        already = float(returned.get(line_no, 0.0) or 0)
-        returnable = 0.0 if hold else max(0.0, round(received - already, 4))
+        already_ret = float(returned.get(line_no, 0.0) or 0)
+        already_claim = float(claimed.get(line_no, 0.0) or 0)
+        open_claim = float(claim_open.get(line_no, 0.0) or 0)
+        # Claimed-out units (even after replacement in) cannot be returned/claimed again.
+        available = 0.0 if hold else max(
+            0.0, round(received - already_ret - already_claim, 4)
+        )
         lines.append(
             {
                 **ln,
                 "storable_qty": storable,
                 "stored_qty": done,
                 "store_status": stage,
-                "returned_qty": already,
-                "returnable_qty": returnable,
+                "returned_qty": already_ret,
+                "claimed_qty": already_claim,
+                "claim_open_qty": open_claim,
+                "returnable_qty": available,
+                "claimable_qty": available,
             }
         )
     receipt = {k: v for k, v in receipt.items() if k != "lines"}
@@ -573,7 +589,10 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
     status = str(receipt.get("status") or "")
     confirmed = status == "confirmed"
     editing = status == "editing"
-    can_return = confirmed and any(float(ln.get("returnable_qty") or 0) > qty_tolerance() for ln in lines)
+    can_return = confirmed and any(
+        float(ln.get("returnable_qty") or 0) > qty_tolerance() for ln in lines
+    )
+    can_claim = can_return
     can_recover = status == "confirming" and not receipt.get("confirmed_at")
     # Unlock is the only edit entry for committed bills (admin/exec). After unlock,
     # staff resume key-in and save via amend. Direct can_amend on confirmed is false.
@@ -582,11 +601,13 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
         "lines": lines,
         "amendments": amendments,
         "returns": returns,
+        "claims": claims,
         "can_amend": False,
         "can_unlock": confirmed and bool(str(receipt.get("pimas_billno") or "").strip()),
         "can_resume_edit": editing,
         "can_lock": editing,
         "can_return": can_return,
+        "can_claim": can_claim,
         "can_recover": can_recover,
         "unlock_reason": receipt.get("unlock_reason"),
     }
@@ -1373,8 +1394,16 @@ def _remember_vendor_vat(receipt: dict[str, Any], *, actor: str) -> None:
         pass  # preference is a convenience; never fail a posted receipt
 
 
-def credit_notes_payload(*, status: str = "", limit: int = 80) -> dict[str, Any]:
-    return {"credit_notes": db.list_credit_notes(status=status, limit=limit)}
+def credit_notes_payload(
+    *, status: str = "", kind: str = "", limit: int = 80
+) -> dict[str, Any]:
+    return {
+        "credit_notes": db.list_credit_notes(status=status, kind=kind, limit=limit)
+    }
+
+
+def claims_payload(*, status: str = "open", limit: int = 80) -> dict[str, Any]:
+    return {"claims": db.list_claims(status=status, limit=limit)}
 
 
 def _source_receipt_for_cn(cn: dict[str, Any]) -> dict[str, Any] | None:
@@ -1453,10 +1482,39 @@ def print_credit_note_html(credit_note_id: str, *, autoprint: bool = True) -> st
     )
 
 
+def _available_qty_by_line(receipt: dict[str, Any]) -> dict[int, float]:
+    """received − returned − claimed (non-canceled) per line_no."""
+    rid = str(receipt.get("receipt_id") or "")
+    returned = db.returned_qty_by_line(rid)
+    claimed = db.claimed_qty_by_line(rid)
+    out: dict[int, float] = {}
+    for ln in receipt.get("lines") or []:
+        try:
+            no = int(ln.get("line_no") or 0)
+        except (TypeError, ValueError):
+            continue
+        if no <= 0:
+            continue
+        if str(ln.get("status") or "ok").lower() == "hold":
+            out[no] = 0.0
+            continue
+        received = line_received_qty(ln)
+        out[no] = max(
+            0.0,
+            round(
+                received
+                - float(returned.get(no, 0) or 0)
+                - float(claimed.get(no, 0) or 0),
+                4,
+            ),
+        )
+    return out
+
+
 def _build_return_lines(
     receipt: dict[str, Any], selections: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Validate return selections against received − already-returned qty."""
+    """Validate return selections against received − returned − claimed qty."""
     by_no: dict[int, dict[str, Any]] = {}
     for ln in receipt.get("lines") or []:
         try:
@@ -1465,7 +1523,7 @@ def _build_return_lines(
             continue
         if no > 0:
             by_no[no] = ln
-    already = db.returned_qty_by_line(str(receipt.get("receipt_id") or ""))
+    available = _available_qty_by_line(receipt)
     out: list[dict[str, Any]] = []
     seen: set[int] = set()
     for raw in selections or []:
@@ -1486,8 +1544,7 @@ def _build_return_lines(
             raise HqReceiveError("return_line", f"ไม่พบรายการที่ {line_no} ในบิลนี้")
         if str(ln.get("status") or "ok").lower() == "hold":
             raise HqReceiveError("return_hold", f"รายการ {ln.get('bcode')} ถูกพัก — คืนไม่ได้")
-        received = line_received_qty(ln)
-        returnable = max(0.0, round(received - float(already.get(line_no, 0) or 0), 4))
+        returnable = float(available.get(line_no, 0) or 0)
         if qty > returnable + qty_tolerance():
             raise HqReceiveError(
                 "return_over",
@@ -1518,6 +1575,70 @@ def _build_return_lines(
         seen.add(line_no)
     if not out:
         raise HqReceiveError("return_empty", "เลือกรายการและจำนวนที่ต้องการคืน")
+    return out
+
+
+def _build_claim_lines(
+    receipt: dict[str, Any], selections: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Validate claim selections (same availability pool as return; amount 0)."""
+    by_no: dict[int, dict[str, Any]] = {}
+    for ln in receipt.get("lines") or []:
+        try:
+            no = int(ln.get("line_no") or 0)
+        except (TypeError, ValueError):
+            continue
+        if no > 0:
+            by_no[no] = ln
+    available = _available_qty_by_line(receipt)
+    out: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for raw in selections or []:
+        try:
+            line_no = int(raw.get("line_no") or 0)
+        except (TypeError, ValueError):
+            line_no = 0
+        if line_no <= 0 or line_no in seen:
+            continue
+        try:
+            qty = float(raw.get("qty") or 0)
+        except (TypeError, ValueError):
+            qty = 0.0
+        if qty <= qty_tolerance():
+            continue
+        ln = by_no.get(line_no)
+        if not ln:
+            raise HqReceiveError("claim_line", f"ไม่พบรายการที่ {line_no} ในบิลนี้")
+        if str(ln.get("status") or "ok").lower() == "hold":
+            raise HqReceiveError("claim_hold", f"รายการ {ln.get('bcode')} ถูกพัก — เคลมไม่ได้")
+        claimable = float(available.get(line_no, 0) or 0)
+        if qty > claimable + qty_tolerance():
+            raise HqReceiveError(
+                "claim_over",
+                f"รายการ {ln.get('bcode')} เคลมได้เหลือ {claimable:g} (ขอเคลม {qty:g})",
+            )
+        qty = round(min(qty, claimable), 4)
+        cost = float(
+            ln.get("unit_cost_4dp")
+            if ln.get("unit_cost_4dp") is not None
+            else (ln.get("cost") or 0)
+        )
+        out.append(
+            {
+                **dict(ln),
+                "line_no": line_no,
+                "qty": qty,
+                "qty_claimed": qty,
+                "qty_received": 0.0,
+                "discount": 0.0,
+                "amount": 0.0,
+                "cost": cost,
+                "unit_cost": cost,
+            }
+        )
+        seen.add(line_no)
+    if not out:
+        raise HqReceiveError("claim_empty", "เลือกรายการและจำนวนที่ต้องการเคลม")
     return out
 
 
@@ -1582,9 +1703,160 @@ def return_goods(receipt_id: str, body: dict[str, Any], *, actor: str) -> dict[s
         "receipt": detail["receipt"],
         "lines": detail["lines"],
         "returns": detail["returns"],
+        "claims": detail["claims"],
         "write": result,
         "credit_note": credit_note_row or cn_meta,
         "can_return": detail["can_return"],
+        "can_claim": detail["can_claim"],
+        "write_enabled": get_hq_receive_settings().write_enabled,
+        "warnings": warnings,
+    }
+
+
+def claim_goods(receipt_id: str, body: dict[str, Any], *, actor: str) -> dict[str, Any]:
+    """Post-confirm warranty claim: KCWN/7KCWN stock-out (zero AP) + open claim overlay."""
+    receipt = db.get_receipt(receipt_id)
+    if str(receipt.get("status") or "") != "confirmed":
+        raise HqReceiveError("not_confirmed", "เคลมได้เฉพาะบิลที่ยืนยันรับเข้าแล้ว")
+    reason = str(body.get("reason") or "").strip()
+    lines = _build_claim_lines(receipt, list(body.get("lines") or []))
+    result = post_goods_claim(
+        receipt,
+        lines=lines,
+        reason=reason,
+        operator=actor,
+    )
+    claim_row = None
+    warnings: list[str] = []
+    claim_meta = result.get("claim") or {}
+    wn_billno = result.get("wn_billno") or claim_meta.get("wn_billno")
+    if claim_meta and wn_billno and not result.get("dry_run"):
+        claim_row = db.save_claim(
+            {
+                "receipt_id": receipt_id,
+                "source_pimas_billno": str(
+                    result.get("source_pimas_billno")
+                    or receipt.get("pimas_billno")
+                    or ""
+                ),
+                "wn_billno": str(wn_billno),
+                "vendor_acctno": receipt.get("vendor_acctno"),
+                "vendor_name": receipt.get("vendor_name"),
+                "is_vat": bool(claim_meta.get("is_vat")),
+                "status": "open",
+                "reason": reason,
+                "lines": lines,
+                "created_by": actor,
+            }
+        )
+        warnings.append(f"สร้างบิลเคลม {wn_billno} — รอรับของเคลมที่แท็บรอจัดการ")
+    elif result.get("dry_run"):
+        warnings.append(
+            "Dry-run: จะสร้างบิลเคลม " + str((claim_meta.get("prefix") or "") + "…")
+        )
+    detail = history_detail_payload(receipt_id)
+    return {
+        "receipt": detail["receipt"],
+        "lines": detail["lines"],
+        "returns": detail["returns"],
+        "claims": detail["claims"],
+        "write": result,
+        "claim": claim_row or claim_meta,
+        "can_return": detail["can_return"],
+        "can_claim": detail["can_claim"],
+        "write_enabled": get_hq_receive_settings().write_enabled,
+        "warnings": warnings,
+    }
+
+
+def receive_claim_goods(
+    claim_id: str, body: dict[str, Any], *, actor: str
+) -> dict[str, Any]:
+    """Mark replacement received against an open claim → KCDN/7KCDN (same SKU, overlay cost)."""
+    claim = db.get_claim(claim_id)
+    status = str(claim.get("status") or "")
+    if status in {"canceled", "closed"}:
+        raise HqReceiveError("claim_closed", "รายการเคลมนี้ปิดหรือยกเลิกแล้ว")
+    by_no: dict[int, dict[str, Any]] = {}
+    for ln in claim.get("lines") or []:
+        try:
+            by_no[int(ln.get("line_no") or 0)] = ln
+        except (TypeError, ValueError):
+            continue
+    receive_lines: list[dict[str, Any]] = []
+    line_qtys: dict[int, float] = {}
+    for raw in list(body.get("lines") or []):
+        try:
+            line_no = int(raw.get("line_no") or 0)
+        except (TypeError, ValueError):
+            line_no = 0
+        try:
+            qty = float(raw.get("qty") or 0)
+        except (TypeError, ValueError):
+            qty = 0.0
+        if line_no <= 0 or qty <= qty_tolerance():
+            continue
+        src = by_no.get(line_no)
+        if not src:
+            raise HqReceiveError("claim_line", f"ไม่พบรายการเคลมที่ {line_no}")
+        open_qty = max(
+            0.0,
+            round(
+                float(src.get("qty_claimed") or 0) - float(src.get("qty_received") or 0),
+                4,
+            ),
+        )
+        if qty > open_qty + qty_tolerance():
+            raise HqReceiveError(
+                "claim_over",
+                f"รหัส {src.get('bcode')} รับของเคลมได้เหลือ {open_qty:g} (ขอรับ {qty:g})",
+            )
+        qty = round(min(qty, open_qty), 4)
+        # Same SKU only — refuse bcode override.
+        req_bcode = str(raw.get("bcode") or "").strip()
+        src_bcode = str(src.get("bcode") or "").strip()
+        if req_bcode and req_bcode != src_bcode:
+            raise HqReceiveError(
+                "claim_sku",
+                f"รับของเคลมต้องเป็นรหัสเดิม {src_bcode} (ไม่รับ {req_bcode})",
+            )
+        cost = float(src.get("unit_cost") or src.get("cost") or 0)
+        receive_lines.append(
+            {
+                **dict(src),
+                "line_no": line_no,
+                "bcode": src_bcode,
+                "qty": qty,
+                "cost": cost,
+                "unit_cost": cost,
+                "amount": 0.0,
+            }
+        )
+        line_qtys[line_no] = qty
+    if not receive_lines:
+        raise HqReceiveError("claim_receive_empty", "ระบุจำนวนที่รับของเคลม")
+
+    result = post_claim_receive(claim, lines=receive_lines, operator=actor)
+    warnings: list[str] = []
+    updated = claim
+    dn_billno = result.get("dn_billno") or (result.get("receive") or {}).get("dn_billno")
+    if not result.get("dry_run") and dn_billno:
+        updated = db.apply_claim_receive(
+            claim_id,
+            line_qtys=line_qtys,
+            dn_billno=str(dn_billno),
+            actor=actor,
+        )
+        warnings.append(f"รับของเคลมแล้ว · {dn_billno}")
+    elif result.get("dry_run"):
+        warnings.append(
+            "Dry-run: จะสร้างบิลรับของเคลม "
+            + str(((result.get("receive") or {}).get("prefix") or "") + "…")
+        )
+    return {
+        "claim": updated,
+        "write": result,
+        "dn_billno": dn_billno,
         "write_enabled": get_hq_receive_settings().write_enabled,
         "warnings": warnings,
     }
