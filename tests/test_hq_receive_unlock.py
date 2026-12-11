@@ -161,6 +161,73 @@ def test_save_draft_while_editing(memory):
     assert float(saved["net"]) == pytest.approx(214.0)
 
 
+def test_search_legacy_skips_overlaid_newest_window(monkeypatch):
+    """Newest PARTS9 rows are often already in overlay — must scan past them."""
+    from src.hq_receive import legacy_adopt
+
+    overlaid = {f"NEW{i}" for i in range(40)}
+    rows = [
+        {
+            "BILLNO": f"NEW{i}",
+            "ACCTNO": "V1",
+            "ACCTNAME": "A",
+            "NOTENO": "",
+            "BOOKNO": "1",
+            "JOURMODE": "2",
+            "CASHED": "N",
+            "PAID": "N",
+            "BILLDATE": "2026-12-10",
+            "BEFORETAX": 1,
+            "TAX": 0,
+            "AFTERTAX": 1,
+            "DISCOUNT": 0,
+            "PO": "",
+            "RE": "",
+            "SALE": "",
+        }
+        for i in range(40)
+    ] + [
+        {
+            "BILLNO": "LEGACY1",
+            "ACCTNO": "7VP",
+            "ACCTNAME": "Old",
+            "NOTENO": "INV-9",
+            "BOOKNO": "1",
+            "JOURMODE": "2",
+            "CASHED": "N",
+            "PAID": "N",
+            "BILLDATE": "2026-12-01",
+            "BEFORETAX": 10,
+            "TAX": 0,
+            "AFTERTAX": 10,
+            "DISCOUNT": 0,
+            "PO": "",
+            "RE": "",
+            "SALE": "",
+        }
+    ]
+
+    class _Conn:
+        def execute(self, *a, **k):
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(legacy_adopt, "_overlay_pimas_keys", lambda: overlaid)
+    monkeypatch.setattr(
+        legacy_adopt,
+        "writer_engine_for_branch",
+        lambda branch: SimpleNamespace(connect=lambda: _Conn()),
+    )
+    found = legacy_adopt.search_legacy_pimas(limit=5)
+    assert [b["pimas_billno"] for b in found] == ["LEGACY1"]
+    assert found[0]["vendor_billno"] == "INV-9"
+
+
 def test_adopt_maps_pimas_pidet(memory, monkeypatch):
     header = {
         "BILLNO": "V69120999",

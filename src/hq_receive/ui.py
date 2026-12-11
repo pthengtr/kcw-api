@@ -693,7 +693,10 @@ async function api(path, opts={}){
 function setTab(name){
   document.querySelectorAll('.tabs button').forEach(btn=> btn.classList.toggle('on', btn.dataset.tab === name));
   ['receive','queue','stickers','history'].forEach(t=> el('tab-'+t).hidden = t !== name);
-  if(name==='history') loadHistory();
+  if(name==='history'){
+    loadHistory();
+    if(CAN_UNLOCK) loadLegacyBills().catch(e=> showBanner(e.message, true));
+  }
   if(name==='queue') loadQueue();
   if(name==='stickers'){
     renderStickerLines();
@@ -3196,6 +3199,8 @@ if(CAN_UNLOCK){
   el('legacyAdoptPanel').hidden = false;
   el('btnLegacySearch').onclick = ()=> loadLegacyBills().catch(e=> showBanner(e.message, true));
   el('legacyQ').addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); el('btnLegacySearch').click(); }});
+  // Prefetch so the panel is not empty until the first manual search.
+  loadLegacyBills().catch(()=>{});
 }
 el('stickerQ').addEventListener('input', ()=>{ renderStickerPending(); renderStickerJobs(); });
 document.querySelectorAll('#historyTable th[data-sort]').forEach(th=>{
