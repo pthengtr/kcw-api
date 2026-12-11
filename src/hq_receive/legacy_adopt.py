@@ -45,20 +45,58 @@ def _overlay_pimas_keys() -> set[str]:
         return keys
     try:
         client = db.get_hq_receive_supabase_client()
-        rows = db._rows(  # noqa: SLF001
-            db._table(client, "receipts")  # noqa: SLF001
-            .select("pimas_billno,status")
-            .not_.is_("pimas_billno", "null")
-            .limit(5000)
-            .execute()
-        )
-        for r in rows:
-            bn = str(r.get("pimas_billno") or "").strip()
-            if bn and str(r.get("status") or "") != "canceled":
-                keys.add(bn.upper())
+        # Page through all overlay bill keys — a hard 5k cap hid nothing today, but
+        # recent HQ-receive posts fill the newest PARTS9 window and would starve
+        # legacy results if we under-count overlay keys.
+        start = 0
+        page = 1000
+        while True:
+            rows = db._rows(  # noqa: SLF001
+                db._table(client, "receipts")  # noqa: SLF001
+                .select("pimas_billno,status")
+                .not_.is_("pimas_billno", "null")
+                .range(start, start + page - 1)
+                .execute()
+            )
+            if not rows:
+                break
+            for r in rows:
+                bn = str(r.get("pimas_billno") or "").strip()
+                if bn and str(r.get("status") or "") != "canceled":
+                    keys.add(bn.upper())
+            if len(rows) < page:
+                break
+            start += page
     except Exception:
         pass
     return keys
+
+
+def _row_to_legacy_bill(row: dict[str, Any]) -> dict[str, Any]:
+    billno = str(row.get("BILLNO") or "").strip()
+    vendor_doc = clean_vendor_billno(row.get("NOTENO")) or billno
+    return {
+        "pimas_billno": billno,
+        "vendor_acctno": str(row.get("ACCTNO") or "").strip(),
+        "vendor_name": str(row.get("ACCTNAME") or "").strip() or None,
+        "vendor_billno": vendor_doc,
+        "vendor_bill_date": _iso_date(row.get("BILLDATE")),
+        "receive_date": _iso_date(row.get("BILLDATE")),
+        "beforetax": _num(row.get("BEFORETAX")),
+        "tax": _num(row.get("TAX")),
+        "net": _num(row.get("AFTERTAX")),
+        "discount": _num(row.get("DISCOUNT")),
+        "pay_method": "cash"
+        if str(row.get("CASHED") or "").strip().upper() == "Y"
+        or str(row.get("BOOKNO") or "").strip() == "2"
+        else "credit",
+        "vat_mode": "non_vat"
+        if str(row.get("JOURMODE") or "").strip() == "2"
+        else "inclusive",
+        "po_docnos": [p for p in [str(row.get("PO") or "").strip()] if p],
+        "paid": str(row.get("PAID") or "").strip().upper() == "Y",
+        "receiver": str(row.get("RE") or row.get("SALE") or "").strip() or None,
+    }
 
 
 def search_legacy_pimas(
@@ -67,7 +105,12 @@ def search_legacy_pimas(
     acctno: str = "",
     limit: int = 30,
 ) -> list[dict[str, Any]]:
-    """List HQ purchase PIMAS rows that have no hq_receive overlay yet."""
+    """List HQ purchase PIMAS rows that have no hq_receive overlay yet.
+
+    Recent PARTS9 rows are almost all HQ-receive posts already in overlay, so we
+    must scan past the newest window (not ``TOP limit`` then filter) or the UI
+    shows an empty list.
+    """
     needle = (q or "").strip()
     acct = (acctno or "").strip()
     lim = max(1, min(int(limit or 30), 50))
@@ -77,7 +120,7 @@ def search_legacy_pimas(
         "LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'",
         "LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt",
     ]
-    params: dict[str, Any] = {"bt": BILLTYPE_PURCHASE, "lim": lim}
+    params: dict[str, Any] = {"bt": BILLTYPE_PURCHASE}
     if acct:
         clauses.append("LTRIM(RTRIM(ACCTNO)) = :acct")
         params["acct"] = acct
@@ -88,8 +131,11 @@ def search_legacy_pimas(
         )
         params["q"] = f"%{needle}%"
     where = " AND ".join(clauses)
+    # Literal TOP — pyodbc does not bind TOP (:n) reliably. Scan a wide window so
+    # overlaid HQ-receive bills do not starve the result set.
+    scan = 2000 if not needle else max(200, lim * 20)
     sql = f"""
-        SELECT TOP (:lim)
+        SELECT TOP ({int(scan)})
                LTRIM(RTRIM(BILLNO)) AS BILLNO,
                LTRIM(RTRIM(ACCTNO)) AS ACCTNO,
                LTRIM(RTRIM(COALESCE(ACCTNAME,''))) AS ACCTNAME,
@@ -113,31 +159,7 @@ def search_legacy_pimas(
         billno = str(row.get("BILLNO") or "").strip()
         if not billno or billno.upper() in overlaid:
             continue
-        vendor_doc = clean_vendor_billno(row.get("NOTENO")) or billno
-        out.append(
-            {
-                "pimas_billno": billno,
-                "vendor_acctno": str(row.get("ACCTNO") or "").strip(),
-                "vendor_name": str(row.get("ACCTNAME") or "").strip() or None,
-                "vendor_billno": vendor_doc,
-                "vendor_bill_date": _iso_date(row.get("BILLDATE")),
-                "receive_date": _iso_date(row.get("BILLDATE")),
-                "beforetax": _num(row.get("BEFORETAX")),
-                "tax": _num(row.get("TAX")),
-                "net": _num(row.get("AFTERTAX")),
-                "discount": _num(row.get("DISCOUNT")),
-                "pay_method": "cash"
-                if str(row.get("CASHED") or "").strip().upper() == "Y"
-                or str(row.get("BOOKNO") or "").strip() == "2"
-                else "credit",
-                "vat_mode": "non_vat"
-                if str(row.get("JOURMODE") or "").strip() == "2"
-                else "inclusive",
-                "po_docnos": [p for p in [str(row.get("PO") or "").strip()] if p],
-                "paid": str(row.get("PAID") or "").strip().upper() == "Y",
-                "receiver": str(row.get("RE") or row.get("SALE") or "").strip() or None,
-            }
-        )
+        out.append(_row_to_legacy_bill(dict(row)))
         if len(out) >= lim:
             break
     return out
