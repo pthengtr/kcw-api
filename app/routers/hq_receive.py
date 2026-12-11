@@ -743,13 +743,24 @@ def api_cancel(request: Request, receipt_id: str):
 
 @router.get("/api/history")
 @router.get("/api/receipts/history")
-def api_history(request: Request, limit: int = 40, q: str = ""):
+def api_history(
+    request: Request,
+    page: int = 1,
+    page_size: int = 30,
+    limit: int | None = None,
+    q: str = "",
+):
     ident, err = _require_api(request)
     if err is not None:
         return err
     try:
-        # Recent window stays small for tab load; ``q`` searches the full receipts table.
-        return history_payload(limit=max(1, min(int(limit or 40), 100)), q=q or "")
+        # One page at a time; ``q`` searches the full receipts table (not just the open page).
+        size = int(limit) if limit is not None else int(page_size or 30)
+        return history_payload(
+            page=max(1, int(page or 1)),
+            page_size=max(1, min(size, 100)),
+            q=q or "",
+        )
     except Exception as exc:
         return _err(exc)
 

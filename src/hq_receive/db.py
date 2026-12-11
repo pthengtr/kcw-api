@@ -522,13 +522,29 @@ def _history_status_codes_for_needle(needle: str) -> list[str]:
     ]
 
 
-def list_history(*, limit: int = 40, q: str = "") -> list[dict[str, Any]]:
-    """Recent receipts for the history tab.
+def _history_filter_parts(needle: str) -> list[str]:
+    # PostgREST ``or`` + ``ilike``; status Thai labels mapped to ``status.eq``.
+    parts = [
+        f"vendor_billno.ilike.%{needle}%",
+        f"kcw_billno.ilike.%{needle}%",
+        f"pimas_billno.ilike.%{needle}%",
+        f"vendor_acctno.ilike.%{needle}%",
+        f"vendor_name.ilike.%{needle}%",
+        f"short_id.ilike.%{needle}%",
+        f"receipt_id.ilike.%{needle}%",
+        f"status.ilike.%{needle}%",
+    ]
+    for code in _history_status_codes_for_needle(needle):
+        parts.append(f"status.eq.{code}")
+    return parts
 
-    Default (no ``q``): newest ``limit`` rows only — keeps the tab fast.
-    With ``q``: search bill / vendor / status fields across the database (not just
-    the recent window), still capped by ``limit``.
-    """
+
+def _query_history(
+    *, limit: int, offset: int = 0, q: str = "", with_count: bool = False
+) -> tuple[list[dict[str, Any]], int]:
+    """Newest-first history slice. When ``with_count``, ``total`` is the full match count."""
+    limit = max(0, int(limit))
+    offset = max(0, int(offset))
     needle = _history_search_needle(q)
     if _use_memory():
         rows = sorted(
@@ -538,29 +554,60 @@ def list_history(*, limit: int = 40, q: str = "") -> list[dict[str, Any]]:
         )
         if needle:
             rows = [r for r in rows if _history_row_matches(r, needle)]
-        return [{**r, "_storage": "memory"} for r in rows[:limit]]
+        total = len(rows)
+        page = [{**r, "_storage": "memory"} for r in rows[offset : offset + limit]]
+        return page, total
+
     client = get_hq_receive_supabase_client()
+    select_kwargs: dict[str, Any] = {}
+    if with_count:
+        select_kwargs["count"] = "exact"
     query = (
         _table(client, "receipts")
-        .select(_HISTORY_LIST_COLS)
+        .select(_HISTORY_LIST_COLS, **select_kwargs)
         .order("updated_at", desc=True)
     )
     if needle:
-        # PostgREST ``or`` + ``ilike``; status Thai labels mapped to ``status.eq``.
-        parts = [
-            f"vendor_billno.ilike.%{needle}%",
-            f"kcw_billno.ilike.%{needle}%",
-            f"pimas_billno.ilike.%{needle}%",
-            f"vendor_acctno.ilike.%{needle}%",
-            f"vendor_name.ilike.%{needle}%",
-            f"short_id.ilike.%{needle}%",
-            f"receipt_id.ilike.%{needle}%",
-            f"status.ilike.%{needle}%",
-        ]
-        for code in _history_status_codes_for_needle(needle):
-            parts.append(f"status.eq.{code}")
-        query = query.or_(",".join(parts))
-    return _rows(query.limit(limit).execute())
+        query = query.or_(",".join(_history_filter_parts(needle)))
+    if limit <= 0:
+        if with_count:
+            resp = query.limit(0).execute()
+            return [], int(resp.count or 0)
+        return [], 0
+    resp = query.range(offset, offset + limit - 1).execute()
+    rows = _rows(resp)
+    if with_count:
+        return rows, int(resp.count if resp.count is not None else len(rows))
+    return rows, len(rows)
+
+
+def list_history(*, limit: int = 40, offset: int = 0, q: str = "") -> list[dict[str, Any]]:
+    """Recent receipts for the history tab / backlog helpers.
+
+    Default (no ``q``): newest ``limit`` rows from ``offset`` — keeps callers fast.
+    With ``q``: search bill / vendor / status fields across the database (not just
+    the recent window), still capped by ``limit``.
+    """
+    rows, _total = _query_history(limit=limit, offset=offset, q=q, with_count=False)
+    return rows
+
+
+def list_history_page(
+    *, page: int = 1, page_size: int = 30, q: str = ""
+) -> dict[str, Any]:
+    """Paginated history for the UI: one page of rows + total matching count."""
+    page = max(1, int(page or 1))
+    page_size = max(1, min(int(page_size or 30), 100))
+    offset = (page - 1) * page_size
+    rows, total = _query_history(
+        limit=page_size, offset=offset, q=q, with_count=True
+    )
+    return {
+        "receipts": rows,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
 
 
 def _chunked(values: list[str], size: int = 80) -> list[list[str]]:
