@@ -161,6 +161,39 @@ def queue_payload(*, status: str = "open") -> dict[str, Any]:
                                   "cn_status": cn.get("status"),
                                   "reason": cn.get("reason")},
                       "created_at": cn.get("created_at")})
+    for claim in db.list_claims(status="open", limit=50):
+        open_qty = 0.0
+        bcodes: list[str] = []
+        for ln in claim.get("lines") or []:
+            q = max(
+                0.0,
+                float(ln.get("qty_claimed") or 0) - float(ln.get("qty_received") or 0),
+            )
+            if q <= 0:
+                continue
+            open_qty += q
+            b = str(ln.get("bcode") or "").strip()
+            if b and b not in bcodes:
+                bcodes.append(b)
+        items.append(
+            {
+                "kind": "claim_open",
+                "id": claim.get("claim_id"),
+                "status": "open",
+                "payload": {
+                    "wn_billno": claim.get("wn_billno"),
+                    "source_pimas_billno": claim.get("source_pimas_billno"),
+                    "vendor": claim.get("vendor_name") or claim.get("vendor_acctno"),
+                    "reason": claim.get("reason"),
+                    "claim_status": claim.get("status"),
+                    "open_qty": round(open_qty, 4),
+                    "bcodes": bcodes,
+                    "receipt_id": claim.get("receipt_id"),
+                    "lines": claim.get("lines") or [],
+                },
+                "created_at": claim.get("created_at"),
+            }
+        )
     # A follow-up already linked to a listed credit note is the same job — show once.
     items = [
         it for it in items

@@ -25,6 +25,8 @@ from src.hq_receive.service import (
     confirm_receipt,
     create_draft,
     create_product_payload,
+    claim_goods,
+    claims_payload,
     credit_note_detail_payload,
     credit_notes_payload,
     discrepancies_payload,
@@ -40,6 +42,7 @@ from src.hq_receive.service import (
     open_pos_payload,
     open_vendors_payload,
     print_credit_note_html,
+    receive_claim_goods,
     recover_confirming_receipt,
     return_goods,
     save_draft,
@@ -129,6 +132,25 @@ class ReturnBody(BaseModel):
     lines: list[ReturnLineBody] = Field(default_factory=list)
     reason: str = ""
     reopen_po: bool = False
+
+
+class ClaimBody(BaseModel):
+    """Post-confirm warranty claim (KCWN/7KCWN stock-out; expect replacement)."""
+
+    lines: list[ReturnLineBody] = Field(default_factory=list)
+    reason: str = ""
+
+
+class ClaimReceiveLineBody(BaseModel):
+    line_no: int
+    qty: float
+    bcode: str = ""
+
+
+class ClaimReceiveBody(BaseModel):
+    """Receive replacement against an open claim (KCDN/7KCDN; same SKU)."""
+
+    lines: list[ClaimReceiveLineBody] = Field(default_factory=list)
 
 
 class UndoPutawayBody(BaseModel):
@@ -568,14 +590,56 @@ def api_discrepancies(request: Request, status: str = "open", limit: int = 80):
 
 
 @router.get("/api/credit-notes")
-def api_credit_notes(request: Request, status: str = "", limit: int = 80):
+def api_credit_notes(
+    request: Request, status: str = "", kind: str = "", limit: int = 80
+):
     ident, err = _require_api(request)
     if err is not None:
         return err
     try:
         return credit_notes_payload(
+            status=status,
+            kind=kind,
+            limit=max(1, min(int(limit or 80), 200)),
+        )
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.get("/api/claims")
+def api_claims(request: Request, status: str = "open", limit: int = 80):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return claims_payload(
             status=status, limit=max(1, min(int(limit or 80), 200))
         )
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.get("/api/claims/{claim_id}")
+def api_claim_detail(request: Request, claim_id: str):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        from src.hq_receive import db as hq_db
+
+        return {"claim": hq_db.get_claim(claim_id)}
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/claims/{claim_id}/receive")
+def api_claim_receive(request: Request, claim_id: str, body: ClaimReceiveBody):
+    """รับของเคลม — KCDN/7KCDN ทุนจากบิลซื้อเดิม (สต็อกเข้า / ไม่กระทบเจ้าหนี้)."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return receive_claim_goods(claim_id, body.model_dump(), actor=_actor(ident))
     except Exception as exc:
         return _err(exc)
 
@@ -817,6 +881,18 @@ def api_return_goods(request: Request, receipt_id: str, body: ReturnBody):
         return err
     try:
         return return_goods(receipt_id, body.model_dump(), actor=_actor(ident))
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/receipts/{receipt_id}/claim")
+def api_claim_goods(request: Request, receipt_id: str, body: ClaimBody):
+    """เคลมหลังยืนยันรับเข้า — ตัดสต็อก + KCWN/7KCWN (ไม่ลดหนี้) รอรับของแทน."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return claim_goods(receipt_id, body.model_dump(), actor=_actor(ident))
     except Exception as exc:
         return _err(exc)
 

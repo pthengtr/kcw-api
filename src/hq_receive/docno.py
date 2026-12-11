@@ -36,3 +36,27 @@ def format_cn(seq: int, *, is_vat: bool, when: date | datetime | None = None) ->
     """KCCN6911-003 / 7KCCN6911-001 — 3-digit monthly sequence."""
     n = max(1, int(seq))
     return f"{cn_prefix(is_vat=is_vat, when=when)}{n:03d}"
+
+
+def wn_prefix(*, is_vat: bool, when: date | datetime | None = None) -> str:
+    """Claim stock-out prefix: KCWN (non-VAT) or 7KCWN (VAT)."""
+    head = "7KCWN" if is_vat else "KCWN"
+    return f"{head}{buddhist_yymm(when)}-"
+
+
+def format_wn(seq: int, *, is_vat: bool, when: date | datetime | None = None) -> str:
+    """KCWN6911-003 / 7KCWN6911-001 — 3-digit monthly sequence."""
+    n = max(1, int(seq))
+    return f"{wn_prefix(is_vat=is_vat, when=when)}{n:03d}"
+
+
+def dn_prefix(*, is_vat: bool, when: date | datetime | None = None) -> str:
+    """Claim replacement stock-in prefix: KCDN (non-VAT) or 7KCDN (VAT)."""
+    head = "7KCDN" if is_vat else "KCDN"
+    return f"{head}{buddhist_yymm(when)}-"
+
+
+def format_dn(seq: int, *, is_vat: bool, when: date | datetime | None = None) -> str:
+    """KCDN6911-003 / 7KCDN6911-001 — 3-digit monthly sequence."""
+    n = max(1, int(seq))
+    return f"{dn_prefix(is_vat=is_vat, when=when)}{n:03d}"

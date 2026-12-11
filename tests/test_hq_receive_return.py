@@ -34,9 +34,11 @@ def memory(monkeypatch):
     monkeypatch.setattr(cn, "get_hq_receive_settings", lambda: cfg)
     db._MEMORY.clear()
     db._MEMORY_CREDIT_NOTES.clear()
+    db._MEMORY_CLAIMS.clear()
     yield db
     db._MEMORY.clear()
     db._MEMORY_CREDIT_NOTES.clear()
+    db._MEMORY_CLAIMS.clear()
 
 
 def _payload(**over: Any) -> dict[str, Any]:

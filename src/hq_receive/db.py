@@ -21,6 +21,7 @@ _MEMORY_EXTRACTIONS: dict[str, dict[str, Any]] = {}
 _MEMORY_DISCREPANCIES: list[dict[str, Any]] = []
 _MEMORY_PRINT_JOBS: list[dict[str, Any]] = []
 _MEMORY_CREDIT_NOTES: dict[str, dict[str, Any]] = {}
+_MEMORY_CLAIMS: dict[str, dict[str, Any]] = {}
 
 
 @lru_cache
@@ -1145,3 +1146,315 @@ def complete_credit_note(
         out = dict(row)
         out["_storage"] = "memory"
         return out
+
+
+def _claim_status_from_lines(lines: list[dict[str, Any]]) -> str:
+    claimed = 0.0
+    received = 0.0
+    for ln in lines or []:
+        claimed += float(ln.get("qty_claimed") or 0)
+        received += float(ln.get("qty_received") or 0)
+    tol = 1e-9
+    if claimed <= tol:
+        return "closed"
+    if received <= tol:
+        return "open"
+    if received + tol >= claimed:
+        return "closed"
+    return "partial"
+
+
+def save_claim(row: dict[str, Any]) -> dict[str, Any]:
+    """Persist a new warranty claim + lines (memory or Supabase)."""
+    cid = str(row.get("claim_id") or uuid.uuid4())
+    lines_in = list(row.get("lines") or [])
+    if not lines_in:
+        raise HqReceiveError("claim_empty", "ไม่มีรายการเคลม")
+    line_rows: list[dict[str, Any]] = []
+    for ln in lines_in:
+        try:
+            line_no = int(ln.get("line_no") or 0)
+        except (TypeError, ValueError):
+            line_no = 0
+        qty = float(ln.get("qty_claimed") or ln.get("qty") or 0)
+        if line_no <= 0 or qty <= 0:
+            continue
+        line_rows.append(
+            {
+                "claim_line_id": str(ln.get("claim_line_id") or uuid.uuid4()),
+                "claim_id": cid,
+                "line_no": line_no,
+                "bcode": str(ln.get("bcode") or "").strip(),
+                "descr": ln.get("descr"),
+                "ui": ln.get("ui"),
+                "mtp": ln.get("mtp"),
+                "qty_claimed": round(qty, 4),
+                "qty_received": round(float(ln.get("qty_received") or 0), 4),
+                "unit_cost": float(ln.get("unit_cost") or ln.get("cost") or 0),
+                "iclow_id": ln.get("iclow_id"),
+            }
+        )
+    if not line_rows:
+        raise HqReceiveError("claim_empty", "ไม่มีรายการเคลม")
+    status = str(row.get("status") or _claim_status_from_lines(line_rows))
+    payload = {
+        "claim_id": cid,
+        "receipt_id": row.get("receipt_id"),
+        "source_pimas_billno": str(row.get("source_pimas_billno") or "").strip(),
+        "wn_billno": str(row.get("wn_billno") or "").strip(),
+        "vendor_acctno": row.get("vendor_acctno") or "",
+        "vendor_name": row.get("vendor_name"),
+        "is_vat": bool(row.get("is_vat")),
+        "status": status,
+        "reason": (str(row.get("reason") or "").strip() or None),
+        "receives": list(row.get("receives") or []),
+        "created_by": row.get("created_by"),
+        "updated_by": row.get("updated_by") or row.get("created_by"),
+        "created_at": row.get("created_at") or _now(),
+        "updated_at": row.get("updated_at") or _now(),
+        "closed_at": row.get("closed_at"),
+    }
+    if payload["status"] == "closed" and not payload.get("closed_at"):
+        payload["closed_at"] = _now()
+    full = {**payload, "lines": line_rows}
+    _MEMORY_CLAIMS[cid] = full
+    if _use_memory():
+        out = dict(full)
+        out["_storage"] = "memory"
+        return out
+    try:
+        client = get_hq_receive_supabase_client()
+        header = {k: v for k, v in payload.items()}
+        inserted = _first(_table(client, "claims").insert(header).execute())
+        if not inserted:
+            raise HqReceiveError("claim_persist", "บันทึกเคลมไม่สำเร็จ — ลองใหม่อีกครั้ง")
+        for lr in line_rows:
+            _table(client, "claim_lines").insert(lr).execute()
+        full = {**inserted, "lines": line_rows, "_storage": "supabase"}
+        _MEMORY_CLAIMS[cid] = full
+        return full
+    except HqReceiveError:
+        raise
+    except Exception as exc:
+        raise HqReceiveError(
+            "claim_persist",
+            "บันทึกเคลมลงระบบไม่สำเร็จ — ตรวจ schema/การเชื่อมต่อแล้วลองใหม่",
+        ) from exc
+
+
+def get_claim(claim_id: str) -> dict[str, Any]:
+    cid = str(claim_id or "").strip()
+    if cid in _MEMORY_CLAIMS:
+        out = dict(_MEMORY_CLAIMS[cid])
+        out.setdefault("_storage", "memory")
+        return out
+    if _use_memory():
+        raise HqReceiveError("not_found", "ไม่พบรายการเคลม")
+    client = get_hq_receive_supabase_client()
+    row = _first(
+        _table(client, "claims").select("*").eq("claim_id", cid).limit(1).execute()
+    )
+    if not row:
+        raise HqReceiveError("not_found", "ไม่พบรายการเคลม")
+    lines = _rows(
+        _table(client, "claim_lines")
+        .select("*")
+        .eq("claim_id", cid)
+        .order("line_no")
+        .execute()
+    )
+    full = {**row, "lines": lines, "_storage": "supabase"}
+    _MEMORY_CLAIMS[cid] = full
+    return full
+
+
+def list_claims(
+    *,
+    status: str = "",
+    receipt_id: str = "",
+    limit: int = 80,
+) -> list[dict[str, Any]]:
+    st = (status or "").strip().lower()
+    statuses = {s.strip() for s in st.split(",") if s.strip()} if st else set()
+    # Convenience: status=open means open + partial (still expecting goods).
+    if statuses == {"open"}:
+        statuses = {"open", "partial"}
+    rid = str(receipt_id or "").strip()
+    rows = sorted(
+        _MEMORY_CLAIMS.values(),
+        key=lambda r: r.get("updated_at") or "",
+        reverse=True,
+    )
+    if statuses:
+        rows = [r for r in rows if str(r.get("status") or "").lower() in statuses]
+    if rid:
+        rows = [r for r in rows if str(r.get("receipt_id") or "") == rid]
+    if _use_memory():
+        return [{**r, "_storage": "memory"} for r in rows[:limit]]
+    try:
+        client = get_hq_receive_supabase_client()
+        q = (
+            _table(client, "claims")
+            .select("*")
+            .order("updated_at", desc=True)
+            .limit(limit)
+        )
+        if rid:
+            q = q.eq("receipt_id", rid)
+        db_rows = _rows(q.execute())
+        out: list[dict[str, Any]] = []
+        for row in db_rows:
+            if statuses and str(row.get("status") or "").lower() not in statuses:
+                continue
+            cid = str(row.get("claim_id") or "")
+            lines = _rows(
+                _table(client, "claim_lines")
+                .select("*")
+                .eq("claim_id", cid)
+                .order("line_no")
+                .execute()
+            )
+            full = {**row, "lines": lines, "_storage": "supabase"}
+            _MEMORY_CLAIMS[cid] = full
+            out.append(full)
+        if out or db_rows:
+            return out[:limit]
+    except Exception:
+        pass
+    return [{**r, "_storage": "memory"} for r in rows[:limit]]
+
+
+def claimed_qty_by_line(receipt_id: str) -> dict[int, float]:
+    """Sum qty_claimed per receipt line_no across non-canceled claims."""
+    out: dict[int, float] = {}
+    for claim in list_claims(receipt_id=str(receipt_id or ""), limit=200):
+        if str(claim.get("status") or "") == "canceled":
+            continue
+        for ln in claim.get("lines") or []:
+            try:
+                no = int(ln.get("line_no") or 0)
+            except (TypeError, ValueError):
+                no = 0
+            if no <= 0:
+                continue
+            out[no] = round(out.get(no, 0.0) + float(ln.get("qty_claimed") or 0), 4)
+    return out
+
+
+def claim_open_qty_by_line(receipt_id: str) -> dict[int, float]:
+    """Open (claimed − received) qty per line for open/partial claims."""
+    out: dict[int, float] = {}
+    for claim in list_claims(receipt_id=str(receipt_id or ""), status="open", limit=200):
+        if str(claim.get("status") or "") == "canceled":
+            continue
+        for ln in claim.get("lines") or []:
+            try:
+                no = int(ln.get("line_no") or 0)
+            except (TypeError, ValueError):
+                no = 0
+            if no <= 0:
+                continue
+            open_qty = max(
+                0.0,
+                round(
+                    float(ln.get("qty_claimed") or 0) - float(ln.get("qty_received") or 0),
+                    4,
+                ),
+            )
+            if open_qty <= 0:
+                continue
+            out[no] = round(out.get(no, 0.0) + open_qty, 4)
+    return out
+
+
+def apply_claim_receive(
+    claim_id: str,
+    *,
+    line_qtys: dict[int, float],
+    dn_billno: str,
+    actor: str,
+) -> dict[str, Any]:
+    """Increase qty_received on claim lines and append a receive audit entry."""
+    claim = get_claim(claim_id)
+    if str(claim.get("status") or "") in {"canceled", "closed"}:
+        raise HqReceiveError("claim_closed", "รายการเคลมนี้ปิดหรือยกเลิกแล้ว")
+    lines = list(claim.get("lines") or [])
+    by_no = {}
+    for ln in lines:
+        try:
+            by_no[int(ln.get("line_no") or 0)] = ln
+        except (TypeError, ValueError):
+            continue
+    for line_no, qty in (line_qtys or {}).items():
+        ln = by_no.get(int(line_no))
+        if not ln:
+            raise HqReceiveError("claim_line", f"ไม่พบรายการเคลมที่ {line_no}")
+        open_qty = max(
+            0.0,
+            round(float(ln.get("qty_claimed") or 0) - float(ln.get("qty_received") or 0), 4),
+        )
+        q = round(float(qty or 0), 4)
+        if q <= 0:
+            continue
+        if q > open_qty + 1e-9:
+            raise HqReceiveError(
+                "claim_over",
+                f"รหัส {ln.get('bcode')} รับของเคลมได้เหลือ {open_qty:g} (ขอรับ {q:g})",
+            )
+        ln["qty_received"] = round(float(ln.get("qty_received") or 0) + q, 4)
+
+    status = _claim_status_from_lines(lines)
+    receives = list(claim.get("receives") or [])
+    receives.append(
+        {
+            "dn_billno": str(dn_billno or "").strip(),
+            "lines": [
+                {"line_no": int(k), "qty": float(v)}
+                for k, v in line_qtys.items()
+                if float(v or 0) > 0
+            ],
+            "received_by": actor,
+            "received_at": _now(),
+        }
+    )
+    patch = {
+        "status": status,
+        "receives": receives,
+        "updated_by": actor,
+        "updated_at": _now(),
+        "closed_at": _now() if status == "closed" else claim.get("closed_at"),
+    }
+    claim.update(patch)
+    claim["lines"] = lines
+    _MEMORY_CLAIMS[str(claim["claim_id"])] = claim
+    if claim.get("_storage") == "memory" or _use_memory():
+        out = dict(claim)
+        out["_storage"] = "memory"
+        return out
+    try:
+        client = get_hq_receive_supabase_client()
+        header_patch = {
+            "status": patch["status"],
+            "receives": patch["receives"],
+            "updated_by": patch["updated_by"],
+            "updated_at": patch["updated_at"],
+            "closed_at": patch["closed_at"],
+        }
+        updated = _first(
+            _table(client, "claims")
+            .update(header_patch)
+            .eq("claim_id", claim["claim_id"])
+            .execute()
+        )
+        for ln in lines:
+            _table(client, "claim_lines").update(
+                {"qty_received": ln["qty_received"]}
+            ).eq("claim_line_id", ln["claim_line_id"]).execute()
+        full = {**(updated or claim), "lines": lines, "_storage": "supabase"}
+        _MEMORY_CLAIMS[str(full["claim_id"])] = full
+        return full
+    except Exception as exc:
+        raise HqReceiveError(
+            "claim_persist",
+            "อัปเดตเคลมหลังรับของไม่สำเร็จ — ตรวจ schema/การเชื่อมต่อแล้วลองใหม่",
+        ) from exc

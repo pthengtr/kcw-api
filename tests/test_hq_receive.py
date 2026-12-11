@@ -35,6 +35,12 @@ def test_docno_bn_sequence():
     assert cn_prefix(is_vat=True, when=date(2026, 11, 7)) == "7KCCN6911-"
     assert format_cn(3, is_vat=False, when=date(2026, 11, 7)) == "KCCN6911-003"
     assert format_cn(1, is_vat=True, when=date(2026, 11, 7)) == "7KCCN6911-001"
+    from src.hq_receive.docno import dn_prefix, format_dn, format_wn, wn_prefix
+
+    assert wn_prefix(is_vat=False, when=date(2026, 11, 7)) == "KCWN6911-"
+    assert format_wn(2, is_vat=True, when=date(2026, 11, 7)) == "7KCWN6911-002"
+    assert dn_prefix(is_vat=False, when=date(2026, 11, 7)) == "KCDN6911-"
+    assert format_dn(5, is_vat=True, when=date(2026, 11, 7)) == "7KCDN6911-005"
 
 
 def test_private_lan():

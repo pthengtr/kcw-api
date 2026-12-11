@@ -59,7 +59,8 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 | Site | HQ `KSS` only — never SYP |
 | Unlock + amend | History → bill detail → **ปลดล็อกแก้ไข** (LINE `admin`/`exec` only) sets overlay status `editing` (PARTS9 unchanged). Staff then **ทำรายการต่อ** and save = `POST /api/receipts/{id}/amend` (reason required; defaults from unlock reason). Same `BILLNO`, PIMAS/PIDET updated in place, **stock and cost move by the difference only**. **ล็อกกลับ** abandons unlock without PARTS9 writes. See *Amend confirmed bill* below. |
 | Legacy adopt | Admin/exec History panel **ดึงบิลจาก PARTS9**: `GET /api/legacy-bills` + `POST /api/legacy-bills/adopt` imports a Kacc9 purchase PI into overlay as `confirmed`, then the same unlock → amend path. |
-| Return after confirm | History → bill detail → **คืนสินค้า**: pick lines/qty + reason; creates a new `KCCN`/`7KCCN` referencing the original BN (bill unchanged), cuts `QTYOH2`, and surfaces VAT docs in **รอจัดการ**. Optional **เปิดยอดค้างรับ PO** (default off). Multiple returns per BN are allowed; qty cannot exceed received − already returned. |
+| Return after confirm | History → bill detail → **คืน / เคลม** → **คืน**: pick lines/qty + reason; creates a new `KCCN`/`7KCCN` referencing the original BN (bill unchanged), cuts `QTYOH2`, and surfaces VAT docs in **รอจัดการ**. Optional **เปิดยอดค้างรับ PO** (default off). Multiple returns per BN are allowed; qty cannot exceed received − returned − claimed. |
+| Claim after confirm | Same dialog → **เคลม**: posts `KCWN`/`7KCWN` (`BILLTYPE=2`, `BOOKNO=3`, header amounts 0, `PIDET.PRICE` from overlay purchase cost), opens a claim in **รอจัดการ → รอรับเคลม**. **รับของเคลม** posts `KCDN`/`7KCDN` (`BILLTYPE=3`, `BOOKNO=6`, zero AP, same SKU, same unit cost). Apply `20261216100000_hq_receive_claims.sql` before enabling. |
 
 ## API
 
@@ -80,10 +81,12 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 - `GET /api/discrepancies`
 - `GET /api/queue` + `POST /api/queue/{id}/resolve` — unified รอจัดการ queue
 - `GET /api/docs/open-do` + `GET|POST /api/tax-invoices` — DO → Tax Invoice matching (N:1, 1:N, variance → รอจัดการ, zero double stock/AP)
-- `GET /api/credit-notes?status=awaiting_vendor_doc|completed|`
+- `GET /api/credit-notes?status=awaiting_vendor_doc|completed|&kind=shortfall|return|` — unified ใบลดหนี้ list (intake shortfall + post-confirm return)
 - `GET /api/credit-notes/{id}` — lazy CN detail for รอจัดการ (read-only)
 - `GET /print/credit-note/{id}` — KCCN/7KCCN print HTML (CNTAD-like, creditor side; no bill/status/stock/AP side effects)
 - `POST /api/credit-notes/{id}/vendor-doc`
+- `GET /api/claims?status=open|partial|closed|` — open claims (default `open` includes partial)
+- `GET /api/claims/{id}` · `POST /api/claims/{id}/receive` — mark replacement received (`lines[{line_no,qty}]`, same SKU → `KCDN`/`7KCDN`)
 - `POST /api/calc` — live totals/line cost preview (same engine as save/confirm; body = receipt body with `bill_price` / `line_total` + `entry_mode`, `line_discount_*`, `header_discount_*`, `bill_net`, `accept_rounding`)
 - `POST|PUT|GET /api/receipts[/{id}]` (body now accepts `doc_type`, `vat_mode`, `calc_mode`, `free_qty`, `entry_total_*`, `line_discount_*`, `quarantine_qty`, `po_close_remaining`)
 - `POST /api/receipts/{id}/confirm` (idempotent claim + duplicate vendor-bill guard; refuses status `editing` with `use_amend`)
@@ -91,7 +94,8 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 - `POST /api/receipts/{id}/lock` — admin/exec only; abandon unlock `editing → confirmed` (no PARTS9 write)
 - `GET /api/legacy-bills?q=&acctno=` · `POST /api/legacy-bills/adopt {pimas_billno}` — admin/exec import Kacc9 PI into overlay
 - `POST /api/receipts/{id}/amend` — edit an **unlocked** (`editing`) bill (body = receipt body + `reason`); detail returns `can_unlock` / `can_resume_edit` / `can_lock` / `amendments`
-- `POST /api/receipts/{id}/return` — post-confirm goods return (`lines[{line_no,qty}]`, `reason`, `reopen_po` default false); detail also returns `returns`, `can_return`, per-line `returned_qty` / `returnable_qty`
+- `POST /api/receipts/{id}/return` — post-confirm goods return (`lines[{line_no,qty}]`, `reason`, `reopen_po` default false); detail also returns `returns`, `claims`, `can_return` / `can_claim`, per-line `returned_qty` / `claimed_qty` / `claim_open_qty` / `returnable_qty`
+- `POST /api/receipts/{id}/claim` — post-confirm warranty claim (`lines[{line_no,qty}]`, `reason`) → `KCWN`/`7KCWN` + overlay `hq_receive.claims`
 - `POST /api/receipts/{id}/putaway/undo` — `{line_nos, reason}`: undo the stored qty of those lines (soft, audited) so the bill can be amended; putaway logs only
 - `GET /api/history` (alias `/api/receipts/history`)
 - `GET /api/stickers/config`
@@ -124,6 +128,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 - `receipts` / `lines` — drafts and confirmed GR (`bill_qty`, `free_qty`, `received_qty`, `variance_action`, `entry_total_*`, `unit_cost_4dp`, `quarantine_qty`, `po_close_remaining`, `doc_type`, `vat_mode`, `calc_mode`, `rounding_adj`, `bill_net`, `net_adjust`, `confirming` state; migration `20261208090000_hq_receive_bill_net.sql`)
 - `receipt_amendments` — audit of every amend (who / when / reason, before + after header & lines, stock/cost changes, PIMAS result); migration `20261211090000_hq_receipt_amendments.sql` (apply **before** enabling amend; live amend refuses with `migration_missing` otherwise)
 - `credit_notes` — overlay for KCCN / 7KCCN created from receive or post-confirm return (`kind` = `shortfall` \| `return`, optional `reason`); tracks VAT docs awaiting vendor number; many returns per source BN allowed (one active shortfall CN). Apply `20261213090000_hq_receive_goods_return.sql` (or `docs/sql/hq_receive_goods_return.sql`) **before** return/shortfall CN writes — without `kind`/`reason` the overlay insert fails and รอจัดการ view/print rows never appear.
+- `claims` / `claim_lines` — warranty claim overlay (`KCWN` out → open/partial/closed; `KCDN` receive updates `qty_received`). Zero-AP stock only; unit cost copied from purchase overlay lines. Apply `20261216100000_hq_receive_claims.sql` (or `docs/sql/hq_receive_claims.sql`) **before** claim writes.
 - `invoice_extractions` / `invoice_extraction_lines` — AI bill parse
 - `discrepancies` — qty/cost/unknown-product follow-ups
 - `barcode_print_jobs` — sticker print/download history
@@ -144,6 +149,7 @@ Migrations:
 - `20261211090000_hq_receipt_amendments.sql` (amend audit table)
 - `20261212090000_hq_putaway_undo.sql` (undo putaway columns)
 - `20261213090000_hq_receive_goods_return.sql` (`credit_notes.kind` / `reason` + shortfall unique index)
+- `20261216100000_hq_receive_claims.sql` (`claims` / `claim_lines` for KCWN→KCDN)
 - `20261211120000_hq_receive_unlock_editing.sql` (`unlocked_at` / `unlocked_by` / `unlock_reason` on receipts)
 
 Until migrations are applied, the service keeps drafts / extractions / jobs in process memory. Set `HQ_RECEIVE_REQUIRE_SUPABASE=true` in production to fail loudly instead.
