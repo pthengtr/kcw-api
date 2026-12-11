@@ -63,10 +63,11 @@ def _use_memory() -> bool:
 
 def create_receipt(payload: dict[str, Any]) -> dict[str, Any]:
     receipt_id = str(uuid.uuid4())
+    status = str(payload.get("status") or "draft").strip() or "draft"
     row = {
         "receipt_id": receipt_id,
         "short_id": payload.get("short_id") or receipt_id[:8].upper(),
-        "status": "draft",
+        "status": status,
         "vendor_acctno": payload.get("vendor_acctno") or "",
         "vendor_name": payload.get("vendor_name"),
         "vendor_billno": payload.get("vendor_billno") or "",
@@ -76,7 +77,7 @@ def create_receipt(payload: dict[str, Any]) -> dict[str, Any]:
         "receiver": payload.get("receiver") or "",
         "po_docnos": payload.get("po_docnos") or [],
         "kcw_billno": payload.get("kcw_billno"),
-        "pimas_billno": None,
+        "pimas_billno": payload.get("pimas_billno"),
         "subtotal": float(payload.get("subtotal") or 0),
         "discount": float(payload.get("discount") or 0),
         "vat": float(payload.get("vat") or 0),
@@ -98,8 +99,10 @@ def create_receipt(payload: dict[str, Any]) -> dict[str, Any]:
         "updated_by": payload.get("updated_by"),
         "created_at": _now(),
         "updated_at": _now(),
-        "confirmed_at": None,
+        "confirmed_at": payload.get("confirmed_at") if status == "confirmed" else None,
     }
+    if status == "confirmed" and not row["confirmed_at"]:
+        row["confirmed_at"] = _now()
     # Extra column (migration 20261209100000): only sent for multi-step discounts
     # so single-discount bills keep working before the migration is applied.
     if payload.get("header_discounts"):
@@ -193,9 +196,15 @@ def _line_row(receipt_id: str, line_no: int, line: dict[str, Any]) -> dict[str, 
     return row
 
 
+# Overlay key-in may edit true drafts and soft-unlocked posted bills.
+EDITABLE_STATUSES = frozenset({"draft", "editing"})
+
+
 def _not_draft(status: str) -> HqReceiveError:
     if status == "canceled":
         return HqReceiveError("not_draft", "บิลนี้ถูกยกเลิกแล้ว แก้ไขไม่ได้")
+    if status == "editing":
+        return HqReceiveError("not_draft", "บิลนี้กำลังปลดล็อกแก้ไข — รีเฟรชแล้วลองใหม่")
     return HqReceiveError("not_draft", "ใบรับนี้ยืนยันแล้ว แก้ไขไม่ได้")
 
 
@@ -208,7 +217,7 @@ def update_receipt(receipt_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         row = _MEMORY.get(rid)
         if not row:
             raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
-        if row.get("status") != "draft":
+        if row.get("status") not in EDITABLE_STATUSES:
             raise _not_draft(str(row.get("status") or ""))
         for key in (
             "vendor_acctno",
@@ -257,7 +266,7 @@ def update_receipt(receipt_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     )
     if not existing:
         raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
-    if existing.get("status") != "draft":
+    if existing.get("status") not in EDITABLE_STATUSES:
         raise _not_draft(str(existing.get("status") or ""))
 
     patch = {k: payload[k] for k in (
@@ -407,6 +416,11 @@ CANCELABLE_STATUSES = ("draft", "dry_run")
 def _not_cancelable(status: str) -> HqReceiveError:
     if status == "canceled":
         return HqReceiveError("already_canceled", "บิลนี้ถูกยกเลิกแล้ว")
+    if status == "editing":
+        return HqReceiveError(
+            "not_cancelable",
+            "ยกเลิกไม่ได้ — บิลนี้ปลดล็อกแก้ไขอยู่ (ใช้ล็อกกลับ หรือบันทึกการแก้ไข)",
+        )
     return HqReceiveError(
         "not_cancelable", "ยกเลิกไม่ได้ — บิลนี้ยืนยันรับเข้าแล้วหรือกำลังยืนยันอยู่"
     )
@@ -461,6 +475,7 @@ def cancel_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
 _HISTORY_STATUS_LABELS = {
     "draft": "ร่าง",
     "dry_run": "ร่าง (ทดสอบ)",
+    "editing": "ปลดล็อกแก้ไข",
     "confirming": "กำลังยืนยัน",
     "confirmed": "รับเข้าแล้ว",
     "canceled": "ยกเลิก",

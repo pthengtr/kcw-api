@@ -66,6 +66,12 @@ def _confirmed(memory) -> dict[str, Any]:
     return memory.get_receipt(rid)
 
 
+def _unlocked(memory, *, reason: str = "ปลดล็อกทดสอบ") -> dict[str, Any]:
+    """Confirmed then soft-unlocked — required before amend_receipt."""
+    old = _confirmed(memory)
+    return db_v2.unlock_receipt(old["receipt_id"], actor="tester", reason=reason)
+
+
 def _edit_payload(old: dict[str, Any], **over: Any) -> dict[str, Any]:
     """What the key-in page posts back after loading the confirmed bill."""
     lines = []
@@ -680,8 +686,15 @@ def test_service_rejects_unconfirmed_missing_reason_vendor_change_and_noop(memor
         service.amend_receipt(draft["receipt_id"], {"reason": "x"}, actor="t")
     assert e.value.code == "not_amendable"
 
-    old = _confirmed(memory)
+    confirmed = _confirmed(memory)
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(confirmed["receipt_id"], _edit_payload(confirmed), actor="t")
+    assert e.value.code == "not_amendable"  # must unlock first
+
+    old = _unlocked(memory)
     rid = old["receipt_id"]
+    # Clear unlock_reason so empty reason is not filled from unlock.
+    db._MEMORY[rid]["unlock_reason"] = ""
     with pytest.raises(HqReceiveError) as e:
         service.amend_receipt(rid, _edit_payload(old, reason=""), actor="t")
     assert e.value.code == "missing_reason"
@@ -694,7 +707,7 @@ def test_service_rejects_unconfirmed_missing_reason_vendor_change_and_noop(memor
 
 
 def test_service_allows_removing_po_line_in_dry_run(memory):
-    old = _confirmed(memory)
+    old = _unlocked(memory)
     payload = _edit_payload(old)
     payload["lines"] = payload["lines"][:1]  # B2 (PO line) keyed by mistake
     payload["bill_net"] = 214.0
@@ -708,7 +721,7 @@ def test_service_allows_removing_po_line_in_dry_run(memory):
 
 
 def test_service_blocks_credit_note_tax_doc_and_putaway(memory, monkeypatch):
-    old = _confirmed(memory)
+    old = _unlocked(memory)
     rid = old["receipt_id"]
     ok = _edit_payload(old)
     ok["lines"][0]["line_total"] = 250.0
@@ -733,7 +746,7 @@ def test_service_blocks_credit_note_tax_doc_and_putaway(memory, monkeypatch):
 
 
 def test_service_dry_run_changes_nothing(memory):
-    old = _confirmed(memory)
+    old = _unlocked(memory)
     payload = _edit_payload(old)
     payload["lines"][0]["line_total"] = 250.0
     payload["bill_net"] = 303.5
@@ -745,7 +758,7 @@ def test_service_dry_run_changes_nothing(memory):
 
 def test_service_amend_persists_receipt_and_audit(memory, monkeypatch):
     _enabled(monkeypatch)
-    old = _confirmed(memory)
+    old = _unlocked(memory)
     rid = old["receipt_id"]
     payload = _edit_payload(old, vendor_billno="INV-9")
     payload["lines"][0].update(bill_qty=3, received_qty=3, line_total=330.0)
@@ -779,11 +792,14 @@ def test_service_amend_persists_receipt_and_audit(memory, monkeypatch):
     assert out["sticker_changes"] == [{"bcode": "A1", "old_qty": 2.0, "new_qty": 3.0}]
     assert any("ทุน A1" in w for w in out["warnings"])
     detail = service.history_detail_payload(rid)
-    assert detail["can_amend"] is True and len(detail["amendments"]) == 1
+    assert detail["can_amend"] is False
+    assert detail["can_unlock"] is True and len(detail["amendments"]) == 1
 
 
 def test_service_live_write_refuses_receipt_not_in_supabase(memory, monkeypatch):
     _settings(monkeypatch, write_enabled=True)
+    # Unlock itself requires supabase when write_enabled; stay on confirmed and show
+    # amend refuses without unlock (not_amendable) before supabase claim.
     old = _confirmed(memory)
     payload = _edit_payload(old)
     payload["lines"][0]["line_total"] = 250.0
@@ -792,13 +808,13 @@ def test_service_live_write_refuses_receipt_not_in_supabase(memory, monkeypatch)
     monkeypatch.setattr(service, "amend_vendor_receive", lambda *a, **k: called.append(1))
     with pytest.raises(HqReceiveError) as e:
         service.amend_receipt(old["receipt_id"], payload, actor="t")
-    assert e.value.code == "supabase_required"
+    assert e.value.code == "not_amendable"
     assert called == []
 
 
 def test_service_failed_parts9_write_releases_claim_and_keeps_data(memory, monkeypatch):
     _enabled(monkeypatch)
-    old = _confirmed(memory)
+    old = _unlocked(memory)
     rid = old["receipt_id"]
     payload = _edit_payload(old)
     payload["lines"][0]["line_total"] = 250.0
@@ -811,14 +827,14 @@ def test_service_failed_parts9_write_releases_claim_and_keeps_data(memory, monke
     with pytest.raises(HqReceiveError) as e:
         service.amend_receipt(rid, payload, actor="t")
     assert e.value.code == "payable_paid"
-    assert memory.get_receipt(rid)["status"] == "confirmed"
+    assert memory.get_receipt(rid)["status"] == "editing"
     assert memory.get_receipt(rid)["net"] == old["net"]
     assert db_v2.list_amendments(rid) == []
 
 
 def test_service_supabase_failure_after_parts9_keeps_claim(memory, monkeypatch):
     _enabled(monkeypatch)
-    old = _confirmed(memory)
+    old = _unlocked(memory)
     rid = old["receipt_id"]
     payload = _edit_payload(old)
     payload["lines"][0]["line_total"] = 250.0
@@ -852,10 +868,11 @@ def test_barcode_queue_asks_for_reprint_after_qty_increase(monkeypatch):
 
 
 def test_ui_has_edit_bill_flow():
-    html = page(user_name="x", write_enabled=False)
+    html = page(user_name="x", write_enabled=False, can_unlock=True)
     for needle in (
-        'id="hdAmend"', 'id="btnAmend"', 'id="amendReason"', "/amend", "startAmend",
-        'id="hdAmendLog"', "amendSaving", "amend-log", "<details>",
+        'id="hdUnlock"', 'id="btnAmend"', 'id="amendReason"', "/amend", "resumeEditing",
+        "unlockThenEdit", 'id="hdAmendLog"', "amendSaving", "amend-log", "<details>",
+        'id="legacyAdoptPanel"', "/legacy-bills",
     ):
         assert needle in html
 
@@ -863,7 +880,7 @@ def test_ui_has_edit_bill_flow():
 def test_save_amendment_retry_keeps_single_history_row(memory, monkeypatch):
     """Partial Supabase failure + retry must not create duplicate ประวัติ rows."""
     _enabled(monkeypatch)
-    old = _confirmed(memory)
+    old = _unlocked(memory)
     rid = old["receipt_id"]
     payload = _edit_payload(old)
     payload["lines"][0]["line_total"] = 250.0
@@ -911,6 +928,10 @@ def test_router_exposes_amend_endpoint():
 
     paths = {(r.path, tuple(sorted(r.methods))) for r in router.router.routes if hasattr(r, "methods")}
     assert ("/hq-receive/api/receipts/{receipt_id}/amend", ("POST",)) in paths
+    assert ("/hq-receive/api/receipts/{receipt_id}/unlock", ("POST",)) in paths
+    assert ("/hq-receive/api/receipts/{receipt_id}/lock", ("POST",)) in paths
+    assert ("/hq-receive/api/legacy-bills", ("GET",)) in paths
+    assert ("/hq-receive/api/legacy-bills/adopt", ("POST",)) in paths
     assert ("/hq-receive/api/receipts/{receipt_id}/putaway/undo", ("POST",)) in paths
 
 
@@ -938,7 +959,7 @@ def _swap_b2_for_c3(old: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_wrong_code_on_stored_line_is_blocked_with_line_details(putaway_memory):
-    old = _confirmed(putaway_memory)
+    old = _unlocked(putaway_memory)
     _store(old["receipt_id"], 20, "B2", 5)
     with pytest.raises(HqReceiveError) as e:
         service.amend_receipt(old["receipt_id"], _swap_b2_for_c3(old), actor="t")
@@ -947,7 +968,7 @@ def test_wrong_code_on_stored_line_is_blocked_with_line_details(putaway_memory):
 
 
 def test_keeping_line_no_but_changing_bcode_counts_as_removing_the_stored_line(putaway_memory):
-    old = _confirmed(putaway_memory)
+    old = _unlocked(putaway_memory)
     _store(old["receipt_id"], 20, "B2", 5)
     payload = _edit_payload(old, reason="รับผิดรหัส")
     payload["lines"][1].update(bcode="C3", descr="gamma", iclow_id=None, po_docno=None)
@@ -959,7 +980,7 @@ def test_keeping_line_no_but_changing_bcode_counts_as_removing_the_stored_line(p
 def test_undo_putaway_unblocks_amend_and_keeps_audit(putaway_memory):
     from src.hq_receive import putaway
 
-    old = _confirmed(putaway_memory)
+    old = _unlocked(putaway_memory)
     rid = old["receipt_id"]
     _store(rid, 10, "A1", 2)
     _store(rid, 20, "B2", 5)
@@ -1177,7 +1198,7 @@ def test_replace_receipt_lines_keeps_existing_when_new_insert_fails(monkeypatch)
 
 
 def test_amend_receipt_reuses_amendment_id_from_audit(memory):
-    old = _confirmed(memory)
+    old = _unlocked(memory)
     rid = old["receipt_id"]
     aid = "11111111-1111-1111-1111-111111111111"
     body = {
@@ -1204,6 +1225,7 @@ def test_amend_receipt_reuses_amendment_id_from_audit(memory):
     }
     db_v2.claim_amend(rid, actor="t")
     db_v2.amend_receipt(rid, body=body, lines=lines, audit=audit, actor="t")
+    db_v2.unlock_receipt(rid, actor="t", reason="retry")
     db_v2.claim_amend(rid, actor="t")
     db_v2.amend_receipt(rid, body=body, lines=lines, audit=audit, actor="t")
     audits = [a for a in db_v2._MEMORY_AMENDMENTS if a.get("receipt_id") == rid]

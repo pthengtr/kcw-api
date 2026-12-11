@@ -1,0 +1,332 @@
+"""Adopt legacy Kacc9 PARTS9 purchase bills into hq_receive overlay."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import text
+
+from src.hq_receive import db, db_v2
+from src.hq_receive.docno import bn_prefix, format_bn
+from src.hq_receive.guards import HqReceiveError
+from src.hq_receive.legacy_text import clean_vendor_billno
+from src.transfer.writers._engine import writer_engine_for_branch
+
+BILLTYPE_PURCHASE = "1"
+
+
+def _iso_date(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    raw = str(value).strip()
+    if not raw:
+        return None
+    return raw[:10]
+
+
+def _num(value: Any) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _overlay_pimas_keys() -> set[str]:
+    """PARTS9 BILLNOs already present on overlay receipts (any live status)."""
+    keys: set[str] = set()
+    for row in db_v2._MEMORY.values():  # noqa: SLF001 - shared memory map
+        bn = str(row.get("pimas_billno") or "").strip()
+        if bn and str(row.get("status") or "") not in {"canceled"}:
+            keys.add(bn.upper())
+    if db._use_memory():  # noqa: SLF001
+        return keys
+    try:
+        client = db.get_hq_receive_supabase_client()
+        rows = db._rows(  # noqa: SLF001
+            db._table(client, "receipts")  # noqa: SLF001
+            .select("pimas_billno,status")
+            .not_.is_("pimas_billno", "null")
+            .limit(5000)
+            .execute()
+        )
+        for r in rows:
+            bn = str(r.get("pimas_billno") or "").strip()
+            if bn and str(r.get("status") or "") != "canceled":
+                keys.add(bn.upper())
+    except Exception:
+        pass
+    return keys
+
+
+def search_legacy_pimas(
+    *,
+    q: str = "",
+    acctno: str = "",
+    limit: int = 30,
+) -> list[dict[str, Any]]:
+    """List HQ purchase PIMAS rows that have no hq_receive overlay yet."""
+    needle = (q or "").strip()
+    acct = (acctno or "").strip()
+    lim = max(1, min(int(limit or 30), 50))
+    overlaid = _overlay_pimas_keys()
+    engine = writer_engine_for_branch("hq")
+    clauses = [
+        "LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'",
+        "LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt",
+    ]
+    params: dict[str, Any] = {"bt": BILLTYPE_PURCHASE, "lim": lim}
+    if acct:
+        clauses.append("LTRIM(RTRIM(ACCTNO)) = :acct")
+        params["acct"] = acct
+    if needle:
+        clauses.append(
+            "(LTRIM(RTRIM(BILLNO)) LIKE :q OR LTRIM(RTRIM(COALESCE(NOTENO,''))) LIKE :q "
+            "OR LTRIM(RTRIM(ACCTNO)) LIKE :q OR LTRIM(RTRIM(COALESCE(ACCTNAME,''))) LIKE :q)"
+        )
+        params["q"] = f"%{needle}%"
+    where = " AND ".join(clauses)
+    sql = f"""
+        SELECT TOP (:lim)
+               LTRIM(RTRIM(BILLNO)) AS BILLNO,
+               LTRIM(RTRIM(ACCTNO)) AS ACCTNO,
+               LTRIM(RTRIM(COALESCE(ACCTNAME,''))) AS ACCTNAME,
+               LTRIM(RTRIM(COALESCE(NOTENO,''))) AS NOTENO,
+               LTRIM(RTRIM(COALESCE(BOOKNO,''))) AS BOOKNO,
+               LTRIM(RTRIM(COALESCE(JOURMODE,''))) AS JOURMODE,
+               LTRIM(RTRIM(COALESCE(CASHED,''))) AS CASHED,
+               LTRIM(RTRIM(COALESCE(PAID,''))) AS PAID,
+               BILLDATE, BEFORETAX, TAX, AFTERTAX, DISCOUNT,
+               LTRIM(RTRIM(COALESCE(PO,''))) AS PO,
+               LTRIM(RTRIM(COALESCE(RE,''))) AS RE,
+               LTRIM(RTRIM(COALESCE(SALE,''))) AS SALE
+        FROM dbo.PIMAS WITH (NOLOCK)
+        WHERE {where}
+        ORDER BY BILLDATE DESC, BILLNO DESC
+    """
+    out: list[dict[str, Any]] = []
+    with engine.connect() as conn:
+        rows = conn.execute(text(sql), params).mappings().all()
+    for row in rows:
+        billno = str(row.get("BILLNO") or "").strip()
+        if not billno or billno.upper() in overlaid:
+            continue
+        vendor_doc = clean_vendor_billno(row.get("NOTENO")) or billno
+        out.append(
+            {
+                "pimas_billno": billno,
+                "vendor_acctno": str(row.get("ACCTNO") or "").strip(),
+                "vendor_name": str(row.get("ACCTNAME") or "").strip() or None,
+                "vendor_billno": vendor_doc,
+                "vendor_bill_date": _iso_date(row.get("BILLDATE")),
+                "receive_date": _iso_date(row.get("BILLDATE")),
+                "beforetax": _num(row.get("BEFORETAX")),
+                "tax": _num(row.get("TAX")),
+                "net": _num(row.get("AFTERTAX")),
+                "discount": _num(row.get("DISCOUNT")),
+                "pay_method": "cash"
+                if str(row.get("CASHED") or "").strip().upper() == "Y"
+                or str(row.get("BOOKNO") or "").strip() == "2"
+                else "credit",
+                "vat_mode": "non_vat"
+                if str(row.get("JOURMODE") or "").strip() == "2"
+                else "inclusive",
+                "po_docnos": [p for p in [str(row.get("PO") or "").strip()] if p],
+                "paid": str(row.get("PAID") or "").strip().upper() == "Y",
+                "receiver": str(row.get("RE") or row.get("SALE") or "").strip() or None,
+            }
+        )
+        if len(out) >= lim:
+            break
+    return out
+
+
+def _fetch_pimas_header(conn, billno: str) -> dict[str, Any]:
+    row = conn.execute(
+        text(
+            """
+            SELECT TOP 1
+                   LTRIM(RTRIM(BILLNO)) AS BILLNO,
+                   LTRIM(RTRIM(ACCTNO)) AS ACCTNO,
+                   LTRIM(RTRIM(COALESCE(ACCTNAME,''))) AS ACCTNAME,
+                   LTRIM(RTRIM(COALESCE(NOTENO,''))) AS NOTENO,
+                   LTRIM(RTRIM(COALESCE(BOOKNO,''))) AS BOOKNO,
+                   LTRIM(RTRIM(COALESCE(JOURMODE,''))) AS JOURMODE,
+                   LTRIM(RTRIM(COALESCE(CASHED,''))) AS CASHED,
+                   LTRIM(RTRIM(COALESCE(CANCELED,''))) AS CANCELED,
+                   LTRIM(RTRIM(COALESCE(BILLTYPE,''))) AS BILLTYPE,
+                   BILLDATE, BEFORETAX, TAX, AFTERTAX, DISCOUNT, VAT,
+                   LTRIM(RTRIM(COALESCE(PO,''))) AS PO,
+                   LTRIM(RTRIM(COALESCE(RE,''))) AS RE,
+                   LTRIM(RTRIM(COALESCE(SALE,''))) AS SALE
+            FROM dbo.PIMAS WITH (NOLOCK)
+            WHERE LTRIM(RTRIM(BILLNO)) = :bn
+            """
+        ),
+        {"bn": billno},
+    ).mappings().first()
+    if not row:
+        raise HqReceiveError("pimas_missing", f"ไม่พบบิล {billno} ในระบบเก่า")
+    if str(row.get("CANCELED") or "").strip().upper() == "Y":
+        raise HqReceiveError("pimas_canceled", f"บิล {billno} ถูกยกเลิกในระบบเก่าแล้ว")
+    if str(row.get("BILLTYPE") or "").strip() != BILLTYPE_PURCHASE:
+        raise HqReceiveError("not_purchase", f"บิล {billno} ไม่ใช่บิลซื้อ (BILLTYPE≠1)")
+    return dict(row)
+
+
+def _fetch_pidet_lines(conn, billno: str) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        text(
+            """
+            SELECT CONVERT(int, LINE) AS LINE,
+                   LTRIM(RTRIM(BCODE)) AS BCODE,
+                   LTRIM(RTRIM(COALESCE(DETAIL,''))) AS DETAIL,
+                   CONVERT(float, COALESCE(QTY,0)) AS QTY,
+                   LTRIM(RTRIM(COALESCE(UI,''))) AS UI,
+                   CONVERT(float, COALESCE(MTP,1)) AS MTP,
+                   CONVERT(float, COALESCE(PRICE,0)) AS PRICE,
+                   CONVERT(float, COALESCE(AMOUNT,0)) AS AMOUNT,
+                   LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) AS CANCELED
+            FROM dbo.PIDET WITH (NOLOCK)
+            WHERE LTRIM(RTRIM(BILLNO)) = :bn
+            ORDER BY LINE
+            """
+        ),
+        {"bn": billno},
+    ).mappings().all()
+    lines: list[dict[str, Any]] = []
+    for row in rows:
+        if str(row.get("CANCELED") or "").strip().upper() == "Y":
+            continue
+        qty = _num(row.get("QTY"))
+        price = _num(row.get("PRICE"))
+        amount = _num(row.get("AMOUNT"))
+        mtp = _num(row.get("MTP")) or 1.0
+        line_no = int(row.get("LINE") or 0) or ((len(lines) + 1) * 10)
+        ln: dict[str, Any] = {
+            "line_no": line_no,
+            "bcode": str(row.get("BCODE") or "").strip(),
+            "descr": str(row.get("DETAIL") or "").strip() or None,
+            "qty": qty,
+            "bill_qty": qty,
+            "received_qty": qty,
+            "free_qty": 0.0,
+            "ui": str(row.get("UI") or "").strip() or None,
+            "cost": price,
+            "discount": 0.0,
+            "amount": amount,
+            "status": "ok",
+            "unit_cost_4dp": price,
+            "line_base_2dp": amount,
+        }
+        if mtp > 1:
+            ln["mtp"] = mtp
+        lines.append(ln)
+    if not lines:
+        raise HqReceiveError("empty_lines", f"บิล {billno} ไม่มีรายการสินค้าในระบบเก่า")
+    return lines
+
+
+def _find_overlay_by_pimas(billno: str) -> dict[str, Any] | None:
+    bn = (billno or "").strip()
+    if not bn:
+        return None
+    for row in db_v2._MEMORY.values():  # noqa: SLF001
+        if str(row.get("pimas_billno") or "").strip().upper() == bn.upper():
+            if str(row.get("status") or "") != "canceled":
+                return dict(row)
+    if db._use_memory():  # noqa: SLF001
+        return None
+    try:
+        client = db.get_hq_receive_supabase_client()
+        rows = db._rows(  # noqa: SLF001
+            db._table(client, "receipts")  # noqa: SLF001
+            .select("receipt_id,short_id,status,pimas_billno,kcw_billno")
+            .eq("pimas_billno", bn)
+            .limit(5)
+            .execute()
+        )
+        for r in rows:
+            if str(r.get("status") or "") != "canceled":
+                return r
+    except Exception:
+        pass
+    return None
+
+
+def adopt_legacy_pimas(pimas_billno: str, *, actor: str) -> dict[str, Any]:
+    """Import one PARTS9 purchase bill into hq_receive as confirmed overlay."""
+    billno = str(pimas_billno or "").strip()
+    if not billno:
+        raise HqReceiveError("missing_billno", "ระบุเลขที่บิลในระบบเก่า")
+    existing = _find_overlay_by_pimas(billno)
+    if existing:
+        raise HqReceiveError(
+            "already_adopted",
+            f"บิล {billno} มีในระบบรับเข้าแล้ว ({existing.get('short_id') or existing.get('receipt_id')})",
+        )
+
+    engine = writer_engine_for_branch("hq")
+    with engine.connect() as conn:
+        header = _fetch_pimas_header(conn, billno)
+        lines = _fetch_pidet_lines(conn, billno)
+
+    when = datetime.now()
+    prefix = bn_prefix(when)
+    seq = int(db_v2.max_kcw_bn_seq(prefix) or 0)
+    kcw_billno = format_bn(seq + 1, when)
+
+    jourmode = str(header.get("JOURMODE") or "").strip()
+    vat_mode = "non_vat" if jourmode == "2" else "inclusive"
+    doc_type = "non_vat" if vat_mode == "non_vat" else "tax_invoice"
+    cashed = str(header.get("CASHED") or "").strip().upper() == "Y"
+    bookno = str(header.get("BOOKNO") or "").strip()
+    pay_method = "cash" if cashed or bookno == "2" else "credit"
+    vendor_billno = clean_vendor_billno(header.get("NOTENO")) or billno
+    bill_date = _iso_date(header.get("BILLDATE"))
+    po = str(header.get("PO") or "").strip()
+    beforetax = _num(header.get("BEFORETAX"))
+    tax = _num(header.get("TAX"))
+    aftertax = _num(header.get("AFTERTAX"))
+    discount = _num(header.get("DISCOUNT"))
+
+    payload = {
+        "status": "confirmed",
+        "vendor_acctno": str(header.get("ACCTNO") or "").strip(),
+        "vendor_name": str(header.get("ACCTNAME") or "").strip() or None,
+        "vendor_billno": vendor_billno,
+        "vendor_bill_date": bill_date,
+        "receive_date": bill_date,
+        "pay_method": pay_method,
+        "receiver": str(header.get("RE") or header.get("SALE") or actor or "").strip(),
+        "po_docnos": [po] if po else [],
+        "kcw_billno": kcw_billno,
+        "pimas_billno": billno,
+        "subtotal": beforetax + discount,
+        "discount": discount,
+        "vat": tax,
+        "net": aftertax,
+        "bill_net": aftertax,
+        "lines": lines,
+        "notes": f"adopted from PARTS9 {billno}",
+        "doc_type": doc_type,
+        "doc_no": vendor_billno,
+        "doc_date": bill_date,
+        "vat_mode": vat_mode,
+        "calc_mode": "forward",
+        "header_discount_type": "baht",
+        "header_discount_value": discount,
+        "created_by": actor,
+        "updated_by": actor,
+        "confirmed_at": datetime.utcnow().replace(tzinfo=None).isoformat() + "Z",
+    }
+    # Prefer timezone-aware now from db helper via create path.
+    receipt = db.create_receipt(payload)
+    return {
+        "receipt": receipt,
+        "adopted": True,
+        "pimas_billno": billno,
+        "kcw_billno": kcw_billno,
+    }

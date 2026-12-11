@@ -125,7 +125,7 @@ def find_duplicate_vendor_bill(vendor_acctno: str, vendor_billno: str) -> dict[s
         if (
             str(row.get("vendor_acctno") or "").strip() == acct
             and str(row.get("vendor_billno") or "").strip() == doc
-            and str(row.get("status") or "") in {"confirmed", "confirming"}
+            and str(row.get("status") or "") in {"confirmed", "confirming", "editing"}
         ):
             return dict(row)
     if _use_memory():
@@ -141,7 +141,7 @@ def find_duplicate_vendor_bill(vendor_acctno: str, vendor_billno: str) -> dict[s
             .execute()
         )
         for r in rows:
-            if str(r.get("status") or "") in {"confirmed", "confirming"}:
+            if str(r.get("status") or "") in {"confirmed", "confirming", "editing"}:
                 return r
     except Exception:
         pass
@@ -209,6 +209,7 @@ def vendor_billnos_for_pimas(billnos: list[str]) -> dict[str, str]:
         if bn in keys and vb and str(row.get("status") or "") in {
             "confirmed",
             "confirming",
+            "editing",
         }:
             out[bn] = vb
     if _use_memory():
@@ -220,7 +221,7 @@ def vendor_billnos_for_pimas(billnos: list[str]) -> dict[str, str]:
             _table(client, "receipts")
             .select("pimas_billno,vendor_billno,status")
             .in_("pimas_billno", keys)
-            .in_("status", ["confirmed", "confirming"])
+            .in_("status", ["confirmed", "confirming", "editing"])
             .execute()
         )
         for r in rows:
@@ -1114,16 +1115,121 @@ def assert_amendment_log_ready() -> None:
         ) from exc
 
 
+def unlock_receipt(
+    receipt_id: str,
+    *,
+    actor: str,
+    reason: str = "",
+) -> dict[str, Any]:
+    """Atomically move confirmed → editing (soft unlock for key-in amend)."""
+    rid = str(receipt_id or "").strip()
+    _require_supabase_active(receipt_id=rid)
+    reason_s = (reason or "").strip()[:200]
+    patch = {
+        "status": "editing",
+        "unlocked_at": _now(),
+        "unlocked_by": (actor or "")[:80],
+        "unlock_reason": reason_s or None,
+        "updated_by": actor,
+        "updated_at": _now(),
+    }
+    if rid in _MEMORY or _use_memory():
+        row = _MEMORY.get(rid)
+        if not row:
+            raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
+        if row.get("status") != "confirmed":
+            raise HqReceiveError(
+                "not_unlockable",
+                "ปลดล็อกได้เฉพาะบิลที่ยืนยันรับเข้าแล้ว",
+            )
+        if not str(row.get("pimas_billno") or "").strip():
+            raise HqReceiveError("missing_billno", "บิลนี้ไม่มีเลขที่บิลในระบบเก่า — ปลดล็อกไม่ได้")
+        row.update(patch)
+        _MEMORY[rid] = row
+        return dict(row)
+    client = get_hq_receive_supabase_client()
+    existing = _first(
+        _table(client, "receipts").select("*").eq("receipt_id", rid).limit(1).execute()
+    )
+    if not existing:
+        raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
+    if existing.get("status") != "confirmed":
+        raise HqReceiveError(
+            "not_unlockable",
+            "ปลดล็อกได้เฉพาะบิลที่ยืนยันรับเข้าแล้ว",
+        )
+    if not str(existing.get("pimas_billno") or "").strip():
+        raise HqReceiveError("missing_billno", "บิลนี้ไม่มีเลขที่บิลในระบบเก่า — ปลดล็อกไม่ได้")
+    updated = _first(
+        _table(client, "receipts")
+        .update(patch)
+        .eq("receipt_id", rid)
+        .eq("status", "confirmed")
+        .execute()
+    )
+    if not updated:
+        raise HqReceiveError("not_unlockable", "บิลนี้กำลังถูกแก้ไขอยู่ — ลองใหม่ภายหลัง")
+    updated["lines"] = _rows(
+        _table(client, "lines").select("*").eq("receipt_id", rid).order("line_no").execute()
+    )
+    return updated
+
+
+def lock_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
+    """Abandon soft unlock: editing → confirmed without PARTS9 writes."""
+    rid = str(receipt_id or "").strip()
+    _require_supabase_active(receipt_id=rid)
+    patch = {
+        "status": "confirmed",
+        "updated_by": actor,
+        "updated_at": _now(),
+    }
+    if rid in _MEMORY or _use_memory():
+        row = _MEMORY.get(rid)
+        if not row:
+            raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
+        if row.get("status") != "editing":
+            raise HqReceiveError("not_editing", "บิลนี้ไม่ได้ปลดล็อกแก้ไขอยู่")
+        row.update(patch)
+        _MEMORY[rid] = row
+        return dict(row)
+    client = get_hq_receive_supabase_client()
+    updated = _first(
+        _table(client, "receipts")
+        .update(patch)
+        .eq("receipt_id", rid)
+        .eq("status", "editing")
+        .execute()
+    )
+    if not updated:
+        existing = _first(
+            _table(client, "receipts").select("status").eq("receipt_id", rid).limit(1).execute()
+        )
+        if not existing:
+            raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
+        raise HqReceiveError("not_editing", "บิลนี้ไม่ได้ปลดล็อกแก้ไขอยู่")
+    updated["lines"] = _rows(
+        _table(client, "lines").select("*").eq("receipt_id", rid).order("line_no").execute()
+    )
+    return updated
+
+
 def claim_amend(receipt_id: str, *, actor: str) -> dict[str, Any]:
-    """Atomically move confirmed → confirming so two edits (or an edit and a confirm) cannot overlap."""
+    """Atomically move editing → confirming so two edits cannot overlap.
+
+    Soft-unlock (confirmed → editing) is required first; direct amend from confirmed is refused.
+    """
     rid = str(receipt_id or "").strip()
     _require_supabase_active(receipt_id=rid)
     if rid in _MEMORY or _use_memory():
         row = _MEMORY.get(rid)
         if not row:
             raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
-        if row.get("status") != "confirmed":
-            raise HqReceiveError("not_amendable", "บิลนี้กำลังถูกแก้ไขหรือยืนยันอยู่ — ลองใหม่ภายหลัง")
+        if row.get("status") != "editing":
+            raise HqReceiveError(
+                "not_amendable",
+                "แก้ไขบิลได้เมื่อปลดล็อกแล้วเท่านั้น — ให้ admin/exec ปลดล็อกก่อน",
+            )
         row["status"] = "confirming"
         row["updated_by"] = actor
         row["updated_at"] = _now()
@@ -1134,28 +1240,31 @@ def claim_amend(receipt_id: str, *, actor: str) -> dict[str, Any]:
         _table(client, "receipts")
         .update({"status": "confirming", "updated_by": actor, "updated_at": _now()})
         .eq("receipt_id", rid)
-        .eq("status", "confirmed")
+        .eq("status", "editing")
         .execute()
     )
     if not updated:
-        raise HqReceiveError("not_amendable", "บิลนี้กำลังถูกแก้ไขหรือยืนยันอยู่ — ลองใหม่ภายหลัง")
+        raise HqReceiveError(
+            "not_amendable",
+            "แก้ไขบิลได้เมื่อปลดล็อกแล้วเท่านั้น — ให้ admin/exec ปลดล็อกก่อน หรือบิลกำลังถูกแก้ไขอยู่",
+        )
     return updated
 
 
 def release_amend_claim(receipt_id: str, *, actor: str) -> None:
-    """Back to confirmed after an edit that failed *before* PARTS9 changed."""
+    """Back to editing after an edit that failed *before* PARTS9 changed."""
     rid = str(receipt_id or "").strip()
     if rid in _MEMORY:
         row = _MEMORY[rid]
         if row.get("status") == "confirming":
-            row["status"] = "confirmed"
+            row["status"] = "editing"
             row["updated_by"] = actor
             row["updated_at"] = _now()
         return
     try:
         client = get_hq_receive_supabase_client()
         _table(client, "receipts").update(
-            {"status": "confirmed", "updated_by": actor, "updated_at": _now()}
+            {"status": "editing", "updated_by": actor, "updated_at": _now()}
         ).eq("receipt_id", rid).eq("status", "confirming").execute()
     except Exception:
         pass
@@ -1310,6 +1419,7 @@ def amend_receipt(
         line_rows.append(_line_row(rid, no, ln))
     line_rows.sort(key=lambda r: r["line_no"])
     patch = {k: body[k] for k in _AMEND_RECEIPT_KEYS if k in body}
+    # Successful amend ends unlock: back to confirmed; keep unlock_* for audit trail.
     patch.update({"status": "confirmed", "updated_by": actor, "updated_at": _now()})
 
     if rid in _MEMORY or _use_memory():

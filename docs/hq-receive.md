@@ -57,7 +57,8 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 | Write flag | `HQ_RECEIVE_PIMAS_WRITE_ENABLED` (software default false; enable on HQ after grants). `HQ_RECEIVE_REQUIRE_SUPABASE=true` fails loudly instead of RAM fallback. |
 | Stickers | From **received qty** (+free once, quarantine excluded) on confirmed lines / history reprint; 0 → 0 |
 | Site | HQ `KSS` only — never SYP |
-| Amend confirmed bill | History → bill detail → **แก้ไขบิล** reloads the bill into the key-in page; save = `POST /api/receipts/{id}/amend` (reason required). Same `BILLNO`, PIMAS/PIDET updated in place, **stock and cost move by the difference only** (never re-added), AP follows `AFTERTAX`/`DUEAMT` of the same bill (never a second payable), lines may be removed / swapped / re-quantified and PO ค้างรับ follows. See *Amend confirmed bill* below. |
+| Unlock + amend | History → bill detail → **ปลดล็อกแก้ไข** (LINE `admin`/`exec` only) sets overlay status `editing` (PARTS9 unchanged). Staff then **ทำรายการต่อ** and save = `POST /api/receipts/{id}/amend` (reason required; defaults from unlock reason). Same `BILLNO`, PIMAS/PIDET updated in place, **stock and cost move by the difference only**. **ล็อกกลับ** abandons unlock without PARTS9 writes. See *Amend confirmed bill* below. |
+| Legacy adopt | Admin/exec History panel **ดึงบิลจาก PARTS9**: `GET /api/legacy-bills` + `POST /api/legacy-bills/adopt` imports a Kacc9 purchase PI into overlay as `confirmed`, then the same unlock → amend path. |
 | Return after confirm | History → bill detail → **คืนสินค้า**: pick lines/qty + reason; creates a new `KCCN`/`7KCCN` referencing the original BN (bill unchanged), cuts `QTYOH2`, and surfaces VAT docs in **รอจัดการ**. Optional **เปิดยอดค้างรับ PO** (default off). Multiple returns per BN are allowed; qty cannot exceed received − already returned. |
 
 ## API
@@ -85,8 +86,11 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 - `POST /api/credit-notes/{id}/vendor-doc`
 - `POST /api/calc` — live totals/line cost preview (same engine as save/confirm; body = receipt body with `bill_price` / `line_total` + `entry_mode`, `line_discount_*`, `header_discount_*`, `bill_net`, `accept_rounding`)
 - `POST|PUT|GET /api/receipts[/{id}]` (body now accepts `doc_type`, `vat_mode`, `calc_mode`, `free_qty`, `entry_total_*`, `line_discount_*`, `quarantine_qty`, `po_close_remaining`)
-- `POST /api/receipts/{id}/confirm` (idempotent claim + duplicate vendor-bill guard)
-- `POST /api/receipts/{id}/amend` — edit a **confirmed** bill (body = receipt body + `reason`); `GET /api/history/{id}` also returns `amendments` and `can_amend`
+- `POST /api/receipts/{id}/confirm` (idempotent claim + duplicate vendor-bill guard; refuses status `editing` with `use_amend`)
+- `POST /api/receipts/{id}/unlock` — admin/exec only; `confirmed → editing` (`reason` optional but recommended)
+- `POST /api/receipts/{id}/lock` — admin/exec only; abandon unlock `editing → confirmed` (no PARTS9 write)
+- `GET /api/legacy-bills?q=&acctno=` · `POST /api/legacy-bills/adopt {pimas_billno}` — admin/exec import Kacc9 PI into overlay
+- `POST /api/receipts/{id}/amend` — edit an **unlocked** (`editing`) bill (body = receipt body + `reason`); detail returns `can_unlock` / `can_resume_edit` / `can_lock` / `amendments`
 - `POST /api/receipts/{id}/return` — post-confirm goods return (`lines[{line_no,qty}]`, `reason`, `reopen_po` default false); detail also returns `returns`, `can_return`, per-line `returned_qty` / `returnable_qty`
 - `POST /api/receipts/{id}/putaway/undo` — `{line_nos, reason}`: undo the stored qty of those lines (soft, audited) so the bill can be amended; putaway logs only
 - `GET /api/history` (alias `/api/receipts/history`)
@@ -140,6 +144,7 @@ Migrations:
 - `20261211090000_hq_receipt_amendments.sql` (amend audit table)
 - `20261212090000_hq_putaway_undo.sql` (undo putaway columns)
 - `20261213090000_hq_receive_goods_return.sql` (`credit_notes.kind` / `reason` + shortfall unique index)
+- `20261211120000_hq_receive_unlock_editing.sql` (`unlocked_at` / `unlocked_by` / `unlock_reason` on receipts)
 
 Until migrations are applied, the service keeps drafts / extractions / jobs in process memory. Set `HQ_RECEIVE_REQUIRE_SUPABASE=true` in production to fail loudly instead.
 
@@ -153,27 +158,48 @@ When the flag is on, `writers/receive_pimas.py`:
 4. For each ICLOW: `received < open` → reduce `ICLOW.QTY` (keep remainder as ค้างรับ, including `bill == received < open` and any partial without an explicit close); `received >= open` or `po_close_remaining` → stamp `RECEIVED='Y'`, `RCVDNO` = PARTS9 `BILLNO`
 5. If shortfall lines chose **ทำใบลดหนี้**, same transaction inserts `KCCN` / `7KCCN` (`BILLTYPE=2`, `BOOKNO=5`) with negative qty linked via `PO` = PARTS9 `BILLNO`, then records `hq_receive.credit_notes` (VAT stays `awaiting_vendor_doc` until vendor doc is filled)
 
-### Amend confirmed bill
+### Soft unlock + amend confirmed bill
+
+Only LINE `access_group` **admin** or **exec** may unlock (LAN/Tailscale synthetic users cannot). Unlock is overlay-only: status `editing`, keep `pimas_billno` / `kcw_billno` / `confirmed_at`. Confirm refuses `editing` (`use_amend`) so there is never a second PIMAS INSERT.
 
 Legacy parity: editing a posted PI changes the **same** `PIMAS`/`PIDET` bill and the stock/cost difference — it never posts a second bill. `writers/receive_amend.py` does this in one MSSQL transaction:
 
-1. `confirmed → confirming` claim (blocks double-submit and sticker/putaway races), audit row written first, then the receipt/lines patched (`line_no` preserved so putaway logs and print jobs stay linked).
+1. Admin/exec `confirmed → editing` unlock; staff key-in; save claims `editing → confirming` (blocks double-submit), audit row written first, then the receipt/lines patched (`line_no` preserved so putaway logs and print jobs stay linked). Success returns to `confirmed`.
 2. Lock + read `PIMAS`/`PIDET`; refuse if the PARTS9 bill diverged from our record (`pimas_out_of_sync`, `pidet_out_of_sync`).
 3. `UPDATE PIMAS` header (dates, VAT/discount/AFTERTAX/DUEAMT/REMARKS — does **not** touch `BILLNO`/`NOTENO`/`NOTEDATE`), `UPDATE`/`INSERT` `PIDET` by `LINE`; removed lines are soft-canceled (`CANCELED='Y'`, the writer has no DELETE). Truncated vendor invoice is the PARTS9 identity — changing it is refused; full `vendor_billno` text may still update in Supabase when the trunc form is unchanged.
 4. `ICMAS.QTYOH2 += new stock − old stock` per product (`stock_insufficient` if it would go negative). `COSTLAST` (and with it `VENDOR`) is changed only when this bill set the cost; otherwise a warning is returned.
 5. ICLOW: a removed / reduced PO line is reopened as ค้างรับ (`RECEIVED='N'` or `QTY` returned) and a new / increased PO line is consumed; `ICLOW.RCVDDATE` follows a changed receive date.
 
-Refused (error code → reason): `amend_credit_note` (shortfall CN lines — create a new CN instead), `amend_po_duplicate` (same PO line twice), `iclow_conflict` (PO line closed by another bill or canceled), `amend_tax_matched` (tax-invoice allocated), `amend_putaway` (a stored line is removed, swapped to another bcode or reduced below its stored qty — the error lists `putaway_lines`; the edit page offers **ยกเลิกการจัดเก็บ** for them, then saves again; the corrected line is stored again afterwards), `vendor_locked`, `payable_paid` / `payable_noted` (AP already paid or on a pay note — cancel the note first), `period_closed` (bill month ≤ `HQ_RECEIVE_PERIOD_LOCK_THROUGH`, format `YYYY-MM`), `pimas_canceled`, `no_changes`, `missing_reason`.
+Refused (error code → reason): `not_amendable` (not unlocked), `use_amend` (confirm while editing), `amend_credit_note` (shortfall CN lines — create a new CN instead), `amend_po_duplicate` (same PO line twice), `iclow_conflict` (PO line closed by another bill or canceled), `amend_tax_matched` (tax-invoice allocated), `amend_putaway` (a stored line is removed, swapped to another bcode or reduced below its stored qty — the error lists `putaway_lines`; the edit page offers **ยกเลิกการจัดเก็บ** for them, then saves again; the corrected line is stored again afterwards), `vendor_locked`, `payable_paid` / `payable_noted` (AP already paid or on a pay note — cancel the note first), `period_closed` (bill month ≤ `HQ_RECEIVE_PERIOD_LOCK_THROUGH`, format `YYYY-MM`), `pimas_canceled`, `no_changes`, `missing_reason`.
 
 Stickers: if an edit **raises** a line's sticker quantity the bill returns to the *รอพิมพ์* queue for the extra labels; lower/same quantities do not.
 
 Dry-run (`HQ_RECEIVE_PIMAS_WRITE_ENABLED=false`) returns the planned changes and writes nothing. Live amend needs the receipt in Supabase.
 
+### Legacy Kacc9 adopt
+
+Bills keyed only in PARTS9 have no `hq_receive.receipts` row. Admin/exec search (`GET /api/legacy-bills`) lists purchase `PIMAS` (`BILLTYPE=1`, not canceled) missing from overlay; adopt reads `PIMAS`+`PIDET`, creates a **confirmed** overlay with a new `KBN…` `kcw_billno`, then unlock → amend works like any other bill.
+
+### Block legacy PIMAS/PIDET writes on KSS
+
+Install [`scripts/sql/block_pimas_writes.sql`](../scripts/sql/block_pimas_writes.sql) with [`scripts/apply_block_pimas_writes.py`](../scripts/apply_block_pimas_writes.py) (SMB + WinRM, same pattern as POMAS block). Triggers `trg_PIMAS_block_writes` / `trg_PIDET_block_writes` allow **`python_writer` only** (hq-receive, amend, CN, HQ transfer, pay-notes). Kacc9 (typically Windows Administrator) is rolled back. Do **not** install on SYP.
+
+Break-glass for one-off Kacc9 or `sqlcmd -E` remediations:
+
+```sql
+DISABLE TRIGGER dbo.trg_PIMAS_block_writes ON dbo.PIMAS;
+DISABLE TRIGGER dbo.trg_PIDET_block_writes ON dbo.PIDET;
+-- … maintenance …
+ENABLE TRIGGER dbo.trg_PIMAS_block_writes ON dbo.PIMAS;
+ENABLE TRIGGER dbo.trg_PIDET_block_writes ON dbo.PIDET;
+```
+
 Enable:
 
 1. Run [`scripts/sql/grant_hq_receive_writer.sql`](../scripts/sql/grant_hq_receive_writer.sql) on HQ `KSS`
-2. Apply Supabase migrations (incl. v0.4) and create private Storage bucket `hq-receive-proofs`
+2. Apply Supabase migrations (incl. unlock columns) and create private Storage bucket `hq-receive-proofs`
 3. Set `HQ_RECEIVE_PIMAS_WRITE_ENABLED=true` and restart
+4. When ready to cut over Kacc9: run `scripts/apply_block_pimas_writes.py` on HQ only
 
 ```bash
 systemctl --user enable --now kcw-hq-receive.service

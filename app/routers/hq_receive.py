@@ -16,7 +16,9 @@ from src.hq_receive.product_lookup import (
     product_payload,
     search_payload,
 )
+from src.hq_receive.access import can_adopt_legacy_bill, can_unlock_receipt
 from src.hq_receive.service import (
+    adopt_legacy_bill,
     amend_receipt,
     calc_payload,
     cancel_receipt,
@@ -31,6 +33,7 @@ from src.hq_receive.service import (
     get_draft,
     history_detail_payload,
     history_payload,
+    lock_receipt,
     match_invoice,
     meta_payload,
     open_lines_payload,
@@ -40,11 +43,13 @@ from src.hq_receive.service import (
     recover_confirming_receipt,
     return_goods,
     save_draft,
+    search_legacy_bills_payload,
     sticker_config,
     sticker_jobs,
     sticker_pending_payload,
     sticker_preview,
     sticker_print,
+    unlock_receipt,
     update_product_payload,
     vendors_payload,
 )
@@ -100,9 +105,17 @@ class ReceiptBody(BaseModel):
 
 
 class AmendBody(ReceiptBody):
-    """Edit of a confirmed receipt: the keyed bill again plus the reason for the edit."""
+    """Edit of an unlocked (editing) receipt: the keyed bill again plus the reason."""
 
     reason: str = ""
+
+
+class UnlockBody(BaseModel):
+    reason: str = ""
+
+
+class AdoptBody(BaseModel):
+    pimas_billno: str = ""
 
 
 class ReturnLineBody(BaseModel):
@@ -367,9 +380,14 @@ def ui_home(request: Request):
         return err
     settings = _settings()
     has_t = bool((request.query_params.get("t") or "").strip())
+    elevated = can_unlock_receipt(getattr(ident, "line_user_id", None))
     resp = HTMLResponse(
         shell_page(
-            page(user_name=_actor(ident), write_enabled=settings.write_enabled),
+            page(
+                user_name=_actor(ident),
+                write_enabled=settings.write_enabled,
+                can_unlock=elevated,
+            ),
             service_id="hq-receive",
             api_base="/hq-receive/_shell",
             user_name=_actor(ident),
@@ -651,7 +669,12 @@ def api_receipt_detail(request: Request, receipt_id: str):
     if err is not None:
         return err
     try:
-        return history_detail_payload(receipt_id)
+        data = history_detail_payload(receipt_id)
+        elevated = can_unlock_receipt(getattr(ident, "line_user_id", None))
+        data["can_unlock"] = bool(data.get("can_unlock")) and elevated
+        # Anyone may resume an already-unlocked bill; only elevated may lock/abandon.
+        data["can_lock"] = bool(data.get("can_lock")) and elevated
+        return data
     except Exception as exc:
         return _err(exc)
 
@@ -690,9 +713,93 @@ def api_recover_confirming(request: Request, receipt_id: str):
         return _err(exc)
 
 
+@router.post("/api/receipts/{receipt_id}/unlock")
+def api_unlock(request: Request, receipt_id: str, body: UnlockBody):
+    """Admin/exec soft-unlock confirmed → editing (PARTS9 unchanged until amend save)."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    if not can_unlock_receipt(getattr(ident, "line_user_id", None)):
+        return JSONResponse(
+            {
+                "error": "ปลดล็อกบิลได้เฉพาะ admin หรือ exec",
+                "code": "forbidden",
+                "message": "ปลดล็อกบิลได้เฉพาะ admin หรือ exec",
+            },
+            status_code=403,
+        )
+    try:
+        return unlock_receipt(receipt_id, actor=_actor(ident), reason=body.reason)
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/receipts/{receipt_id}/lock")
+def api_lock(request: Request, receipt_id: str):
+    """Abandon soft unlock: editing → confirmed without PARTS9 writes."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    if not can_unlock_receipt(getattr(ident, "line_user_id", None)):
+        return JSONResponse(
+            {
+                "error": "ล็อกบิลกลับได้เฉพาะ admin หรือ exec",
+                "code": "forbidden",
+                "message": "ล็อกบิลกลับได้เฉพาะ admin หรือ exec",
+            },
+            status_code=403,
+        )
+    try:
+        return lock_receipt(receipt_id, actor=_actor(ident))
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.get("/api/legacy-bills")
+def api_legacy_bills(request: Request, q: str = "", acctno: str = "", limit: int = 30):
+    """Admin/exec: search PARTS9 purchase bills not yet in hq_receive overlay."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    if not can_adopt_legacy_bill(getattr(ident, "line_user_id", None)):
+        return JSONResponse(
+            {
+                "error": "ดึงบิลเก่าได้เฉพาะ admin หรือ exec",
+                "code": "forbidden",
+                "message": "ดึงบิลเก่าได้เฉพาะ admin หรือ exec",
+            },
+            status_code=403,
+        )
+    try:
+        return search_legacy_bills_payload(q=q, acctno=acctno, limit=limit)
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/legacy-bills/adopt")
+def api_adopt_legacy(request: Request, body: AdoptBody):
+    """Admin/exec: import one PARTS9 purchase bill into overlay as confirmed."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    if not can_adopt_legacy_bill(getattr(ident, "line_user_id", None)):
+        return JSONResponse(
+            {
+                "error": "ดึงบิลเก่าได้เฉพาะ admin หรือ exec",
+                "code": "forbidden",
+                "message": "ดึงบิลเก่าได้เฉพาะ admin หรือ exec",
+            },
+            status_code=403,
+        )
+    try:
+        return adopt_legacy_bill(body.pimas_billno, actor=_actor(ident))
+    except Exception as exc:
+        return _err(exc)
+
+
 @router.post("/api/receipts/{receipt_id}/amend")
 def api_amend(request: Request, receipt_id: str, body: AmendBody):
-    """Edit a confirmed bill (same PARTS9 bill; stock/AP/PO applied as a difference)."""
+    """Edit an unlocked bill (same PARTS9 bill; stock/AP/PO applied as a difference)."""
     ident, err = _require_api(request)
     if err is not None:
         return err
