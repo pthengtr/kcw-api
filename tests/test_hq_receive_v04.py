@@ -418,6 +418,22 @@ def test_history_ui_has_table_search_sort_and_view():
         assert token in _HTML
 
 
+def test_history_filter_parts_skip_uuid_ilike():
+    """PostgREST must not ``ilike`` uuid ``receipt_id`` (Postgres 42883)."""
+    from src.hq_receive import db
+
+    parts = db._history_filter_parts("6912-029")
+    assert not any(p.startswith("receipt_id.ilike.") for p in parts)
+    assert any(p.startswith("vendor_billno.ilike.%6912-029%") for p in parts)
+    assert any(p.startswith("kcw_billno.ilike.%6912-029%") for p in parts)
+    assert any(p.startswith("vendor_acctno.ilike.%6912-029%") for p in parts)
+
+    rid = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+    uuid_parts = db._history_filter_parts(rid)
+    assert f"receipt_id.eq.{rid}" in uuid_parts
+    assert not any(p.startswith("receipt_id.ilike.") for p in uuid_parts)
+
+
 def test_list_history_search_finds_older_than_recent_window(monkeypatch):
     """History tab loads a recent page; ``q`` must still find older receipts."""
     from src.hq_receive import db
@@ -445,7 +461,7 @@ def test_list_history_search_finds_older_than_recent_window(monkeypatch):
         "status": "confirmed",
         "vendor_acctno": "V9",
         "vendor_name": "Old Vendor",
-        "vendor_billno": "INV-OLD-6DAYS",
+        "vendor_billno": "6912-029",
         "kcw_billno": "KBN691100999",
         "pimas_billno": "KBN691100999",
         "updated_at": "2026-12-05T08:00:00+00:00",
@@ -453,24 +469,27 @@ def test_list_history_search_finds_older_than_recent_window(monkeypatch):
     }
     recent = db.list_history(limit=100)
     assert len(recent) == 100
-    assert all(r["vendor_billno"] != "INV-OLD-6DAYS" for r in recent)
+    assert all(r["vendor_billno"] != "6912-029" for r in recent)
 
-    found = db.list_history(limit=100, q="INV-OLD-6DAYS")
+    found = db.list_history(limit=100, q="6912-029")
     assert [r["receipt_id"] for r in found] == ["r-old"]
 
     by_bn = db.list_history(limit=100, q="KBN691100999")
     assert [r["receipt_id"] for r in by_bn] == ["r-old"]
+
+    by_acct = db.list_history(limit=100, q="V9")
+    assert [r["receipt_id"] for r in by_acct] == ["r-old"]
 
     # Thai status label maps to confirmed; widen limit so older confirmed rows are included.
     by_status = db.list_history(limit=200, q="รับเข้าแล้ว")
     assert any(r["receipt_id"] == "r-old" for r in by_status)
     assert all(r["status"] == "confirmed" for r in by_status)
 
-    payload = service.history_payload(limit=100, q="INV-OLD")
+    payload = service.history_payload(page=1, page_size=30, q="6912-029")
     assert [r["receipt_id"] for r in payload["receipts"]] == ["r-old"]
     assert payload["total"] == 1
     assert payload["page"] == 1
-    assert payload["page_size"] == 100
+    assert payload["page_size"] == 30
     db._MEMORY.clear()
 
 

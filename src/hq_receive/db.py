@@ -523,7 +523,8 @@ def _history_status_codes_for_needle(needle: str) -> list[str]:
 
 
 def _history_filter_parts(needle: str) -> list[str]:
-    # PostgREST ``or`` + ``ilike``; status Thai labels mapped to ``status.eq``.
+    # PostgREST ``or`` + ``ilike`` on text columns only.
+    # ``receipt_id`` is uuid — ``ilike`` yields Postgres 42883 (uuid ~~* unknown).
     parts = [
         f"vendor_billno.ilike.%{needle}%",
         f"kcw_billno.ilike.%{needle}%",
@@ -531,9 +532,12 @@ def _history_filter_parts(needle: str) -> list[str]:
         f"vendor_acctno.ilike.%{needle}%",
         f"vendor_name.ilike.%{needle}%",
         f"short_id.ilike.%{needle}%",
-        f"receipt_id.ilike.%{needle}%",
         f"status.ilike.%{needle}%",
     ]
+    try:
+        parts.append(f"receipt_id.eq.{uuid.UUID(str(needle))}")
+    except (ValueError, TypeError, AttributeError):
+        pass
     for code in _history_status_codes_for_needle(needle):
         parts.append(f"status.eq.{code}")
     return parts
