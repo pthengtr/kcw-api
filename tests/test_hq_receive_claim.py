@@ -278,7 +278,8 @@ def test_receive_claim_same_sku_and_close(memory, monkeypatch):
 
 
 def test_plan_claim_receive_zero_ap():
-    claim = {
+    lines = [{"line_no": 10, "bcode": "21024441", "qty": 1, "cost": 100.0}]
+    vat_claim = {
         "vendor_acctno": "7SSY",
         "vendor_name": "V",
         "is_vat": True,
@@ -286,14 +287,23 @@ def test_plan_claim_receive_zero_ap():
         "wn_billno": "7KCWN6912-001",
         "reason": "ชำรุด",
     }
-    lines = [{"line_no": 10, "bcode": "21024441", "qty": 1, "cost": 100.0}]
-    plan = plan_claim_receive(claim, lines=lines)
+    plan = plan_claim_receive(vat_claim, lines=lines)
     assert plan["kind"] == "claim_receive"
     assert plan["beforetax"] == 0.0
-    assert plan["bookno"] == "6"
+    assert plan["bookno"] == "3"  # VAT 7KCDN → สมุด 3
     assert plan["billtype"] == "3"
     assert plan["qty_sign"] == 1
     assert plan["prefix"].startswith("7KCDN")
+
+    nonvat_claim = {
+        **vat_claim,
+        "is_vat": False,
+        "wn_billno": "KCWN6912-001",
+    }
+    plan_nv = plan_claim_receive(nonvat_claim, lines=lines)
+    assert plan_nv["bookno"] == "6"  # Non-VAT KCDN → สมุด 6
+    assert plan_nv["prefix"].startswith("KCDN")
+    assert not plan_nv["prefix"].startswith("7KCDN")
 
 
 def test_ui_mentions_claim_controls():

@@ -30,9 +30,15 @@ logger = logging.getLogger(__name__)
 # Claim out (warranty return expecting replacement)
 WN_BOOKNO = "3"
 WN_BILLTYPE = "2"
-# Claim receive (replacement stock-in)
-DN_BOOKNO = "6"
+# Claim receive (replacement stock-in) — match legacy PARTS9:
+# Non-VAT KCDN → book 6; VAT 7KCDN → book 3 (e.g. KCDN6911-002 / 7KCDN6707-002).
+DN_BOOKNO_NONVAT = "6"
+DN_BOOKNO_VAT = "3"
 DN_BILLTYPE = "3"
+
+
+def dn_bookno(*, is_vat: bool) -> str:
+    return DN_BOOKNO_VAT if is_vat else DN_BOOKNO_NONVAT
 
 
 def plan_goods_claim(
@@ -106,7 +112,7 @@ def plan_claim_receive(
         "kind": "claim_receive",
         "reason": reason or None,
         "remark_detail": remark,
-        "bookno": DN_BOOKNO,
+        "bookno": dn_bookno(is_vat=is_vat),
         "billtype": DN_BILLTYPE,
         "qty_sign": 1,
         "wn_billno": claim.get("wn_billno"),
