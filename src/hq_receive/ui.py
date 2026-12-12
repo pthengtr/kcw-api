@@ -459,7 +459,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
           <thead><tr>
             <th>วันที่</th>
             <th>เลขที่บิล</th>
-            <th>บริษัท</th>
+            <th>รหัสบริษัท</th>
             <th>รายละเอียด</th>
             <th>สถานะ</th>
             <th class="num">วันค้าง</th>
@@ -1042,7 +1042,7 @@ function renderQueueTableRow(it){
   const days = it.days_open != null ? String(it.days_open) : '—';
   tr.innerHTML = `<td class="nowrap">${esc(it.date || '—')}</td>
     <td class="nowrap">${esc(it.billno || '—')}</td>
-    <td class="q-co">${esc(it.company || it.vendor || '—')}</td>
+    <td class="q-co" title="${esc(it.vendor || '')}">${esc(it.vendor_acctno || it.company || '—')}</td>
     <td class="q-detail">${esc(it.detail || '')}</td>
     <td>${queueStatusChip(it)}</td>
     <td class="num">${esc(days)}</td>
