@@ -7,7 +7,9 @@ import logging
 log = logging.getLogger(__name__)
 
 _UNLOCK_GROUPS = frozenset({"admin", "exec"})
+# lan stays non-elevated; Tailscale CGNAT sessions may unlock/adopt (remote ops).
 _SYNTHETIC_UIDS = frozenset({"tailscale", "lan"})
+_TAILSCALE_UID = "tailscale"
 
 
 def _access_group(line_user_id: str | None) -> str:
@@ -25,11 +27,18 @@ def _access_group(line_user_id: str | None) -> str:
     return ((access or {}).get("access_group") or "").strip().lower()
 
 
-def can_unlock_receipt(line_user_id: str | None) -> bool:
-    """True for LINE access_group admin or exec — unlock confirmed → editing."""
+def _is_elevated(line_user_id: str | None) -> bool:
+    uid = (line_user_id or "").strip()
+    if uid == _TAILSCALE_UID:
+        return True
     return _access_group(line_user_id) in _UNLOCK_GROUPS
+
+
+def can_unlock_receipt(line_user_id: str | None) -> bool:
+    """True for LINE admin/exec or Tailscale — unlock confirmed → editing."""
+    return _is_elevated(line_user_id)
 
 
 def can_adopt_legacy_bill(line_user_id: str | None) -> bool:
-    """True for LINE access_group admin or exec — import Kacc9 PIMAS into overlay."""
-    return _access_group(line_user_id) in _UNLOCK_GROUPS
+    """True for LINE admin/exec or Tailscale — import Kacc9 PIMAS into overlay."""
+    return _is_elevated(line_user_id)
