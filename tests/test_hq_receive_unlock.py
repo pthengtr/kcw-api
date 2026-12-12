@@ -99,6 +99,56 @@ def test_unlock_lock_roundtrip(memory):
     assert memory.get_receipt(rid)["status"] == "confirmed"
 
 
+def test_unlock_maps_status_check_violation(monkeypatch):
+    """Missing 'editing' in hq_receive_receipts_status_check → migration_missing."""
+    rid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    monkeypatch.setattr(db_v2, "_use_memory", lambda: False)
+    monkeypatch.setattr(db, "_use_memory", lambda: False)
+    monkeypatch.setattr(db_v2, "_require_supabase_active", lambda **_k: None)
+
+    class FakeAPIError(Exception):
+        code = "23514"
+        message = 'new row for relation "receipts" violates check constraint "hq_receive_receipts_status_check"'
+        details = "Failing row contains (… editing …)"
+
+    class FakeQuery:
+        def __init__(self, mode: str):
+            self.mode = mode
+
+        def select(self, *_a, **_k):
+            self.mode = "select"
+            return self
+
+        def update(self, *_a, **_k):
+            self.mode = "update"
+            return self
+
+        def eq(self, *_a, **_k):
+            return self
+
+        def limit(self, *_a, **_k):
+            return self
+
+        def execute(self):
+            if self.mode == "update":
+                raise FakeAPIError()
+            return SimpleNamespace(
+                data=[
+                    {
+                        "receipt_id": rid,
+                        "status": "confirmed",
+                        "pimas_billno": "BN691200099",
+                    }
+                ]
+            )
+
+    monkeypatch.setattr(db_v2, "get_hq_receive_supabase_client", lambda: object())
+    monkeypatch.setattr(db_v2, "_table", lambda *_a, **_k: FakeQuery("select"))
+    with pytest.raises(HqReceiveError) as e:
+        db_v2.unlock_receipt(rid, actor="boss", reason="x")
+    assert e.value.code == "migration_missing"
+
+
 def test_confirm_refuses_editing(memory):
     old = _confirmed(memory)
     rid = old["receipt_id"]

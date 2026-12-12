@@ -1160,13 +1160,28 @@ def unlock_receipt(
         )
     if not str(existing.get("pimas_billno") or "").strip():
         raise HqReceiveError("missing_billno", "บิลนี้ไม่มีเลขที่บิลในระบบเก่า — ปลดล็อกไม่ได้")
-    updated = _first(
-        _table(client, "receipts")
-        .update(patch)
-        .eq("receipt_id", rid)
-        .eq("status", "confirmed")
-        .execute()
-    )
+    try:
+        updated = _first(
+            _table(client, "receipts")
+            .update(patch)
+            .eq("receipt_id", rid)
+            .eq("status", "confirmed")
+            .execute()
+        )
+    except Exception as exc:
+        # Live DB historically omitted 'editing' from hq_receive_receipts_status_check
+        # (23514). Surface that as migration_missing instead of an opaque 500.
+        msg = str(getattr(exc, "message", None) or exc)
+        details = str(getattr(exc, "details", None) or "")
+        code = str(getattr(exc, "code", None) or "")
+        blob = f"{code} {msg} {details}".lower()
+        if "23514" in blob or "hq_receive_receipts_status_check" in blob:
+            raise HqReceiveError(
+                "migration_missing",
+                "ฐานข้อมูลยังไม่อนุญาตสถานะปลดล็อกแก้ไข (editing) — "
+                "แจ้งทีมไอทีให้ apply migration hq_receive_status_editing",
+            ) from exc
+        raise
     if not updated:
         raise HqReceiveError("not_unlockable", "บิลนี้กำลังถูกแก้ไขอยู่ — ลองใหม่ภายหลัง")
     updated["lines"] = _rows(
