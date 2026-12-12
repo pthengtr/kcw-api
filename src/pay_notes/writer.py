@@ -40,6 +40,55 @@ def _map_write_exc(exc: Exception) -> PayNoteWriteError:
     return PayNoteWriteError(str(exc), code="write_failed")
 
 
+def cash_buy_noteno_stem(when: datetime | None = None) -> str:
+    """Auto NOTENO prefix for ซื้อสด: CB-H-{BuddhistYYMM} (≤9 chars)."""
+    when = when or datetime.now(_BKK)
+    yy = (when.year + 543) % 100
+    return f"CB-H-{yy:02d}{when.month:02d}"
+
+
+def next_cash_buy_noteno(conn, when: datetime | None = None) -> str:
+    """Allocate next cash-buy NOTENO: CB-H-{YYMM}###### (15 chars)."""
+    when = when or datetime.now(_BKK)
+    stem = cash_buy_noteno_stem(when)
+    row = conn.execute(
+        text(
+            """
+            SELECT MAX(v) AS max_no FROM (
+              SELECT LTRIM(RTRIM(NOTENO)) AS v FROM dbo.PVMAS WHERE NOTENO LIKE :pat
+              UNION ALL
+              SELECT LTRIM(RTRIM(NOTENO)) AS v FROM dbo.PIMAS WHERE NOTENO LIKE :pat
+            ) x
+            """
+        ),
+        {"pat": stem + "%"},
+    ).mappings().first()
+    max_no = str((row or {}).get("max_no") or "").strip()
+    seq = 1
+    if max_no.startswith(stem):
+        tail = max_no[len(stem) :]
+        try:
+            seq = int(tail) + 1
+        except ValueError:
+            seq = 1
+    candidate = f"{stem}{seq:06d}"
+    if len(candidate) > 15:
+        raise PayNoteWriteError("generated cash NOTENO exceeds 15 chars", code="noteno_overflow")
+    return candidate
+
+
+def allocate_cash_buy_noteno(
+    *,
+    settings: PayNotesSettings,
+    engine: Engine | None = None,
+    when: datetime | None = None,
+) -> str:
+    """Peek next CB-H-… NOTENO via writer/reader engine (resolve_stored_noteno still runs)."""
+    eng = engine or _writer_engine(settings)
+    with eng.connect() as conn:
+        return next_cash_buy_noteno(conn, when=when)
+
+
 def create_pay_note(
     *,
     settings: PayNotesSettings,
@@ -49,6 +98,7 @@ def create_pay_note(
     billnos: list[str],
     operator: str | None = None,
     engine: Engine | None = None,
+    pay_kind: str = "credit",
 ) -> dict[str, Any]:
     if not settings.pay_notes_write_enabled:
         raise PayNoteWriteError("PAY_NOTES_WRITE_ENABLED is false", code="write_disabled")
@@ -70,6 +120,10 @@ def create_pay_note(
     if len(bare) > 15:
         raise PayNoteWriteError("NOTENO exceeds 15 chars", code="validation")
 
+    kind = (pay_kind or "credit").strip().lower()
+    if kind not in ("credit", "cash", "any"):
+        raise PayNoteWriteError("pay_kind must be credit, cash, or any", code="validation")
+
     site = settings.site
     # SELECTs use the reader login; python_writer is INSERT/UPDATE-only until grants include SELECT.
     # Injected `engine` (tests) is used for both read and write.
@@ -88,7 +142,7 @@ def create_pay_note(
         if note_exists(site, acct, note, engine=engine):
             raise PayNoteWriteError("note already exists in KSS", code="duplicate_note")
 
-        bills = fetch_bills_for_note(site, acct, billnos, engine=engine)
+        bills = fetch_bills_for_note(site, acct, billnos, engine=engine, pay_kind=kind)
         if len(bills) != len(set(b.strip() for b in billnos if b.strip())):
             raise PayNoteWriteError("one or more bills unavailable for note", code="bill_invalid")
 

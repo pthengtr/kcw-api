@@ -38,6 +38,7 @@ from src.pay_notes.parts9 import (
     get_note_by_voucno,
     get_note_header,
     list_bills_for_edit,
+    list_cash_buy_bills,
     list_note_bills_with_lines,
     list_pending_notes,
     list_pickable_bills,
@@ -69,6 +70,7 @@ from src.pay_notes.company_banks import (
 )
 from src.pay_notes.writer import (
     PayNoteWriteError,
+    allocate_cash_buy_noteno,
     cancel_awaiting_proof_payment,
     cancel_unvouchered_pay_note,
     create_pay_note,
@@ -291,6 +293,23 @@ class VoucherCancel(BaseModel):
     reason: str
 
 
+class CashBuySettle(BaseModel):
+    """One-shot ซื้อสด: create note + voucher (both banks + transfer date)."""
+
+    acctno: str
+    acctname: str = ""
+    billnos: list[str] = Field(default_factory=list)
+    bank_id: str  # vendor destination
+    pay_bank: str = DEFAULT_PAY_BANK_KEY  # company source
+    chkdate: str  # transfer date → BPDET.CHKDATE
+    settle_method: str = "transfer"
+    chkno: str = "โอน"
+    bill_month: str | None = None
+    remark_extra: str | None = None
+    remark: str = ""
+    confirm_unmapped: bool = False
+
+
 def _parse_due(raw: str) -> str:
     """Calendar due date as YYYY-MM-DD (no timezone)."""
     text = (raw or "").strip()
@@ -469,6 +488,201 @@ def api_company_pay_accounts(request: Request):
     if err:
         return err
     return list_company_pay_accounts()
+
+
+@router.get("/api/cash-buy/bills")
+def api_cash_buy_bills(request: Request, acctno: str = ""):
+    """Unpaid cash / COD purchase bills pending ซื้อสด settle."""
+    _, err = _require_api(request)
+    if err:
+        return err
+    settings = _settings()
+    acct = (acctno or "").strip() or None
+    try:
+        return list_cash_buy_bills(settings.site, acctno=acct)
+    except RuntimeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=502)
+
+
+@router.post("/api/cash-buy/settle")
+def api_cash_buy_settle(request: Request, body: CashBuySettle):
+    """One-shot ซื้อสด: note + voucher with vendor + company banks and transfer date."""
+    ident, err = _require_api(request)
+    if err:
+        return err
+    settings = _settings()
+    acct = body.acctno.strip()
+    billnos = [b.strip() for b in body.billnos if (b or "").strip()]
+    if not acct:
+        return JSONResponse({"error": "acctno required", "code": "validation"}, status_code=400)
+    if not billnos:
+        return JSONResponse({"error": "select at least one bill", "code": "validation"}, status_code=400)
+    if not (body.bank_id or "").strip():
+        return JSONResponse({"error": "vendor bank required", "code": "validation"}, status_code=400)
+
+    method = (body.settle_method or "transfer").strip().lower()
+    if method not in ("transfer", "cheque", "cash"):
+        method = "transfer"
+    chkno = (body.chkno or "").strip()
+    if method == "transfer" and not chkno:
+        chkno = "โอน"
+    if method == "cheque" and not chkno:
+        return JSONResponse({"error": "cheque number (CHKNO) required", "code": "validation"}, status_code=400)
+
+    try:
+        chkdate = _parse_due(body.chkdate)
+    except ValueError:
+        return JSONResponse({"error": "chkdate required (YYYY-MM-DD)", "code": "validation"}, status_code=400)
+
+    issuer_label = _issuer_label_for_identity(
+        ident, confirm_unmapped=bool(body.confirm_unmapped)
+    )
+    if isinstance(issuer_label, JSONResponse):
+        return issuer_label
+
+    client = get_pay_notes_supabase_client()
+    bank = get_vendor_bank(client, body.bank_id)
+    if not bank or bank.get("acctno", "").strip() != acct:
+        return JSONResponse({"error": "invalid bank for vendor", "code": "validation"}, status_code=400)
+
+    pay_bank_key = (body.pay_bank or "").strip() or default_pay_bank_key_for_acctno(acct)
+    pay_acct = resolve_company_pay_account(pay_bank_key)
+
+    try:
+        bare = allocate_cash_buy_noteno(settings=settings)
+    except PayNoteWriteError as exc:
+        status = 403 if exc.code == "write_disabled" else 400
+        if exc.code == "writer_not_configured":
+            status = 503
+        return JSONResponse({"error": str(exc), "code": exc.code}, status_code=status)
+
+    acctname = (body.acctname or "").strip()
+    if not acctname:
+        try:
+            preview = list_cash_buy_bills(settings.site, acctno=acct)
+        except RuntimeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=502)
+        wanted = set(billnos)
+        for row in preview:
+            if str(row.get("BILLNO") or "").strip() in wanted:
+                acctname = str(row.get("ACCTNAME") or "").strip()
+                if acctname:
+                    break
+        if not acctname:
+            acctname = acct
+
+    try:
+        kss = create_pay_note(
+            settings=settings,
+            acctno=acct,
+            acctname=acctname,
+            noteno=bare,
+            billnos=billnos,
+            operator=ident.display_name if ident else None,
+            pay_kind="cash",
+        )
+    except PayNoteWriteError as exc:
+        return JSONResponse({"error": str(exc), "code": exc.code}, status_code=400)
+
+    note = str(kss.get("noteno") or bare).strip()
+    billamt = float(kss.get("billamt") or 0)
+    rem_fields = resolve_remark_fields(
+        acct,
+        bill_month=body.bill_month,
+        remark_extra=body.remark_extra,
+        remark=body.remark,
+    )
+    rem_row: dict[str, Any] = {
+        "acctno": acct,
+        "noteno": note,
+        "due_date": chkdate,
+        "bank_id": body.bank_id,
+        "discount_mode": "amount",
+        "discount_input": 0.0,
+        "discount_amount": 0.0,
+        "settle_method": "transfer" if method == "cash" else method,
+        "pay_bank": pay_acct["key"],
+        **rem_fields,
+        "created_by": ident.line_user_id if ident else None,
+        "issuer_label": issuer_label or None,
+    }
+    try:
+        rem = insert_reminder(client, rem_row)
+    except Exception as exc:
+        rolled_back = False
+        rollback_error = None
+        try:
+            cancel_unvouchered_pay_note(settings=settings, acctno=acct, noteno=note)
+            rolled_back = True
+        except Exception as cancel_exc:
+            rollback_error = str(cancel_exc)
+        payload = {
+            "error": f"reminder failed: {exc}",
+            "code": "reminder_failed",
+            "noteno": note,
+            "kss_rolled_back": rolled_back,
+        }
+        if rollback_error:
+            payload["kss_rollback_error"] = rollback_error
+        return JSONResponse(payload, status_code=500)
+
+    bpdet_lines = [
+        bpdet_line_from_payment(
+            settle_method=method,
+            chkno=chkno,
+            chkamt=billamt,
+            chkdate=chkdate,
+            pay_bank_key=pay_acct["key"],
+        )
+    ]
+    try:
+        voucher = create_voucher(
+            settings=settings,
+            acctno=acct,
+            noteno=note,
+            discount=0.0,
+            bpdet_lines=bpdet_lines,
+            operator=ident.display_name if ident else None,
+        )
+    except PayNoteWriteError as exc:
+        # Note + reminder exist — operator can finish from รอชำระ.
+        return JSONResponse(
+            {
+                "error": str(exc),
+                "code": exc.code,
+                "note_created": True,
+                "acctno": acct,
+                "noteno": note,
+                "reminder": rem,
+                **noteno_meta(note),
+            },
+            status_code=400,
+        )
+
+    rem = patch_reminder(
+        client,
+        acct,
+        note,
+        {
+            "settle_method": method,
+            "pay_bank": pay_acct["key"],
+            "updated_at": datetime.now(_BKK).isoformat(),
+        },
+    )
+    return {
+        **kss,
+        **voucher,
+        "reminder": rem,
+        "settle_method": method,
+        "pay_bank": pay_acct["key"],
+        "chkdate": chkdate,
+        "vendor_bank": bank,
+        "company_bank": pay_acct,
+        "stage": "await_proof",
+        "has_proof": False,
+        **noteno_meta(note),
+        **_workflow_meta(voucno=str(voucher.get("voucno") or ""), has_proof=False),
+    }
 
 
 def _bank_row_or_error(body: BankCreate | BankUpdate):
@@ -764,6 +978,7 @@ def api_create_note(request: Request, body: NoteCreate):
                 noteno=bare,
                 billnos=body.billnos,
                 operator=ident.display_name if ident else None,
+                pay_kind="credit",
             )
             stored = str(kss.get("noteno") or bare).strip()
             if stored != bare:
