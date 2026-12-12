@@ -522,66 +522,87 @@ def post_goods_return(
     }
 
 
-def stamp_vendor_cn_doc(
+def stamp_vendor_doc_billno(
     conn,
     *,
-    cn_billno: str,
-    vendor_cn_no: str,
-    vendor_cn_date: date | datetime | None,
+    internal_billno: str,
+    vendor_billno: str,
+    vendor_acctno: str | None = None,
+    doc_label: str = "เอกสาร",
+    missing_internal_code: str = "missing_doc",
+    missing_vendor_code: str = "missing_vendor_doc",
+    not_found_code: str = "doc_not_found",
+    canceled_code: str = "doc_canceled",
+    duplicate_code: str = "duplicate_vendor_doc",
+    rename_failed_code: str = "doc_rename_failed",
 ) -> str:
-    """Replace temp KCCN/7KCCN ``BILLNO`` with the vendor CN number.
+    """Replace temp internal ``BILLNO`` with the vendor document number.
 
     Keeps the internal KCW id in ``PIMAS.REMARKS`` (same pattern as purchase
     KBN). Does **not** write ``NOTENO``/``NOTEDATE`` — those belong to
-    pay-notes. Overlay keeps ``cn_billno`` as the internal id and stores the
-    vendor number in ``vendor_cn_no``. ``vendor_cn_date`` is overlay-only here.
+    pay-notes. Optional ``vendor_acctno`` disambiguates duplicate BILLNOs.
 
-    Returns the PARTS9 ``BILLNO`` after the update (truncated vendor CN).
+    Returns the PARTS9 ``BILLNO`` after the update (truncated vendor number).
     """
-    internal = str(cn_billno or "").strip()
-    new_billno = clean_vendor_billno(vendor_cn_no)
+    internal = str(internal_billno or "").strip()
+    new_billno = clean_vendor_billno(vendor_billno)
+    acctno = str(vendor_acctno or "").strip()
     if not internal:
-        raise HqReceiveError("missing_cn", "ไม่พบเลขใบลดหนี้")
+        raise HqReceiveError(missing_internal_code, f"ไม่พบเลข{doc_label}")
     if not new_billno:
-        raise HqReceiveError("missing_vendor_cn", "กรอกเลขที่ใบลดหนี้จากเจ้าหนี้")
-    # vendor_cn_date is stored on the overlay only (complete_credit_note).
-    _ = vendor_cn_date
+        raise HqReceiveError(missing_vendor_code, f"กรอกเลขที่{doc_label}จากเจ้าหนี้")
+
+    params: dict[str, Any] = {"b": internal}
+    acct_sql = ""
+    if acctno:
+        acct_sql = " AND LTRIM(RTRIM(ACCTNO)) = :a"
+        params["a"] = acctno
 
     row = conn.execute(
         text(
-            """
+            f"""
             SELECT LTRIM(RTRIM(BILLNO)) AS BILLNO,
                    LTRIM(RTRIM(COALESCE(REMARKS,''))) AS REMARKS,
+                   LTRIM(RTRIM(ACCTNO)) AS ACCTNO,
                    BILLDATE,
                    CANCELED
             FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
             WHERE LTRIM(RTRIM(BILLNO)) = :b
+            {acct_sql}
             """
         ),
-        {"b": internal},
+        params,
     ).mappings().first()
     if not row:
         # Already renamed: find via leading REMARKS stamp.
+        pfx_params: dict[str, Any] = {"pfx": internal + "%"}
+        pfx_acct = ""
+        if acctno:
+            pfx_acct = " AND LTRIM(RTRIM(ACCTNO)) = :a"
+            pfx_params["a"] = acctno
         row = conn.execute(
             text(
-                """
+                f"""
                 SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO,
                        LTRIM(RTRIM(COALESCE(REMARKS,''))) AS REMARKS,
+                       LTRIM(RTRIM(ACCTNO)) AS ACCTNO,
                        BILLDATE,
                        CANCELED
                 FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
                 WHERE LTRIM(RTRIM(COALESCE(REMARKS,''))) LIKE :pfx
+                {pfx_acct}
                 ORDER BY BILLDATE DESC, BILLNO DESC
                 """
             ),
-            {"pfx": internal + "%"},
+            pfx_params,
         ).mappings().first()
     if not row:
-        raise HqReceiveError("cn_not_found", f"ไม่พบใบลดหนี้ {internal} ใน PARTS9")
+        raise HqReceiveError(not_found_code, f"ไม่พบ{doc_label} {internal} ใน PARTS9")
     if str(row.get("CANCELED") or "").strip().upper() == "Y":
-        raise HqReceiveError("cn_canceled", f"ใบลดหนี้ {internal} ถูกยกเลิกแล้ว")
+        raise HqReceiveError(canceled_code, f"{doc_label} {internal} ถูกยกเลิกแล้ว")
 
     old_billno = str(row.get("BILLNO") or "").strip()
+    old_acct = str(row.get("ACCTNO") or "").strip()
     stamped = parse_internal_docno_from_remarks(row.get("REMARKS")) or internal
     remarks = format_pimas_remarks(stamped, row.get("BILLDATE"))
 
@@ -592,9 +613,10 @@ def stamp_vendor_cn_doc(
                 UPDATE dbo.PIMAS
                 SET REMARKS = :remarks
                 WHERE LTRIM(RTRIM(BILLNO)) = :b
+                  AND LTRIM(RTRIM(ACCTNO)) = :a
                 """
             ),
-            {"remarks": remarks, "b": old_billno},
+            {"remarks": remarks, "b": old_billno, "a": old_acct},
         )
         return old_billno
 
@@ -610,20 +632,26 @@ def stamp_vendor_cn_doc(
     ).mappings().first()
     if clash:
         raise HqReceiveError(
-            "duplicate_vendor_cn",
-            f"เลขที่ใบลดหนี้เจ้าหนี้ {new_billno} มีในระบบเก่าแล้ว",
+            duplicate_code,
+            f"เลขที่{doc_label}เจ้าหนี้ {new_billno} มีในระบบเก่าแล้ว",
         )
 
     # Rename PIDET first (FK-style BILLNO link), then PIMAS. Never touch NOTENO.
+    # Scope by BILLNO + ACCTNO when possible (duplicate BILLNO across vendors exists).
     conn.execute(
         text(
             """
             UPDATE dbo.PIDET
             SET BILLNO = :new_bn
             WHERE LTRIM(RTRIM(BILLNO)) = :old_bn
+              AND (
+                :a = ''
+                OR LTRIM(RTRIM(COALESCE(ACCTNO,''))) = :a
+                OR LTRIM(RTRIM(COALESCE(ACCTNO,''))) = ''
+              )
             """
         ),
-        {"new_bn": new_billno, "old_bn": old_billno},
+        {"new_bn": new_billno, "old_bn": old_billno, "a": old_acct},
     )
     res = conn.execute(
         text(
@@ -632,13 +660,70 @@ def stamp_vendor_cn_doc(
             SET BILLNO = :new_bn,
                 REMARKS = :remarks
             WHERE LTRIM(RTRIM(BILLNO)) = :old_bn
+              AND LTRIM(RTRIM(ACCTNO)) = :a
             """
         ),
-        {"new_bn": new_billno, "remarks": remarks, "old_bn": old_billno},
+        {
+            "new_bn": new_billno,
+            "remarks": remarks,
+            "old_bn": old_billno,
+            "a": old_acct,
+        },
     )
     if res.rowcount != 1:
         raise HqReceiveError(
-            "cn_rename_failed",
-            f"เปลี่ยนเลขที่ใบลดหนี้ {old_billno} → {new_billno} ไม่สำเร็จ",
+            rename_failed_code,
+            f"เปลี่ยนเลขที่{doc_label} {old_billno} → {new_billno} ไม่สำเร็จ",
         )
     return new_billno
+
+
+def stamp_vendor_cn_doc(
+    conn,
+    *,
+    cn_billno: str,
+    vendor_cn_no: str,
+    vendor_cn_date: date | datetime | None,
+    vendor_acctno: str | None = None,
+) -> str:
+    """Replace temp KCCN/7KCCN ``BILLNO`` with the vendor CN number."""
+    # vendor_cn_date is stored on the overlay only (complete_credit_note).
+    _ = vendor_cn_date
+    return stamp_vendor_doc_billno(
+        conn,
+        internal_billno=cn_billno,
+        vendor_billno=vendor_cn_no,
+        vendor_acctno=vendor_acctno,
+        doc_label="ใบลดหนี้",
+        missing_internal_code="missing_cn",
+        missing_vendor_code="missing_vendor_cn",
+        not_found_code="cn_not_found",
+        canceled_code="cn_canceled",
+        duplicate_code="duplicate_vendor_cn",
+        rename_failed_code="cn_rename_failed",
+    )
+
+
+def stamp_vendor_dn_doc(
+    conn,
+    *,
+    dn_billno: str,
+    vendor_dn_no: str,
+    vendor_dn_date: date | datetime | None = None,
+    vendor_acctno: str | None = None,
+) -> str:
+    """Replace temp KCDN/7KCDN ``BILLNO`` with the vendor DN number."""
+    _ = vendor_dn_date
+    return stamp_vendor_doc_billno(
+        conn,
+        internal_billno=dn_billno,
+        vendor_billno=vendor_dn_no,
+        vendor_acctno=vendor_acctno,
+        doc_label="ใบเพิ่มหนี้/รับของเคลม",
+        missing_internal_code="missing_dn",
+        missing_vendor_code="missing_vendor_dn",
+        not_found_code="dn_not_found",
+        canceled_code="dn_canceled",
+        duplicate_code="duplicate_vendor_dn",
+        rename_failed_code="dn_rename_failed",
+    )

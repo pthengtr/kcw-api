@@ -148,7 +148,7 @@ def open_do_payload(*, vendor_acctno: str = "") -> dict[str, Any]:
 
 def _queue_category(kind: str) -> str:
     k = str(kind or "other")
-    if k in ("credit_note", "claim_open", "pending_tax_inv"):
+    if k in ("credit_note", "claim_open", "claim_dn", "pending_tax_inv"):
         return k
     return "anomaly"
 
@@ -275,6 +275,19 @@ def _enrich_queue_item(it: dict[str, Any]) -> dict[str, Any]:
             status_label = "รับบางส่วน"
         else:
             status_label = "รอรับเคลม"
+    elif kind == "claim_dn":
+        billno = str(p.get("dn_billno") or "").strip()
+        parts = ["รับของเคลม"]
+        if p.get("wn_billno"):
+            parts.append(f"เคลม {p.get('wn_billno')}")
+        if p.get("source_pimas_billno"):
+            parts.append(f"บิลซื้อ {p.get('source_pimas_billno')}")
+        detail = " · ".join(str(x) for x in parts if x)
+        if work == "done" or p.get("vendor_dn_no"):
+            status_label = "ครบแล้ว"
+            work = "done"
+        else:
+            status_label = "รอเลข DN เจ้าหนี้"
     elif kind == "pending_tax_inv":
         billno = str(
             p.get("pimas_billno") or p.get("short_id") or p.get("tax_inv_no") or ""
@@ -346,6 +359,8 @@ def _queue_search_haystack(it: dict[str, Any]) -> str:
         it.get("id"),
         p.get("cn_billno"),
         p.get("wn_billno"),
+        p.get("dn_billno"),
+        p.get("vendor_dn_no"),
         p.get("bcode"),
         p.get("source_pimas_billno"),
         p.get("short_id"),
@@ -448,6 +463,41 @@ def _append_claims(
         )
 
 
+def _append_claim_dns_awaiting_vendor(items: list[dict[str, Any]]) -> None:
+    """Queue rows for KCDN receives that still need the vendor DN number."""
+    for status in ("open", "partial", "closed"):
+        for claim in db.list_claims(status=status, limit=_QUEUE_FETCH_LIMIT):
+            for rec in claim.get("receives") or []:
+                if not isinstance(rec, dict):
+                    continue
+                dn = str(rec.get("dn_billno") or "").strip()
+                if not dn:
+                    continue
+                if str(rec.get("vendor_dn_no") or "").strip():
+                    continue
+                items.append(
+                    {
+                        "kind": "claim_dn",
+                        "id": f"{claim.get('claim_id')}:{dn}",
+                        "status": "open",
+                        "payload": {
+                            "claim_id": claim.get("claim_id"),
+                            "dn_billno": dn,
+                            "wn_billno": claim.get("wn_billno"),
+                            "source_pimas_billno": claim.get("source_pimas_billno"),
+                            "vendor": claim.get("vendor_name") or claim.get("vendor_acctno"),
+                            "vendor_acctno": claim.get("vendor_acctno"),
+                            "vendor_name": claim.get("vendor_name"),
+                            "vendor_dn_no": rec.get("vendor_dn_no"),
+                            "received_at": rec.get("received_at"),
+                        },
+                        "created_at": rec.get("received_at")
+                        or claim.get("updated_at")
+                        or claim.get("created_at"),
+                    }
+                )
+
+
 def _append_follow_ups(
     items: list[dict[str, Any]], *, fu_status: str, work_status: str
 ) -> None:
@@ -543,6 +593,7 @@ def _collect_queue_items(*, want_open: bool, want_done: bool) -> list[dict[str, 
             items, cn_status="awaiting_vendor_doc", work_status="open"
         )
         _append_claims(items, claim_status="open", work_status="open")
+        _append_claim_dns_awaiting_vendor(items)
         _append_discrepancies(items, disc_status="open", work_status="open")
         _append_pending_tax_open(items)
 
@@ -572,6 +623,7 @@ def _empty_counts() -> dict[str, int]:
         "all": 0,
         "credit_note": 0,
         "claim_open": 0,
+        "claim_dn": 0,
         "pending_tax_inv": 0,
         "anomaly": 0,
     }
@@ -622,7 +674,7 @@ def queue_payload(
         kind_key = ""
     elif kind_key == "anomaly":
         pass
-    elif kind_key not in ("credit_note", "claim_open", "pending_tax_inv"):
+    elif kind_key not in ("credit_note", "claim_open", "claim_dn", "pending_tax_inv"):
         # Legacy single-kind filters (discrepancy / amount_variance / other).
         pool = [it for it in pool if str(it.get("kind") or "") == kind_key]
         kind_key = "__legacy__"

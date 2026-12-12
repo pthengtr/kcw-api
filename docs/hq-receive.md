@@ -60,7 +60,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 | Unlock + amend | History → bill detail → **ปลดล็อกแก้ไข** (LINE `admin`/`exec` only) sets overlay status `editing` (PARTS9 unchanged). Staff then **ทำรายการต่อ** and save = `POST /api/receipts/{id}/amend` (reason required; defaults from unlock reason). Same `BILLNO`, PIMAS/PIDET updated in place, **stock and cost move by the difference only**. **ล็อกกลับ** abandons unlock without PARTS9 writes. See *Amend confirmed bill* below. |
 | Legacy adopt | Admin/exec History panel **ดึงบิลจาก PARTS9**: `GET /api/legacy-bills` + `POST /api/legacy-bills/adopt` imports a Kacc9 purchase PI into overlay as `confirmed`, then the same unlock → amend path. |
 | Return after confirm | History → bill detail → **คืน / เคลม** → **คืน**: pick lines/qty + reason; creates a new `KCCN`/`7KCCN` referencing the original BN (bill unchanged), cuts `QTYOH2`, and surfaces VAT docs in **รอจัดการ**. Optional **เปิดยอดค้างรับ PO** (default off). Multiple returns per BN are allowed; qty cannot exceed received − returned − claimed. |
-| Claim after confirm | Same dialog → **เคลม**: posts `KCWN`/`7KCWN` (`BILLTYPE=2`, `BOOKNO=3`, header amounts 0, `PIDET.PRICE` from overlay purchase cost), opens a claim in **รอจัดการ → รอรับเคลม**. **รับของเคลม** posts `KCDN` (`BOOKNO=6`) / `7KCDN` (`BOOKNO=3`) (`BILLTYPE=3`, zero AP, same SKU, same unit cost). Apply `20261216100000_hq_receive_claims.sql` before enabling. |
+| Claim after confirm | Same dialog → **เคลม**: posts `KCWN`/`7KCWN` (`BILLTYPE=2`, `BOOKNO=3`, header amounts 0, `PIDET.PRICE` from overlay purchase cost), opens a claim in **รอจัดการ → รอรับเคลม**. **รับของเคลม** posts `KCDN` (`BOOKNO=6`) / `7KCDN` (`BOOKNO=3`) (`BILLTYPE=3`, zero AP, same SKU, same unit cost). Staff then fill the vendor DN in **รอจัดการ → รอเลข DN** (or History): renames PARTS9 `BILLNO` only, keeps internal id in `REMARKS`, never writes `NOTENO`. Apply `20261216100000_hq_receive_claims.sql` before enabling. |
 
 ## API
 
@@ -87,6 +87,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 - `POST /api/credit-notes/{id}/vendor-doc`
 - `GET /api/claims?status=open|partial|closed|` — open claims (default `open` includes partial)
 - `GET /api/claims/{id}` · `POST /api/claims/{id}/receive` — mark replacement received (`lines[{line_no,qty}]`, same SKU → `KCDN`/`7KCDN`)
+- `POST /api/claims/{id}/vendor-dn` — fill vendor DN (`dn_billno`, `vendor_dn_no`, `vendor_dn_date`); renames PARTS9 `BILLNO` only, keeps internal id in `REMARKS`
 - `POST /api/calc` — live totals/line cost preview (same engine as save/confirm; body = receipt body with `bill_price` / `line_total` + `entry_mode`, `line_discount_*`, `header_discount_*`, `bill_net`, `accept_rounding`)
 - `POST|PUT|GET /api/receipts[/{id}]` (body now accepts `doc_type`, `vat_mode`, `calc_mode`, `free_qty`, `entry_total_*`, `line_discount_*`, `quarantine_qty`, `po_close_remaining`)
 - `POST /api/receipts/{id}/confirm` (idempotent claim + duplicate vendor-bill guard; refuses status `editing` with `use_amend`)
@@ -165,6 +166,8 @@ When the flag is on, `writers/receive_pimas.py`:
 5. If shortfall lines chose **ทำใบลดหนี้**, same transaction inserts `KCCN` / `7KCCN` (`BILLTYPE=2`, `BOOKNO=5`) with negative qty linked via `PO` = PARTS9 `BILLNO`, stamps the internal CN id into `PIMAS.REMARKS`, leaves `NOTENO` null, then records `hq_receive.credit_notes` (VAT stays `awaiting_vendor_doc` until the vendor CN number is filled — that step renames **only** `BILLNO`/`PIDET.BILLNO` to the truncated vendor CN and keeps the internal id in `REMARKS`; it does **not** write `NOTENO`)
 
 Backfill existing overlay-linked purchase bills (remarks only): [`scripts/stamp_kbn_into_pimas_remarks.py`](../scripts/stamp_kbn_into_pimas_remarks.py) — dry-run by default, `--apply` to write. Skips already-stamped rows; reports conflicts when `REMARKS` already starts with a different `KBN`/`BN`.
+
+Backfill return/claim internal ids into `REMARKS`: [`scripts/stamp_return_claim_remarks.py`](../scripts/stamp_return_claim_remarks.py) — dry-run by default, `--apply` to write. Reports legacy `NOTENO` vendor stamps; optional `--migrate-noteno` renames `BILLNO`←`NOTENO` and clears `NOTENO`.
 
 ### Soft unlock + amend confirmed bill
 

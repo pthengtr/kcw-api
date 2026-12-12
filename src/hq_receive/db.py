@@ -1367,6 +1367,74 @@ def claim_open_qty_by_line(receipt_id: str) -> dict[int, float]:
     return out
 
 
+def set_claim_receive_vendor_dn(
+    claim_id: str,
+    *,
+    dn_billno: str,
+    vendor_dn_no: str,
+    vendor_dn_date: str | None,
+    actor: str,
+) -> dict[str, Any]:
+    """Store vendor DN number/date on an existing claim receive entry."""
+    claim = get_claim(claim_id)
+    internal = str(dn_billno or "").strip()
+    note = str(vendor_dn_no or "").strip()
+    if not internal:
+        raise HqReceiveError("missing_dn", "ไม่พบเลข KCDN")
+    if not note:
+        raise HqReceiveError("missing_vendor_dn", "กรอกเลขที่ใบรับของเคลมจากเจ้าหนี้")
+    receives = list(claim.get("receives") or [])
+    found = False
+    for rec in receives:
+        if not isinstance(rec, dict):
+            continue
+        if str(rec.get("dn_billno") or "").strip() != internal:
+            continue
+        if str(rec.get("vendor_dn_no") or "").strip():
+            raise HqReceiveError("dn_already_completed", "กรอกเลขที่เจ้าหนี้ของใบรับเคลมแล้ว")
+        rec["vendor_dn_no"] = note
+        rec["vendor_dn_date"] = vendor_dn_date
+        rec["vendor_dn_by"] = actor
+        rec["vendor_dn_at"] = _now()
+        found = True
+        break
+    if not found:
+        raise HqReceiveError("dn_not_on_claim", f"เคลมนี้ไม่มีใบรับ {internal}")
+    patch = {
+        "receives": receives,
+        "updated_by": actor,
+        "updated_at": _now(),
+    }
+    claim.update(patch)
+    _MEMORY_CLAIMS[str(claim["claim_id"])] = claim
+    if claim.get("_storage") == "memory" or _use_memory():
+        out = dict(claim)
+        out["_storage"] = "memory"
+        return out
+    try:
+        client = get_hq_receive_supabase_client()
+        updated = _first(
+            _table(client, "claims")
+            .update(
+                {
+                    "receives": patch["receives"],
+                    "updated_by": patch["updated_by"],
+                    "updated_at": patch["updated_at"],
+                }
+            )
+            .eq("claim_id", claim["claim_id"])
+            .execute()
+        )
+        full = {**(updated or claim), "lines": claim.get("lines") or [], "_storage": "supabase"}
+        _MEMORY_CLAIMS[str(full["claim_id"])] = full
+        return full
+    except Exception as exc:
+        raise HqReceiveError(
+            "claim_persist",
+            "บันทึกเลขที่ใบรับเคลมเจ้าหนี้ไม่สำเร็จ — ตรวจ schema/การเชื่อมต่อแล้วลองใหม่",
+        ) from exc
+
+
 def apply_claim_receive(
     claim_id: str,
     *,
