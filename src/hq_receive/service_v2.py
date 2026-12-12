@@ -143,10 +143,19 @@ def open_do_payload(*, vendor_acctno: str = "") -> dict[str, Any]:
     return doctax.open_do_payload(vendor_acctno=vendor_acctno)
 
 
-def queue_payload(*, status: str = "open") -> dict[str, Any]:
+def queue_payload(
+    *,
+    status: str = "open",
+    kind: str = "",
+    q: str = "",
+    page: int = 1,
+    page_size: int = 30,
+) -> dict[str, Any]:
     from src.hq_receive import doctax
 
-    return doctax.queue_payload(status=status)
+    return doctax.queue_payload(
+        status=status, kind=kind, q=q, page=page, page_size=page_size
+    )
 
 
 def resolve_follow_up_payload(fid: str, *, actor: str) -> dict[str, Any]:

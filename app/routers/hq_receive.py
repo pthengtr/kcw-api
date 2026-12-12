@@ -1151,12 +1151,25 @@ def api_open_do(request: Request, vendor_acctno: str = ""):
 
 
 @router.get("/api/queue")
-def api_queue(request: Request, status: str = "open"):
+def api_queue(
+    request: Request,
+    status: str = "open",
+    kind: str = "",
+    q: str = "",
+    page: int = 1,
+    page_size: int = 30,
+):
     ident, err = _require_api(request)
     if err is not None:
         return err
     try:
-        return queue_payload(status=status)
+        return queue_payload(
+            status=status,
+            kind=kind,
+            q=q,
+            page=max(1, int(page or 1)),
+            page_size=max(1, min(int(page_size or 30), 100)),
+        )
     except Exception as exc:
         return _err(exc)
 

@@ -6,10 +6,14 @@ Amounts: variance → รอจัดการ review before any adjustment.
 """
 from __future__ import annotations
 
+from datetime import date, datetime, timezone
 from typing import Any
 
 from src.hq_receive import db, db_v2
 from src.hq_receive.guards import HqReceiveError
+
+_ANOMALY_KINDS = frozenset({"discrepancy", "amount_variance", "other"})
+_QUEUE_FETCH_LIMIT = 400
 
 
 def _remaining_for_receipt(receipt_id: str, *, net: float | None = None) -> float:
@@ -142,73 +146,343 @@ def open_do_payload(*, vendor_acctno: str = "") -> dict[str, Any]:
     return {"do_receipts": out}
 
 
-def queue_payload(*, status: str = "open") -> dict[str, Any]:
-    """Unified รอจัดการ: follow_ups + CN awaiting + tx-invoice variance + anomalies.
+def _queue_category(kind: str) -> str:
+    k = str(kind or "other")
+    if k in ("credit_note", "claim_open", "pending_tax_inv"):
+        return k
+    return "anomaly"
 
-    Only open/pending work — no full bill history or product line details.
-    """
-    items = db_v2.list_follow_ups(status=status)
-    # Surface CN awaiting vendor doc as queue items too.
-    cn_ids: set[str] = set()
-    for cn in db.list_credit_notes(status="awaiting_vendor_doc", limit=50):
-        cn_ids.add(str(cn.get("credit_note_id") or ""))
-        items.append({"kind": "credit_note", "id": cn.get("credit_note_id"), "status": "open",
-                      "payload": {"cn_billno": cn.get("cn_billno"), "is_vat": cn.get("is_vat"),
-                                  "aftertax": cn.get("aftertax"),
-                                  "source_pimas_billno": cn.get("source_pimas_billno"),
-                                  "vendor": cn.get("vendor_name") or cn.get("vendor_acctno"),
-                                  "cn_kind": cn.get("kind") or "shortfall",
-                                  "cn_status": cn.get("status"),
-                                  "reason": cn.get("reason")},
-                      "created_at": cn.get("created_at")})
-    for claim in db.list_claims(status="open", limit=50):
-        open_qty = 0.0
-        bcodes: list[str] = []
-        for ln in claim.get("lines") or []:
-            q = max(
-                0.0,
-                float(ln.get("qty_claimed") or 0) - float(ln.get("qty_received") or 0),
-            )
-            if q <= 0:
-                continue
+
+def _parse_queue_dt(value: Any) -> datetime | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return datetime(value.year, value.month, value.day, tzinfo=timezone.utc)
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        dt = datetime.fromisoformat(text)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        try:
+            d = date.fromisoformat(text[:10])
+            return datetime(d.year, d.month, d.day, tzinfo=timezone.utc)
+        except ValueError:
+            return None
+
+
+def _days_open(created_at: Any) -> int | None:
+    dt = _parse_queue_dt(created_at)
+    if not dt:
+        return None
+    now = datetime.now(timezone.utc)
+    return max(0, (now.date() - dt.astimezone(timezone.utc).date()).days)
+
+
+def _queue_date_label(created_at: Any) -> str:
+    dt = _parse_queue_dt(created_at)
+    if not dt:
+        return ""
+    return dt.astimezone(timezone.utc).date().isoformat()
+
+
+def _normalize_work_status(raw: str) -> str:
+    st = (raw or "open").strip().lower()
+    if st in ("done", "resolved", "completed", "closed"):
+        return "done"
+    if st in ("all", "*"):
+        return "all"
+    return "open"
+
+
+def _claim_open_qty_and_bcodes(claim: dict[str, Any]) -> tuple[float, list[str]]:
+    open_qty = 0.0
+    bcodes: list[str] = []
+    for ln in claim.get("lines") or []:
+        q = max(
+            0.0,
+            float(ln.get("qty_claimed") or 0) - float(ln.get("qty_received") or 0),
+        )
+        if q > 0:
             open_qty += q
-            b = str(ln.get("bcode") or "").strip()
-            if b and b not in bcodes:
-                bcodes.append(b)
+        b = str(ln.get("bcode") or "").strip()
+        if b and b not in bcodes:
+            bcodes.append(b)
+    return round(open_qty, 4), bcodes
+
+
+def _enrich_queue_item(it: dict[str, Any]) -> dict[str, Any]:
+    """Add table/search fields without changing action payload/kind."""
+    kind = str(it.get("kind") or "other")
+    p = dict(it.get("payload") or {})
+    work = _normalize_work_status(str(it.get("status") or "open"))
+    created = it.get("created_at")
+    vendor = str(
+        p.get("vendor")
+        or p.get("vendor_name")
+        or it.get("vendor_name")
+        or ""
+    ).strip()
+    vendor_acctno = str(
+        p.get("vendor_acctno") or it.get("vendor_acctno") or ""
+    ).strip()
+    billno = ""
+    detail = ""
+    status_label = "งานค้าง" if work == "open" else "เรียบร้อยแล้ว"
+
+    if kind == "credit_note":
+        billno = str(p.get("cn_billno") or "").strip()
+        kind_lbl = "คืนสินค้า" if str(p.get("cn_kind") or "") == "return" else "สินค้าไม่ครบ"
+        parts = [kind_lbl]
+        if p.get("source_pimas_billno"):
+            parts.append(f"บิลซื้อ {p.get('source_pimas_billno')}")
+        if p.get("aftertax") is not None:
+            parts.append(f"สุทธิ {p.get('aftertax')}")
+        if p.get("reason"):
+            parts.append(str(p.get("reason")))
+        detail = " · ".join(str(x) for x in parts if x)
+        cn_st = str(p.get("cn_status") or "")
+        if work == "done" or cn_st == "completed":
+            status_label = "ครบแล้ว"
+            work = "done"
+        elif p.get("is_vat") and cn_st == "awaiting_vendor_doc":
+            status_label = "รอเอกสาร"
+        else:
+            status_label = "ใบลดหนี้"
+    elif kind == "claim_open":
+        billno = str(p.get("wn_billno") or "").strip()
+        parts = []
+        if p.get("source_pimas_billno"):
+            parts.append(f"บิลซื้อ {p.get('source_pimas_billno')}")
+        if p.get("open_qty") is not None:
+            parts.append(f"ค้างรับ {p.get('open_qty')}")
+        codes = p.get("bcodes") or []
+        if codes:
+            parts.append(", ".join(str(c) for c in codes[:4]))
+        if p.get("reason"):
+            parts.append(str(p.get("reason")))
+        detail = " · ".join(str(x) for x in parts if x)
+        cst = str(p.get("claim_status") or "")
+        if work == "done" or cst == "closed":
+            status_label = "ครบแล้ว"
+            work = "done"
+        elif cst == "partial":
+            status_label = "รับบางส่วน"
+        else:
+            status_label = "รอรับเคลม"
+    elif kind == "pending_tax_inv":
+        billno = str(
+            p.get("pimas_billno") or p.get("short_id") or p.get("tax_inv_no") or ""
+        ).strip()
+        if p.get("remaining_net") is not None and work == "open":
+            detail = f"ค้างใบกำกับ {p.get('remaining_net')}"
+            status_label = "รอใบกำกับภาษี"
+        elif p.get("tax_inv_no"):
+            detail = f"เลขที่ {p.get('tax_inv_no')}"
+            if p.get("doc_net") is not None:
+                detail += f" · สุทธิ {p.get('doc_net')}"
+            status_label = "รับใบกำกับแล้ว"
+            work = "done"
+        else:
+            detail = str(p.get("short_id") or "")
+            status_label = "รอใบกำกับภาษี" if work == "open" else "เรียบร้อยแล้ว"
+        if not vendor:
+            vendor = str(p.get("vendor_name") or "").strip()
+        if not vendor_acctno:
+            vendor_acctno = str(p.get("vendor_acctno") or "").strip()
+    elif kind == "discrepancy":
+        billno = str(p.get("bcode") or "").strip()
+        detail = str(p.get("kind") or "")
+        status_label = "รายการผิดปกติ" if work == "open" else "ตรวจแล้ว"
+    elif kind == "amount_variance":
+        billno = str(p.get("tax_inv_no") or it.get("id") or "").strip()
+        parts = []
+        if p.get("tax_net") is not None:
+            parts.append(f"ยอดใบกำกับ {p.get('tax_net')}")
+        if p.get("do_remaining") is not None:
+            parts.append(f"ค้างใบส่งของ {p.get('do_remaining')}")
+        detail = " · ".join(str(x) for x in parts if x)
+        status_label = "ส่วนต่างยอด" if work == "open" else "ตรวจแล้ว"
+    else:
+        billno = str(it.get("id") or "").strip()
+        detail = str(p) if p else ""
+        status_label = "อื่น ๆ" if work == "open" else "ดำเนินการแล้ว"
+
+    company = vendor
+    if vendor_acctno and vendor and vendor_acctno not in vendor:
+        company = f"{vendor_acctno} · {vendor}"
+    elif vendor_acctno and not vendor:
+        company = vendor_acctno
+
+    out = dict(it)
+    out["status"] = work
+    out["category"] = _queue_category(kind)
+    out["date"] = _queue_date_label(created)
+    out["billno"] = billno
+    out["vendor"] = vendor
+    out["vendor_acctno"] = vendor_acctno
+    out["company"] = company
+    out["detail"] = detail
+    out["status_label"] = status_label
+    out["days_open"] = _days_open(created)
+    out["payload"] = p
+    return out
+
+
+def _queue_search_haystack(it: dict[str, Any]) -> str:
+    p = it.get("payload") or {}
+    parts: list[Any] = [
+        it.get("billno"),
+        it.get("vendor"),
+        it.get("vendor_acctno"),
+        it.get("company"),
+        it.get("detail"),
+        it.get("status_label"),
+        it.get("id"),
+        p.get("cn_billno"),
+        p.get("wn_billno"),
+        p.get("bcode"),
+        p.get("source_pimas_billno"),
+        p.get("short_id"),
+        p.get("pimas_billno"),
+        p.get("vendor"),
+        p.get("vendor_name"),
+        p.get("vendor_acctno"),
+        p.get("tax_inv_no"),
+        p.get("reason"),
+    ]
+    for b in p.get("bcodes") or []:
+        parts.append(b)
+    for ln in p.get("lines") or []:
+        if isinstance(ln, dict):
+            parts.append(ln.get("bcode"))
+    return " ".join(str(x or "") for x in parts).lower()
+
+
+def _queue_matches(it: dict[str, Any], needle: str) -> bool:
+    n = (needle or "").strip().lower()
+    if not n:
+        return True
+    return n in _queue_search_haystack(it)
+
+
+def _dedupe_queue(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[tuple[str, str]] = set()
+    unique: list[dict[str, Any]] = []
+    for it in items:
+        key = (str(it.get("kind") or ""), str(it.get("id") or ""))
+        if key[1] and key in seen:
+            continue
+        if key[1]:
+            seen.add(key)
+        unique.append(it)
+    return unique
+
+
+def _append_credit_notes(
+    items: list[dict[str, Any]], *, cn_status: str, work_status: str
+) -> set[str]:
+    cn_ids: set[str] = set()
+    for cn in db.list_credit_notes(status=cn_status, limit=_QUEUE_FETCH_LIMIT):
+        cid = str(cn.get("credit_note_id") or "")
+        if cid:
+            cn_ids.add(cid)
+        items.append(
+            {
+                "kind": "credit_note",
+                "id": cn.get("credit_note_id"),
+                "status": work_status,
+                "payload": {
+                    "cn_billno": cn.get("cn_billno"),
+                    "is_vat": cn.get("is_vat"),
+                    "aftertax": cn.get("aftertax"),
+                    "source_pimas_billno": cn.get("source_pimas_billno"),
+                    "vendor": cn.get("vendor_name") or cn.get("vendor_acctno"),
+                    "vendor_acctno": cn.get("vendor_acctno"),
+                    "vendor_name": cn.get("vendor_name"),
+                    "cn_kind": cn.get("kind") or "shortfall",
+                    "cn_status": cn.get("status"),
+                    "reason": cn.get("reason"),
+                    "vendor_cn_no": cn.get("vendor_cn_no"),
+                    "vendor_cn_date": cn.get("vendor_cn_date"),
+                },
+                "created_at": cn.get("created_at") or cn.get("updated_at"),
+            }
+        )
+    return cn_ids
+
+
+def _append_claims(
+    items: list[dict[str, Any]], *, claim_status: str, work_status: str
+) -> None:
+    for claim in db.list_claims(status=claim_status, limit=_QUEUE_FETCH_LIMIT):
+        open_qty, bcodes = _claim_open_qty_and_bcodes(claim)
+        # Open list may include partial with no remaining qty — still show if status open/partial.
+        if work_status == "open" and open_qty <= 0 and str(claim.get("status") or "") == "closed":
+            continue
         items.append(
             {
                 "kind": "claim_open",
                 "id": claim.get("claim_id"),
-                "status": "open",
+                "status": work_status,
                 "payload": {
                     "wn_billno": claim.get("wn_billno"),
                     "source_pimas_billno": claim.get("source_pimas_billno"),
                     "vendor": claim.get("vendor_name") or claim.get("vendor_acctno"),
+                    "vendor_acctno": claim.get("vendor_acctno"),
+                    "vendor_name": claim.get("vendor_name"),
                     "reason": claim.get("reason"),
                     "claim_status": claim.get("status"),
-                    "open_qty": round(open_qty, 4),
+                    "open_qty": open_qty,
                     "bcodes": bcodes,
                     "receipt_id": claim.get("receipt_id"),
                     "lines": claim.get("lines") or [],
                 },
-                "created_at": claim.get("created_at"),
+                "created_at": claim.get("created_at") or claim.get("updated_at"),
             }
         )
-    # A follow-up already linked to a listed credit note is the same job — show once.
-    items = [
-        it for it in items
-        if it.get("kind") == "credit_note"
-        or not it.get("credit_note_id")
-        or str(it.get("credit_note_id")) not in cn_ids
-    ]
-    for d in db.list_discrepancies(status="open", limit=50):
-        items.append({"kind": "discrepancy", "id": d.get("discrepancy_id"), "status": "open",
-                      "payload": {"bcode": d.get("bcode"), "kind": d.get("kind"), "detail": d.get("detail")},
-                      "created_at": d.get("created_at")})
-    # Pending tax invoices: confirmed DO headers only (doc_type from list_history).
+
+
+def _append_follow_ups(
+    items: list[dict[str, Any]], *, fu_status: str, work_status: str
+) -> None:
+    for fu in db_v2.list_follow_ups(status=fu_status, limit=_QUEUE_FETCH_LIMIT):
+        row = dict(fu)
+        row["kind"] = str(row.get("kind") or "other")
+        row["status"] = work_status
+        if row.get("payload") is None:
+            row["payload"] = {}
+        items.append(row)
+
+
+def _append_discrepancies(
+    items: list[dict[str, Any]], *, disc_status: str, work_status: str
+) -> None:
+    for d in db.list_discrepancies(status=disc_status, limit=_QUEUE_FETCH_LIMIT):
+        items.append(
+            {
+                "kind": "discrepancy",
+                "id": d.get("discrepancy_id"),
+                "status": work_status,
+                "payload": {
+                    "bcode": d.get("bcode"),
+                    "kind": d.get("kind"),
+                    "detail": d.get("detail"),
+                },
+                "created_at": d.get("created_at"),
+            }
+        )
+
+
+def _append_pending_tax_open(items: list[dict[str, Any]]) -> None:
     do_rows: list[dict[str, Any]] = []
     nets: dict[str, float] = {}
-    for r in db.list_history(limit=100):
+    for r in db.list_history(limit=_QUEUE_FETCH_LIMIT):
         if str(r.get("status") or "") != "confirmed":
             continue
         if str(r.get("doc_type") or "tax_invoice") != "delivery_note":
@@ -223,22 +497,166 @@ def queue_payload(*, status: str = "open") -> dict[str, Any]:
         rid = str(r.get("receipt_id") or "")
         remaining = remaining_map.get(rid, 0.0)
         if remaining > 0.005:
-            items.append({"kind": "pending_tax_inv", "id": rid, "status": "open",
-                          "payload": {"short_id": r.get("short_id"), "remaining_net": remaining,
-                                      "vendor_acctno": r.get("vendor_acctno"),
-                                      "vendor_name": r.get("vendor_name"),
-                                      "pimas_billno": r.get("pimas_billno")},
-                          "created_at": r.get("updated_at")})
-    # Never list the same job twice (same kind + id).
-    seen: set[tuple[str, str]] = set()
-    unique: list[dict[str, Any]] = []
+            items.append(
+                {
+                    "kind": "pending_tax_inv",
+                    "id": rid,
+                    "status": "open",
+                    "payload": {
+                        "short_id": r.get("short_id"),
+                        "remaining_net": remaining,
+                        "vendor_acctno": r.get("vendor_acctno"),
+                        "vendor_name": r.get("vendor_name"),
+                        "pimas_billno": r.get("pimas_billno"),
+                    },
+                    "created_at": r.get("updated_at") or r.get("created_at"),
+                }
+            )
+
+
+def _append_tax_docs_done(items: list[dict[str, Any]]) -> None:
+    for doc in db_v2.list_tax_invoice_docs(limit=_QUEUE_FETCH_LIMIT):
+        items.append(
+            {
+                "kind": "pending_tax_inv",
+                "id": doc.get("tax_doc_id"),
+                "status": "done",
+                "payload": {
+                    "tax_inv_no": doc.get("tax_inv_no"),
+                    "tax_inv_date": doc.get("tax_inv_date"),
+                    "vendor_acctno": doc.get("vendor_acctno"),
+                    "doc_net": doc.get("doc_net"),
+                    "short_id": doc.get("tax_inv_no"),
+                },
+                "created_at": doc.get("created_at") or doc.get("received_date"),
+            }
+        )
+
+
+def _collect_queue_items(*, want_open: bool, want_done: bool) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    cn_ids: set[str] = set()
+
+    if want_open:
+        _append_follow_ups(items, fu_status="open", work_status="open")
+        cn_ids |= _append_credit_notes(
+            items, cn_status="awaiting_vendor_doc", work_status="open"
+        )
+        _append_claims(items, claim_status="open", work_status="open")
+        _append_discrepancies(items, disc_status="open", work_status="open")
+        _append_pending_tax_open(items)
+
+    if want_done:
+        _append_follow_ups(items, fu_status="resolved", work_status="done")
+        cn_ids |= _append_credit_notes(
+            items, cn_status="completed", work_status="done"
+        )
+        _append_claims(items, claim_status="closed", work_status="done")
+        _append_discrepancies(items, disc_status="resolved", work_status="done")
+        _append_tax_docs_done(items)
+
+    # Drop follow-ups that merely point at an already-listed credit note.
+    if cn_ids:
+        items = [
+            it
+            for it in items
+            if it.get("kind") == "credit_note"
+            or not it.get("credit_note_id")
+            or str(it.get("credit_note_id")) not in cn_ids
+        ]
+    return _dedupe_queue(items)
+
+
+def _empty_counts() -> dict[str, int]:
+    return {
+        "all": 0,
+        "credit_note": 0,
+        "claim_open": 0,
+        "pending_tax_inv": 0,
+        "anomaly": 0,
+    }
+
+
+def _count_open_by_category(items: list[dict[str, Any]]) -> dict[str, int]:
+    counts = _empty_counts()
     for it in items:
-        key = (str(it.get("kind") or ""), str(it.get("id") or ""))
-        if key[1] and key in seen:
+        if str(it.get("status") or "") != "open":
             continue
-        seen.add(key)
-        unique.append(it)
-    return {"queue": unique, "count": len(unique)}
+        cat = _queue_category(str(it.get("kind") or "other"))
+        counts[cat] = counts.get(cat, 0) + 1
+        counts["all"] += 1
+    return counts
+
+
+def queue_payload(
+    *,
+    status: str = "open",
+    kind: str = "",
+    q: str = "",
+    page: int = 1,
+    page_size: int = 30,
+) -> dict[str, Any]:
+    """Unified รอจัดการ queue with category / status / search / pagination.
+
+    ``status``: open (งานค้าง) | done (เรียบร้อยแล้ว) | all
+    ``kind``: blank/all | credit_note | claim_open | pending_tax_inv | anomaly
+    Search runs over the full collected queue (not only the current page).
+    Tab ``counts`` are always open/pending totals by category.
+    """
+    work = _normalize_work_status(status)
+    want_open = work in ("open", "all")
+    want_done = work in ("done", "all")
+    # Open counts for tabs always need the open set.
+    open_items = _collect_queue_items(want_open=True, want_done=False)
+    open_enriched = [_enrich_queue_item(it) for it in open_items]
+    counts = _count_open_by_category(open_enriched)
+
+    if work == "open":
+        pool = open_enriched
+    else:
+        raw = _collect_queue_items(want_open=want_open, want_done=want_done)
+        pool = [_enrich_queue_item(it) for it in raw]
+
+    kind_key = (kind or "").strip().lower()
+    if kind_key in ("", "all", "*"):
+        kind_key = ""
+    elif kind_key == "anomaly":
+        pass
+    elif kind_key not in ("credit_note", "claim_open", "pending_tax_inv"):
+        # Legacy single-kind filters (discrepancy / amount_variance / other).
+        pool = [it for it in pool if str(it.get("kind") or "") == kind_key]
+        kind_key = "__legacy__"
+
+    if kind_key == "anomaly":
+        pool = [it for it in pool if _queue_category(str(it.get("kind") or "")) == "anomaly"]
+    elif kind_key and kind_key != "__legacy__":
+        pool = [it for it in pool if _queue_category(str(it.get("kind") or "")) == kind_key]
+
+    if work == "open":
+        pool = [it for it in pool if str(it.get("status") or "") == "open"]
+    elif work == "done":
+        pool = [it for it in pool if str(it.get("status") or "") == "done"]
+
+    needle = (q or "").strip()
+    if needle:
+        pool = [it for it in pool if _queue_matches(it, needle)]
+
+    pool.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+
+    page = max(1, int(page or 1))
+    page_size = max(1, min(int(page_size or 30), 100))
+    total = len(pool)
+    start = (page - 1) * page_size
+    page_rows = pool[start : start + page_size]
+
+    return {
+        "queue": page_rows,
+        "count": total,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "counts": counts,
+    }
 
 
 def resolve_follow_up(fid: str, *, actor: str) -> dict[str, Any]:

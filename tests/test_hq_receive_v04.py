@@ -224,11 +224,15 @@ def test_queue_payload_dedupes_and_ui_has_four_tabs():
         {"kind": "amount_variance", "id": "f2", "credit_note_id": None},
         {"kind": "amount_variance", "id": "f2", "credit_note_id": None},
     ]), patch.object(doctax.db, "list_credit_notes", return_value=[cn, cn]), \
+            patch.object(doctax.db, "list_claims", return_value=[]), \
             patch.object(doctax.db, "list_discrepancies", return_value=[]), \
             patch.object(doctax.db, "list_history", return_value=[]):
         out = doctax.queue_payload()
     assert [(i["kind"], i["id"]) for i in out["queue"]] == [
         ("amount_variance", "f2"), ("credit_note", "cn1")]
+    assert out["counts"]["all"] == 2
+    assert out["counts"]["credit_note"] == 1
+    assert out["counts"]["anomaly"] == 1
 
     from src.hq_receive.ui import _HTML
 
@@ -242,6 +246,11 @@ def test_queue_payload_dedupes_and_ui_has_four_tabs():
     assert "/hq-putaway/api/counts" in _HTML
     assert "กำลังโหลดสรุปงาน" in _HTML
     assert "กำลังโหลดงานค้าง" in _HTML
+    assert 'id="queueKinds"' in _HTML
+    assert 'id="queueStatus"' in _HTML
+    assert 'id="queueQ"' in _HTML
+    assert 'id="queueTable"' in _HTML
+    assert 'id="queueKind"' not in _HTML
 
 
 def test_queue_pending_tax_batches_allocations_without_per_bill_get():
@@ -253,6 +262,7 @@ def test_queue_pending_tax_batches_allocations_without_per_bill_get():
     ]
     with patch.object(doctax.db_v2, "list_follow_ups", return_value=[]), \
          patch.object(doctax.db, "list_credit_notes", return_value=[]), \
+         patch.object(doctax.db, "list_claims", return_value=[]), \
          patch.object(doctax.db, "list_discrepancies", return_value=[]), \
          patch.object(doctax.db, "list_history", return_value=hist), \
          patch.object(doctax.db_v2, "list_tax_allocations_for_receipts", return_value=[
@@ -265,6 +275,70 @@ def test_queue_pending_tax_batches_allocations_without_per_bill_get():
     pending = [i for i in out["queue"] if i["kind"] == "pending_tax_inv"]
     assert len(pending) == 1
     assert pending[0]["payload"]["remaining_net"] == 60.0
+
+
+def test_queue_payload_filters_search_status_and_pages():
+    open_cn = {
+        "credit_note_id": "cn-open",
+        "cn_billno": "7KCCN-OPEN",
+        "aftertax": 10,
+        "vendor_name": "บริษัทเอ",
+        "vendor_acctno": "V001",
+        "status": "awaiting_vendor_doc",
+        "created_at": "2026-03-01T00:00:00+00:00",
+    }
+    done_cn = {
+        "credit_note_id": "cn-done",
+        "cn_billno": "7KCCN-DONE",
+        "aftertax": 5,
+        "vendor_name": "บริษัทบี",
+        "vendor_acctno": "V002",
+        "status": "completed",
+        "created_at": "2026-02-01T00:00:00+00:00",
+    }
+    closed_claim = {
+        "claim_id": "cl1",
+        "wn_billno": "7KCWN1",
+        "vendor_name": "บริษัทบี",
+        "vendor_acctno": "V002",
+        "status": "closed",
+        "lines": [{"bcode": "PART99", "qty_claimed": 2, "qty_received": 2}],
+        "created_at": "2026-02-15T00:00:00+00:00",
+    }
+
+    def list_cn(*, status="", **_kw):
+        if status == "awaiting_vendor_doc":
+            return [open_cn]
+        if status == "completed":
+            return [done_cn]
+        return [open_cn, done_cn]
+
+    def list_claims(*, status="", **_kw):
+        if status == "closed":
+            return [closed_claim]
+        return []
+
+    with patch.object(doctax.db_v2, "list_follow_ups", return_value=[]), \
+         patch.object(doctax.db, "list_credit_notes", side_effect=list_cn), \
+         patch.object(doctax.db, "list_claims", side_effect=list_claims), \
+         patch.object(doctax.db, "list_discrepancies", return_value=[]), \
+         patch.object(doctax.db, "list_history", return_value=[]), \
+         patch.object(doctax.db_v2, "list_tax_invoice_docs", return_value=[]):
+        open_only = doctax.queue_payload(status="open")
+        done_only = doctax.queue_payload(status="done", kind="credit_note")
+        claims_done = doctax.queue_payload(status="done", kind="claim_open")
+        search = doctax.queue_payload(status="all", q="PART99")
+        paged = doctax.queue_payload(status="all", page=1, page_size=1)
+
+    assert [i["id"] for i in open_only["queue"]] == ["cn-open"]
+    assert open_only["counts"]["credit_note"] == 1
+    assert [i["id"] for i in done_only["queue"]] == ["cn-done"]
+    assert done_only["queue"][0]["status"] == "done"
+    assert [i["id"] for i in claims_done["queue"]] == ["cl1"]
+    assert [i["id"] for i in search["queue"]] == ["cl1"]
+    assert paged["total"] == 3
+    assert paged["page_size"] == 1
+    assert len(paged["queue"]) == 1
 
 
 def test_putaway_counts_payload_omits_receipt_list():
