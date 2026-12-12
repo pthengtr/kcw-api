@@ -22,6 +22,7 @@ from src.hq_receive.legacy_text import (
     SALE_LEN,
     clean_text,
     clean_vendor_billno,
+    format_pimas_remarks,
     legacy_staff_name,
     rcvdno_for_billno,
 )
@@ -192,11 +193,12 @@ def _is_vat(receipt_tax: float, receipt: dict[str, Any]) -> bool:
 
 
 def _next_bn(_conn, when: datetime) -> str:
-    """Allocate the next KCW ``KBN…`` id (Supabase ``kcw_billno`` only).
+    """Allocate the next KCW ``KBN…`` id (Supabase ``kcw_billno``).
 
     PARTS9 ``BILLNO`` holds the truncated vendor invoice (which may itself start
-    with ``BN``). Sequence is Supabase/memory ``kcw_billno`` under the KBN prefix
-    only — never seeded from PARTS9.
+    with ``BN``). The same ``KBN…`` is also stamped into ``PIMAS.REMARKS``.
+    Sequence is Supabase/memory ``kcw_billno`` under the KBN prefix only — never
+    seeded from PARTS9.
     """
     prefix = bn_prefix(when)
     seq = 0
@@ -464,7 +466,6 @@ def post_vendor_receive(
 
     pay_method = str(receipt.get("pay_method") or "credit").lower()
     cashed = "Y" if pay_method in {"cash", "ชำระสด", "สด"} else "N"
-    remarks = (str(receipt.get("receive_date") or now.strftime("%d/%m/%y"))[:30])
 
     # Old system columns are short (SALE 15 / RE 10); LINE names with emoji or
     # fancy Unicode overflow them (SQL 8152) — use a roster/safe name instead.
@@ -475,6 +476,7 @@ def post_vendor_receive(
     cn_plan = None
     billno = None
     kcw_billno = None
+    remarks = None
     before = float(plan["beforetax"])
     tax = float(plan["tax"])
     after = float(plan["aftertax"])
@@ -503,9 +505,14 @@ def post_vendor_receive(
 
             _assert_not_already_posted(conn, acctno, vendor_billno, billdate)
             # Native PARTS9 shape: BILLNO = truncated supplier invoice; NOTENO blank.
-            # KCW BN… lives only in Supabase (kcw_billno); full invoice in vendor_billno.
+            # KCW KBN… lives only in Supabase (kcw_billno); full invoice in vendor_billno.
+            # Stamp the same KBN into PIMAS.REMARKS for PARTS9 reverse lookup.
             billno = vendor_billno
             kcw_billno = _next_bn(conn, now)
+            remarks = format_pimas_remarks(
+                kcw_billno,
+                receipt.get("receive_date") or billdate,
+            )
             is_vat_bill = _is_vat(tax, receipt)
             jourmode = "1" if is_vat_bill else "2"
             vat_flag = 7.0 if is_vat_bill else 0.0

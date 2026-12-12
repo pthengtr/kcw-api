@@ -43,6 +43,42 @@ def test_docno_bn_sequence():
     assert format_dn(5, is_vat=True, when=date(2026, 11, 7)) == "7KCDN6911-005"
 
 
+def test_pimas_remarks_kbn_helpers():
+    from src.hq_receive.legacy_text import (
+        classify_remarks_stamp,
+        format_pimas_remarks,
+        normalize_kcw_billno,
+        parse_kbn_from_remarks,
+        remarks_date_str,
+    )
+
+    assert normalize_kcw_billno("kbn691200001") == "KBN691200001"
+    assert normalize_kcw_billno("BN691200001") == "BN691200001"
+    assert normalize_kcw_billno("D-0-261200239") is None
+    assert remarks_date_str(date(2026, 12, 12)) == "12/12/69"
+    assert format_pimas_remarks("KBN691200001", date(2026, 12, 12)) == "KBN691200001 12/12/69"
+    assert format_pimas_remarks("KBN691200001", "2026-12-01") == "KBN691200001 01/12/69"
+    # Date change keeps the same KBN prefix.
+    assert format_pimas_remarks("KBN691200001", date(2026, 12, 31)).startswith("KBN691200001 ")
+    assert parse_kbn_from_remarks("KBN691200001 12/12/69") == "KBN691200001"
+    assert parse_kbn_from_remarks("BN691200099 01/12/69") == "BN691200099"
+    assert parse_kbn_from_remarks("01/12/69") is None
+    assert parse_kbn_from_remarks("garbage") is None
+    assert classify_remarks_stamp(kcw_billno="KBN691200001", current_remarks="01/12/69") == "plan"
+    assert (
+        classify_remarks_stamp(
+            kcw_billno="KBN691200001", current_remarks="KBN691200001 01/12/69"
+        )
+        == "skip_same"
+    )
+    assert (
+        classify_remarks_stamp(
+            kcw_billno="KBN691200001", current_remarks="KBN691200099 01/12/69"
+        )
+        == "conflict"
+    )
+
+
 def test_private_lan():
     assert is_private_lan("127.0.0.1")
     assert is_private_lan("192.168.1.21")
@@ -935,6 +971,7 @@ def test_post_vendor_receive_updates_icmas_vendor_with_costlast(monkeypatch):
     insert_sql, insert_params = pimas_inserts[0]
     assert insert_params["billno"] == "INV-CRRK-1"
     assert ", NULL, :remarks" in " ".join(insert_sql.split()) or ", NULL, :remarks" in insert_sql
+    assert str(insert_params["remarks"]).startswith(str(out["kcw_billno"]))
     assert "noteno" not in insert_params
     assert not any("NOTEDATE" in s for s, _ in conn.log)
     assert icmas_updates[0]["bcode"] == "30050833"

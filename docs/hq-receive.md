@@ -159,10 +159,12 @@ Until migrations are applied, the service keeps drafts / extractions / jobs in p
 When the flag is on, `writers/receive_pimas.py`:
 
 1. Inserts `PIMAS` + `PIDET` with **`PIMAS.BILLNO` = truncated supplier invoice** (right-13 / keep the end, same as native Kacc9). `PIMAS.NOTENO` / `NOTEDATE` stay null for pay-notes. HQ PO → `PO`, creditor → `PIMAS.ACCTNO` and `PIDET.ACCTNO`. Header writes `JOURMODE` (`1` VAT / `2` Non-VAT), `BOOKNO` (`1` credit / `2` cash), `PIMAS.VAT` (`7.0` / `0.0`), `TAXIC`, `SALE`/`RE` = operator.
-2. Allocates the next KCW-only `KBN…` id into Supabase only (`receipts.kcw_billno`, e.g. `KBN691200001`); stores full supplier invoice in `receipts.vendor_billno` and the PARTS9 key in `receipts.pimas_billno` (= truncated invoice). Legacy overlay rows may still show `BN…` in `kcw_billno`. Sequence is Supabase/`kcw_billno` under the `KBN` prefix — not PARTS9 (vendor invoices may also start with `BN`).
+2. Allocates the next KCW-only `KBN…` id into Supabase (`receipts.kcw_billno`, e.g. `KBN691200001`); stores full supplier invoice in `receipts.vendor_billno` and the PARTS9 key in `receipts.pimas_billno` (= truncated invoice). The same `KBN…` is stamped at the start of **`PIMAS.REMARKS`** as `KBN691200001 12/12/69` (Buddhist `dd/mm/yy`) so Kacc9 can reverse-link when trunc `BILLNO` is ambiguous. Legacy overlay rows may still show `BN…` in `kcw_billno`. Sequence is Supabase/`kcw_billno` under the `KBN` prefix — not PARTS9 `BILLNO` (vendor invoices may also start with `BN`). Amend keeps the same KBN and rewrites `REMARKS` with the updated receive date.
 3. Bumps `ICMAS.QTYOH2` by **stock qty** (received, incl. same-SKU free once), updates `ICMAS.COSTLAST` to the blended unit cost, and sets `ICMAS.VENDOR` to the bill's creditor (`APMAS` acctno) — same last-purchase rule as cost
 4. For each ICLOW: `received < open` → reduce `ICLOW.QTY` (keep remainder as ค้างรับ, including `bill == received < open` and any partial without an explicit close); `received >= open` or `po_close_remaining` → stamp `RECEIVED='Y'`, `RCVDNO` = PARTS9 `BILLNO`
 5. If shortfall lines chose **ทำใบลดหนี้**, same transaction inserts `KCCN` / `7KCCN` (`BILLTYPE=2`, `BOOKNO=5`) with negative qty linked via `PO` = PARTS9 `BILLNO`, then records `hq_receive.credit_notes` (VAT stays `awaiting_vendor_doc` until vendor doc is filled)
+
+Backfill existing overlay-linked purchase bills (remarks only): [`scripts/stamp_kbn_into_pimas_remarks.py`](../scripts/stamp_kbn_into_pimas_remarks.py) — dry-run by default, `--apply` to write. Skips already-stamped rows; reports conflicts when `REMARKS` already starts with a different `KBN`/`BN`.
 
 ### Soft unlock + amend confirmed bill
 
@@ -184,7 +186,7 @@ Dry-run (`HQ_RECEIVE_PIMAS_WRITE_ENABLED=false`) returns the planned changes and
 
 ### Legacy Kacc9 adopt
 
-Bills keyed only in PARTS9 have no `hq_receive.receipts` row. Admin/exec search (`GET /api/legacy-bills`) lists purchase `PIMAS` (`BILLTYPE=1`, not canceled) missing from overlay; adopt reads `PIMAS`+`PIDET`, creates a **confirmed** overlay with a new `KBN…` `kcw_billno`, then unlock → amend works like any other bill.
+Bills keyed only in PARTS9 have no `hq_receive.receipts` row. Admin/exec search (`GET /api/legacy-bills`) lists purchase `PIMAS` (`BILLTYPE=1`, not canceled) missing from overlay; adopt reads `PIMAS`+`PIDET`, creates a **confirmed** overlay with a `KBN…` `kcw_billno` (reuses a leading KBN/BN already in `REMARKS` when no other overlay owns it, otherwise allocates new), stamps that id into `PIMAS.REMARKS`, then unlock → amend works like any other bill.
 
 ### Block legacy PIMAS/PIDET writes on KSS
 

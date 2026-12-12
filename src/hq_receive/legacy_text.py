@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from datetime import date, datetime
 
 from src.db.nvarchar import truncate_sql_nvarchar, truncate_sql_nvarchar_right
 
@@ -25,6 +26,12 @@ NOTENO_LEN = VENDOR_BILLNO_LEN  # alias for vendor-bill writes
 PO_LEN = 15
 # dbo.ICLOW.RCVDNO is nvarchar(12); native Kacc9 stores left-12 of BILLNO.
 RCVDNO_LEN = 12
+# dbo.PIMAS.REMARKS nvarchar(60) → 30 UTF-16 chars.
+REMARKS_LEN = 30
+
+# Overlay KCW id stamped at the start of PIMAS.REMARKS (KBN… or legacy BN…).
+_KCW_BILLNO_RE = re.compile(r"^(KBN|BN)(\d{9})$", re.IGNORECASE)
+_KCW_IN_REMARKS_RE = re.compile(r"^(KBN|BN)(\d{9})\b", re.IGNORECASE)
 
 
 def rcvdno_for_billno(billno: object) -> str:
@@ -34,6 +41,75 @@ def rcvdno_for_billno(billno: object) -> str:
 _CTRL = re.compile(r"[\x00-\x1f\x7f]+")
 # Leading/trailing Thai vowels, punctuation, etc. (e.g. OCR ``ิBV6912…``).
 _INVOICE_JUNK_EDGE = re.compile(r"^[^A-Za-z0-9]+|[^A-Za-z0-9]+$")
+
+
+def normalize_kcw_billno(value: object) -> str | None:
+    """Return ``KBN…`` / ``BN…`` + 9 digits, or None if not a KCW overlay id."""
+    raw = str(value or "").strip()
+    m = _KCW_BILLNO_RE.match(raw)
+    if not m:
+        return None
+    return f"{m.group(1).upper()}{m.group(2)}"
+
+
+def parse_kbn_from_remarks(remarks: object) -> str | None:
+    """Leading KCW id in ``PIMAS.REMARKS``, if present."""
+    raw = str(remarks or "").strip()
+    m = _KCW_IN_REMARKS_RE.match(raw)
+    if not m:
+        return None
+    return f"{m.group(1).upper()}{m.group(2)}"
+
+
+def remarks_date_str(value: object = None, *, fallback: date | datetime | None = None) -> str:
+    """``dd/mm/yy`` with Buddhist year (matches KBN YYMM convention)."""
+    d: date | None = None
+    if isinstance(value, datetime):
+        d = value.date()
+    elif isinstance(value, date):
+        d = value
+    else:
+        raw = str(value or "").strip()
+        if raw:
+            for fmt, piece in (
+                ("%Y-%m-%d", raw[:10]),
+                ("%d/%m/%Y", raw[:10]),
+                ("%d/%m/%y", raw[:8]),
+            ):
+                try:
+                    d = datetime.strptime(piece, fmt).date()
+                    break
+                except ValueError:
+                    continue
+    if d is None:
+        fb = fallback or datetime.now()
+        d = fb.date() if isinstance(fb, datetime) else fb
+    yy = (d.year + 543) % 100
+    return f"{d.day:02d}/{d.month:02d}/{yy:02d}"
+
+
+def format_pimas_remarks(kcw_billno: object, receive_date: object = None) -> str:
+    """``KBN691200001 12/12/69`` for ``PIMAS.REMARKS`` (max 30 chars)."""
+    kcw = normalize_kcw_billno(kcw_billno) or str(kcw_billno or "").strip().upper()
+    if not kcw:
+        return clean_text(remarks_date_str(receive_date), REMARKS_LEN)
+    return clean_text(f"{kcw} {remarks_date_str(receive_date)}", REMARKS_LEN)
+
+
+def classify_remarks_stamp(*, kcw_billno: object, current_remarks: object) -> str:
+    """Backfill / adopt action for a PARTS9 remarks row.
+
+    Returns ``plan``, ``skip_same``, or ``conflict``.
+    """
+    want = normalize_kcw_billno(kcw_billno)
+    if not want:
+        return "conflict"
+    have = parse_kbn_from_remarks(current_remarks)
+    if have is None:
+        return "plan"
+    if have == want:
+        return "skip_same"
+    return "conflict"
 
 
 def clean_text(value: object, max_len: int) -> str:

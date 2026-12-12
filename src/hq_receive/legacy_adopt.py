@@ -10,7 +10,11 @@ from sqlalchemy import text
 from src.hq_receive import db, db_v2
 from src.hq_receive.docno import bn_prefix, format_bn
 from src.hq_receive.guards import HqReceiveError
-from src.hq_receive.legacy_text import clean_vendor_billno
+from src.hq_receive.legacy_text import (
+    clean_vendor_billno,
+    format_pimas_remarks,
+    parse_kbn_from_remarks,
+)
 from src.transfer.writers._engine import writer_engine_for_branch
 
 BILLTYPE_PURCHASE = "1"
@@ -182,7 +186,8 @@ def _fetch_pimas_header(conn, billno: str) -> dict[str, Any]:
                    BILLDATE, BEFORETAX, TAX, AFTERTAX, DISCOUNT, VAT,
                    LTRIM(RTRIM(COALESCE(PO,''))) AS PO,
                    LTRIM(RTRIM(COALESCE(RE,''))) AS RE,
-                   LTRIM(RTRIM(COALESCE(SALE,''))) AS SALE
+                   LTRIM(RTRIM(COALESCE(SALE,''))) AS SALE,
+                   LTRIM(RTRIM(COALESCE(REMARKS,''))) AS REMARKS
             FROM dbo.PIMAS WITH (NOLOCK)
             WHERE LTRIM(RTRIM(BILLNO)) = :bn
             """
@@ -196,6 +201,72 @@ def _fetch_pimas_header(conn, billno: str) -> dict[str, Any]:
     if str(row.get("BILLTYPE") or "").strip() != BILLTYPE_PURCHASE:
         raise HqReceiveError("not_purchase", f"บิล {billno} ไม่ใช่บิลซื้อ (BILLTYPE≠1)")
     return dict(row)
+
+
+def _find_overlay_by_kcw(kcw_billno: str) -> dict[str, Any] | None:
+    """Non-canceled overlay that already owns this KCW id (if any)."""
+    want = (kcw_billno or "").strip().upper()
+    if not want:
+        return None
+    for row in db_v2._MEMORY.values():  # noqa: SLF001
+        if str(row.get("kcw_billno") or "").strip().upper() == want:
+            if str(row.get("status") or "") != "canceled":
+                return dict(row)
+    if db._use_memory():  # noqa: SLF001
+        return None
+    try:
+        client = db.get_hq_receive_supabase_client()
+        rows = db._rows(  # noqa: SLF001
+            db._table(client, "receipts")  # noqa: SLF001
+            .select("receipt_id,short_id,status,pimas_billno,kcw_billno")
+            .eq("kcw_billno", kcw_billno.strip())
+            .limit(5)
+            .execute()
+        )
+        for r in rows:
+            if str(r.get("status") or "") != "canceled":
+                return r
+        # Legacy BN vs remapped KBN: try the other prefix with same digits.
+        alt = None
+        if want.startswith("KBN") and len(want) == 12:
+            alt = "BN" + want[3:]
+        elif want.startswith("BN") and len(want) == 11:
+            alt = "KBN" + want[2:]
+        if alt:
+            rows = db._rows(  # noqa: SLF001
+                db._table(client, "receipts")  # noqa: SLF001
+                .select("receipt_id,short_id,status,pimas_billno,kcw_billno")
+                .eq("kcw_billno", alt)
+                .limit(5)
+                .execute()
+            )
+            for r in rows:
+                if str(r.get("status") or "") != "canceled":
+                    return r
+    except Exception:
+        pass
+    return None
+
+
+def _stamp_pimas_remarks(conn, *, billno: str, kcw_billno: str, receive_date: object) -> None:
+    remarks = format_pimas_remarks(kcw_billno, receive_date)
+    updated = conn.execute(
+        text(
+            """
+            UPDATE dbo.PIMAS
+            SET REMARKS = :remarks
+            WHERE LTRIM(RTRIM(BILLNO)) = :bn
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
+            """
+        ),
+        {"remarks": remarks, "bn": billno, "bt": BILLTYPE_PURCHASE},
+    )
+    if updated.rowcount != 1:
+        raise HqReceiveError(
+            "pimas_remarks_failed",
+            f"อัปเดต REMARKS ของบิล {billno} ในระบบเก่าไม่สำเร็จ",
+        )
 
 
 def _fetch_pidet_lines(conn, billno: str) -> list[dict[str, Any]]:
@@ -296,9 +367,15 @@ def adopt_legacy_pimas(pimas_billno: str, *, actor: str) -> dict[str, Any]:
         lines = _fetch_pidet_lines(conn, billno)
 
     when = datetime.now()
-    prefix = bn_prefix(when)
-    seq = int(db_v2.max_kcw_bn_seq(prefix) or 0)
-    kcw_billno = format_bn(seq + 1, when)
+    stamped = parse_kbn_from_remarks(header.get("REMARKS"))
+    reused_kcw = False
+    if stamped and _find_overlay_by_kcw(stamped) is None:
+        kcw_billno = stamped
+        reused_kcw = True
+    else:
+        prefix = bn_prefix(when)
+        seq = int(db_v2.max_kcw_bn_seq(prefix) or 0)
+        kcw_billno = format_bn(seq + 1, when)
 
     jourmode = str(header.get("JOURMODE") or "").strip()
     vat_mode = "non_vat" if jourmode == "2" else "inclusive"
@@ -346,9 +423,18 @@ def adopt_legacy_pimas(pimas_billno: str, *, actor: str) -> dict[str, Any]:
     }
     # Prefer timezone-aware now from db helper via create path.
     receipt = db.create_receipt(payload)
+    # Stamp (or refresh) KBN into PARTS9 REMARKS so Kacc9 can reverse-link.
+    with engine.begin() as conn:
+        _stamp_pimas_remarks(
+            conn,
+            billno=billno,
+            kcw_billno=kcw_billno,
+            receive_date=bill_date or when,
+        )
     return {
         "receipt": receipt,
         "adopted": True,
         "pimas_billno": billno,
         "kcw_billno": kcw_billno,
+        "reused_kcw_from_remarks": reused_kcw,
     }
