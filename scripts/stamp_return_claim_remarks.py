@@ -7,7 +7,10 @@ BILLNO / NOTENO / stock / payment.
 
 Also reports rows that still hold a vendor document number in NOTENO (legacy
 Kacc9 / old stamp path). Pass --migrate-noteno with --apply to rename BILLNO
-to the truncated NOTENO, keep the internal id in REMARKS, and clear NOTENO.
+to the truncated NOTENO (by ``PIMAS.ID``), keep the internal id in REMARKS, and
+clear NOTENO. When the vendor BILLNO is already taken (shared NOTENO across
+multiple docs, or an existing PARTS9 row), clears NOTENO only and keeps the
+internal BILLNO.
 
 Dry-run by default; pass --apply to write.
 """
@@ -81,8 +84,18 @@ _MIGRATE_SQL = text(
         REMARKS = :remarks,
         NOTENO = NULL,
         NOTEDATE = NULL
-    WHERE LTRIM(RTRIM(BILLNO)) = :old_bn
-      AND LTRIM(RTRIM(ACCTNO)) = :acct
+    WHERE ID = :id
+      AND ISNULL(CANCELED, 'N') <> 'Y'
+    """
+)
+
+_CLEAR_NOTENO_SQL = text(
+    """
+    UPDATE dbo.PIMAS
+    SET REMARKS = :remarks,
+        NOTENO = NULL,
+        NOTEDATE = NULL
+    WHERE ID = :id
       AND ISNULL(CANCELED, 'N') <> 'Y'
     """
 )
@@ -96,6 +109,15 @@ _MIGRATE_PIDET_SQL = text(
         LTRIM(RTRIM(COALESCE(ACCTNO,''))) = :acct
         OR LTRIM(RTRIM(COALESCE(ACCTNO,''))) = ''
       )
+    """
+)
+
+_COUNT_BILLNO_SQL = text(
+    """
+    SELECT COUNT(*) AS N
+    FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
+    WHERE LTRIM(RTRIM(BILLNO)) = :b
+      AND ISNULL(CANCELED, 'N') <> 'Y'
     """
 )
 
@@ -242,49 +264,97 @@ def main() -> int:
             print(f"  FAIL {row['billno']}: {exc}")
 
     migrated = 0
+    cleared = 0
     if args.migrate_noteno:
-        for row in migrate:
+        # Newest first so shared vendor NOTENO prefers the latest doc for BILLNO.
+        migrate_sorted = sorted(
+            migrate,
+            key=lambda r: (str(r.get("billdate") or ""), int(r.get("id") or 0)),
+            reverse=True,
+        )
+        claimed_targets: set[str] = set()
+        for row in migrate_sorted:
             vendor = row.get("noteno_vendor") or clean_vendor_billno(row["noteno"])
             remarks = format_pimas_remarks(row["internal"] or row["billno"], row.get("billdate"))
+            if row.get("id") is None:
+                failed.append(f"migrate {row['billno']}: missing PIMAS.ID")
+                print(f"  FAIL MIGRATE {row['billno']}: missing PIMAS.ID")
+                continue
             try:
                 with engine.begin() as conn:
-                    clash = conn.execute(
-                        text(
-                            """
-                            SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO
-                            FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
-                            WHERE LTRIM(RTRIM(BILLNO)) = :b
-                            """
-                        ),
-                        {"b": vendor},
-                    ).mappings().first()
-                    if clash:
-                        raise RuntimeError(f"target BILLNO {vendor} already exists")
-                    conn.execute(
-                        _MIGRATE_PIDET_SQL,
-                        {"new_bn": vendor, "old_bn": row["billno"], "acct": row["acctno"]},
-                    )
-                    updated = conn.execute(
-                        _MIGRATE_SQL,
-                        {
-                            "new_bn": vendor,
-                            "remarks": remarks,
-                            "old_bn": row["billno"],
-                            "acct": row["acctno"],
-                        },
-                    )
-                    if updated.rowcount != 1:
-                        raise RuntimeError(f"rowcount={updated.rowcount}")
-                print(
-                    f"  OK MIGRATE {row['billno']} acct={row['acctno']} "
-                    f"-> BILLNO={vendor} REMARKS={remarks!r} NOTENO cleared"
-                )
-                migrated += 1
+                    tgt = vendor.upper()
+                    can_rename = bool(vendor) and tgt not in claimed_targets
+                    if can_rename:
+                        clash = conn.execute(
+                            text(
+                                """
+                                SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO
+                                FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
+                                WHERE LTRIM(RTRIM(BILLNO)) = :b
+                                  AND ISNULL(CANCELED, 'N') <> 'Y'
+                                """
+                            ),
+                            {"b": vendor},
+                        ).mappings().first()
+                        if clash:
+                            can_rename = False
+                    if can_rename:
+                        # Only rewrite PIDET when this BILLNO is unique (shared
+                        # BILLNO would move another header's lines).
+                        n = int(
+                            (conn.execute(_COUNT_BILLNO_SQL, {"b": row["billno"]}).mappings().first() or {}).get("N")
+                            or 0
+                        )
+                        if n != 1:
+                            can_rename = False
+                    if can_rename:
+                        conn.execute(
+                            _MIGRATE_PIDET_SQL,
+                            {
+                                "new_bn": vendor,
+                                "old_bn": row["billno"],
+                                "acct": row["acctno"],
+                            },
+                        )
+                        updated = conn.execute(
+                            _MIGRATE_SQL,
+                            {
+                                "new_bn": vendor,
+                                "remarks": remarks,
+                                "id": int(row["id"]),
+                            },
+                        )
+                        if updated.rowcount != 1:
+                            raise RuntimeError(f"rowcount={updated.rowcount}")
+                        claimed_targets.add(tgt)
+                        print(
+                            f"  OK MIGRATE id={row['id']} {row['billno']} acct={row['acctno']} "
+                            f"-> BILLNO={vendor} REMARKS={remarks!r} NOTENO cleared"
+                        )
+                        migrated += 1
+                    else:
+                        # Target taken / ambiguous: still clear wrong NOTENO and
+                        # keep internal BILLNO + REMARKS stamp.
+                        updated = conn.execute(
+                            _CLEAR_NOTENO_SQL,
+                            {"remarks": remarks, "id": int(row["id"])},
+                        )
+                        if updated.rowcount != 1:
+                            raise RuntimeError(f"clear rowcount={updated.rowcount}")
+                        print(
+                            f"  OK CLEAR_NOTE id={row['id']} {row['billno']} acct={row['acctno']} "
+                            f"keep BILLNO, REMARKS={remarks!r}, NOTENO cleared "
+                            f"(target {vendor!r} unavailable)"
+                        )
+                        cleared += 1
             except Exception as exc:  # noqa: BLE001
                 failed.append(f"migrate {row['billno']}/{row['acctno']}: {exc}")
                 print(f"  FAIL MIGRATE {row['billno']}: {exc}")
 
-    print(f"Applied remarks: {ok}  migrated: {migrated}  failed: {len(failed)}")
+    print(
+        f"Applied remarks: {ok}  migrated: {migrated}  "
+        f"cleared_noteno_only: {cleared}  failed: {len(failed)}"
+    )
     return 1 if failed else 0
 
 
