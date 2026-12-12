@@ -3,8 +3,9 @@
 A confirmed receive owns one purchase invoice (``PIMAS.BILLNO`` = truncated supplier
 invoice for new posts, or legacy ``BNyymmnnnnn``) that ICLOW (``RCVDNO``), pay notes
 (``PIMAS.NOTENO``/``VOUCNO2``) and credit notes (``PO`` = that BILLNO) all point at.
-The KCW ``KBN…`` / legacy ``BN…`` id lives in Supabase ``kcw_billno`` only. Editing keeps the *same*
-PARTS9 ``BILLNO`` and applies only the **difference** to everything the first post
+The KCW ``KBN…`` / legacy ``BN…`` id lives in Supabase ``kcw_billno`` and is also
+stamped at the start of ``PIMAS.REMARKS``. Editing keeps the *same*
+PARTS9 ``BILLNO`` (and KBN) and applies only the **difference** to everything the first post
 already touched:
 
 - ``PIMAS`` header + ``PIDET`` rows are rewritten by LINE (surplus rows are
@@ -42,6 +43,8 @@ from src.hq_receive.legacy_text import (
     NOTENO_COL_LEN,
     clean_text,
     clean_vendor_billno,
+    format_pimas_remarks,
+    normalize_kcw_billno,
     rcvdno_for_billno,
 )
 from src.hq_receive.rules import (
@@ -426,7 +429,12 @@ def amend_vendor_receive(
     pay_method = str(new_receipt.get("pay_method") or "credit").lower()
     cashed = "Y" if pay_method in {"cash", "ชำระสด", "สด"} else "N"
     bookno = BOOKNO_CASH if cashed == "Y" else BOOKNO_CREDIT
-    remarks = str(new_receipt.get("receive_date") or now.strftime("%d/%m/%y"))[:30]
+    # Keep overlay KBN/BN in REMARKS; never reallocate. Date may refresh.
+    kcw_for_remarks = normalize_kcw_billno(kcw_id) or normalize_kcw_billno(billno)
+    if kcw_for_remarks:
+        remarks = format_pimas_remarks(kcw_for_remarks, day)
+    else:
+        remarks = format_pimas_remarks("", day)
 
     warnings: list[str] = []
     applied_stock: list[dict[str, Any]] = []

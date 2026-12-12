@@ -265,9 +265,15 @@ def test_adopt_maps_pimas_pidet(memory, monkeypatch):
         }
     ]
 
+    stamped: list[dict] = []
+
     class _Conn:
         def execute(self, *a, **k):
             sql = str(a[0]) if a else ""
+            params = a[1] if len(a) > 1 and isinstance(a[1], dict) else {}
+            if "UPDATE dbo.PIMAS" in sql and "REMARKS" in sql:
+                stamped.append(params)
+                return SimpleNamespace(rowcount=1)
             if "FROM dbo.PIMAS" in sql:
                 return SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: header))
             if "FROM dbo.PIDET" in sql:
@@ -280,12 +286,20 @@ def test_adopt_maps_pimas_pidet(memory, monkeypatch):
         def __exit__(self, *a):
             return False
 
+    class _Engine:
+        def connect(self):
+            return _Conn()
+
+        def begin(self):
+            return _Conn()
+
     monkeypatch.setattr(
         "src.hq_receive.legacy_adopt.writer_engine_for_branch",
-        lambda branch: SimpleNamespace(connect=lambda: _Conn()),
+        lambda branch: _Engine(),
     )
     monkeypatch.setattr("src.hq_receive.legacy_adopt._overlay_pimas_keys", lambda: set())
     monkeypatch.setattr("src.hq_receive.legacy_adopt._find_overlay_by_pimas", lambda bn: None)
+    monkeypatch.setattr("src.hq_receive.legacy_adopt._find_overlay_by_kcw", lambda bn: None)
     monkeypatch.setattr(db_v2, "max_kcw_bn_seq", lambda prefix: 0)
 
     out = adopt_legacy_pimas("V69120999", actor="admin")
@@ -297,3 +311,83 @@ def test_adopt_maps_pimas_pidet(memory, monkeypatch):
     assert receipt["vat_mode"] == "non_vat"
     assert len(receipt["lines"]) == 1
     assert receipt["lines"][0]["bcode"] == "15011657"
+    assert stamped and stamped[0]["bn"] == "V69120999"
+    assert str(stamped[0]["remarks"]).startswith(str(receipt["kcw_billno"]))
+    assert out.get("reused_kcw_from_remarks") is False
+
+
+def test_adopt_reuses_kbn_from_remarks(memory, monkeypatch):
+    header = {
+        "BILLNO": "V69120998",
+        "ACCTNO": "7VP",
+        "ACCTNAME": "Vendor",
+        "NOTENO": "",
+        "BOOKNO": "1",
+        "JOURMODE": "2",
+        "CASHED": "N",
+        "CANCELED": "N",
+        "BILLTYPE": "1",
+        "BILLDATE": "2026-12-01",
+        "BEFORETAX": 50.0,
+        "TAX": 0.0,
+        "AFTERTAX": 50.0,
+        "DISCOUNT": 0.0,
+        "VAT": 0.0,
+        "PO": "",
+        "RE": "เมย์",
+        "SALE": "เมย์",
+        "REMARKS": "KBN691200777 01/12/69",
+    }
+    lines = [
+        {
+            "LINE": 10,
+            "BCODE": "15011657",
+            "DETAIL": "item",
+            "QTY": 1.0,
+            "UI": "ชิ้น",
+            "MTP": 1.0,
+            "PRICE": 50.0,
+            "AMOUNT": 50.0,
+            "CANCELED": "N",
+        }
+    ]
+    stamped: list[dict] = []
+
+    class _Conn:
+        def execute(self, *a, **k):
+            sql = str(a[0]) if a else ""
+            params = a[1] if len(a) > 1 and isinstance(a[1], dict) else {}
+            if "UPDATE dbo.PIMAS" in sql and "REMARKS" in sql:
+                stamped.append(params)
+                return SimpleNamespace(rowcount=1)
+            if "FROM dbo.PIMAS" in sql:
+                return SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: header))
+            if "FROM dbo.PIDET" in sql:
+                return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: lines))
+            raise AssertionError(sql)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class _Engine:
+        def connect(self):
+            return _Conn()
+
+        def begin(self):
+            return _Conn()
+
+    monkeypatch.setattr(
+        "src.hq_receive.legacy_adopt.writer_engine_for_branch",
+        lambda branch: _Engine(),
+    )
+    monkeypatch.setattr("src.hq_receive.legacy_adopt._find_overlay_by_pimas", lambda bn: None)
+    monkeypatch.setattr("src.hq_receive.legacy_adopt._find_overlay_by_kcw", lambda bn: None)
+
+    out = adopt_legacy_pimas("V69120998", actor="admin")
+    assert out["kcw_billno"] == "KBN691200777"
+    assert out["reused_kcw_from_remarks"] is True
+    assert out["receipt"]["kcw_billno"] == "KBN691200777"
+    assert stamped and stamped[0]["remarks"].startswith("KBN691200777")

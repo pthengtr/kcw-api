@@ -552,6 +552,9 @@ def test_amend_writes_difference_only(memory, monkeypatch):
     assert p["bn"] == BILLNO and p["aftertax"] == pytest.approx(383.5) and p["dueamt"] == pytest.approx(383.5)
     assert "NOTENO" not in upd_sql and "noteno" not in p
     assert not conn.sql("NOTEDATE")
+    # REMARKS keeps overlay KBN/BN (same id as confirm), not date-only.
+    kcw = str(old.get("kcw_billno") or BILLNO)
+    assert str(p.get("remarks") or "").startswith(kcw)
     # PIDET rows updated in place by LINE (no duplicate rows)
     pidet_updates = conn.sql("UPDATE dbo.PIDET SET JOURMODE")
     assert len(pidet_updates) == 2
