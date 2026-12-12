@@ -59,18 +59,31 @@ class _FakeConn:
 
         if "FROM DBO.PIMAS" in sql_u and "WHERE LTRIM(RTRIM(BILLNO)) = :B" in sql_u:
             bn = str(p.get("b") or "")
-            if self.pimas and str(self.pimas.get("BILLNO") or "") == bn:
+            acct = str(p.get("a") or "").strip()
+
+            def _match(row: dict[str, Any] | None) -> bool:
+                if not row or str(row.get("BILLNO") or "") != bn:
+                    return False
+                if acct and str(row.get("ACCTNO") or "").strip() != acct:
+                    return False
+                return True
+
+            if _match(self.pimas):
                 return _Result([self.pimas], rowcount=1)
             for row in self.extra:
-                if str(row.get("BILLNO") or "") == bn:
+                if _match(row):
                     return _Result([row], rowcount=1)
             return _Result([])
 
         if "FROM DBO.PIMAS" in sql_u and "REMARKS" in sql_u and "LIKE :PFX" in sql_u:
             pfx = str(p.get("pfx") or "").rstrip("%")
+            acct = str(p.get("a") or "").strip()
             for row in [self.pimas, *self.extra]:
-                if row and str(row.get("REMARKS") or "").startswith(pfx):
-                    return _Result([row], rowcount=1)
+                if not row or not str(row.get("REMARKS") or "").startswith(pfx):
+                    continue
+                if acct and str(row.get("ACCTNO") or "").strip() != acct:
+                    continue
+                return _Result([row], rowcount=1)
             return _Result([])
 
         if "UPDATE DBO.PIDET" in sql_u and "SET BILLNO" in sql_u:
@@ -80,6 +93,8 @@ class _FakeConn:
         if "UPDATE DBO.PIMAS" in sql_u:
             if "SET BILLNO" in sql_u:
                 if str(self.pimas.get("BILLNO") or "") != str(p.get("old_bn") or ""):
+                    return _Result(rowcount=0)
+                if "a" in p and str(self.pimas.get("ACCTNO") or "").strip() != str(p.get("a") or "").strip():
                     return _Result(rowcount=0)
                 self.pimas["BILLNO"] = p["new_bn"]
                 self.pimas["REMARKS"] = p["remarks"]
@@ -102,6 +117,7 @@ def test_stamp_vendor_cn_renames_billno_keeps_remarks_leaves_noteno():
     conn = _FakeConn(
         pimas={
             "BILLNO": internal,
+            "ACCTNO": "7V",
             "REMARKS": format_pimas_remarks(internal, date(2026, 12, 12)),
             "BILLDATE": datetime(2026, 12, 12),
             "CANCELED": "N",
@@ -113,6 +129,7 @@ def test_stamp_vendor_cn_renames_billno_keeps_remarks_leaves_noteno():
         cn_billno=internal,
         vendor_cn_no="CN-VENDOR-991",
         vendor_cn_date="2026-12-15",
+        vendor_acctno="7V",
     )
     assert out == "CN-VENDOR-991"
     assert conn.pimas["BILLNO"] == "CN-VENDOR-991"
@@ -128,16 +145,41 @@ def test_stamp_vendor_cn_renames_billno_keeps_remarks_leaves_noteno():
             assert "NOTEDATE" not in sql.upper()
 
 
+def test_stamp_vendor_dn_renames_billno():
+    internal = "KCDN6912-004"
+    conn = _FakeConn(
+        pimas={
+            "BILLNO": internal,
+            "ACCTNO": "7SSY",
+            "REMARKS": format_pimas_remarks(internal, date(2026, 12, 12)),
+            "BILLDATE": datetime(2026, 12, 12),
+            "CANCELED": "N",
+        }
+    )
+    out = cn.stamp_vendor_dn_doc(
+        conn,
+        dn_billno=internal,
+        vendor_dn_no="DN-VENDOR-77",
+        vendor_dn_date="2026-12-15",
+        vendor_acctno="7SSY",
+    )
+    assert out == "DN-VENDOR-77"
+    assert conn.pimas["BILLNO"] == "DN-VENDOR-77"
+    assert conn.pimas["REMARKS"].startswith("KCDN6912-004 ")
+    assert conn.pidet_renames == [(internal, "DN-VENDOR-77")]
+
+
 def test_stamp_vendor_cn_refuses_duplicate_target():
     internal = "KCCN6912-002"
     conn = _FakeConn(
         pimas={
             "BILLNO": internal,
+            "ACCTNO": "V1",
             "REMARKS": format_pimas_remarks(internal, date(2026, 12, 1)),
             "BILLDATE": datetime(2026, 12, 1),
             "CANCELED": "N",
         },
-        extra=[{"BILLNO": "VENDOR-CN-1", "REMARKS": "", "CANCELED": "N"}],
+        extra=[{"BILLNO": "VENDOR-CN-1", "ACCTNO": "X", "REMARKS": "", "CANCELED": "N"}],
     )
     with pytest.raises(HqReceiveError) as e:
         cn.stamp_vendor_cn_doc(
@@ -145,6 +187,7 @@ def test_stamp_vendor_cn_refuses_duplicate_target():
             cn_billno=internal,
             vendor_cn_no="VENDOR-CN-1",
             vendor_cn_date=None,
+            vendor_acctno="V1",
         )
     assert e.value.code == "duplicate_vendor_cn"
 

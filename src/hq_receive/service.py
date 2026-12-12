@@ -41,6 +41,7 @@ from src.hq_receive.writers.claim_pimas import post_claim_receive, post_goods_cl
 from src.hq_receive.writers.credit_note_pimas import (
     post_goods_return,
     stamp_vendor_cn_doc,
+    stamp_vendor_dn_doc,
 )
 from src.hq_receive.writers.receive_amend import amend_vendor_receive, plan_amend
 from src.hq_receive.writers.receive_pimas import post_vendor_receive
@@ -1874,14 +1875,16 @@ def fill_vendor_credit_note(
     if not note:
         raise HqReceiveError("missing_vendor_cn", "กรอกเลขที่ใบลดหนี้จากเจ้าหนี้")
     settings = get_hq_receive_settings()
+    pimas_billno = None
     if settings.write_enabled:
         engine = writer_engine_for_branch("hq")
         with engine.begin() as conn:
-            stamp_vendor_cn_doc(
+            pimas_billno = stamp_vendor_cn_doc(
                 conn,
                 cn_billno=str(row.get("cn_billno") or ""),
                 vendor_cn_no=note,
                 vendor_cn_date=vendor_cn_date,
+                vendor_acctno=str(row.get("vendor_acctno") or "") or None,
             )
     saved = db.complete_credit_note(
         credit_note_id,
@@ -1891,6 +1894,65 @@ def fill_vendor_credit_note(
     )
     return {
         "credit_note": saved,
+        "pimas_billno": pimas_billno,
+        "write_enabled": settings.write_enabled,
+        "parts9_updated": bool(settings.write_enabled),
+    }
+
+
+def fill_vendor_claim_dn(
+    claim_id: str,
+    *,
+    dn_billno: str,
+    vendor_dn_no: str,
+    vendor_dn_date: str | None,
+    actor: str,
+) -> dict[str, Any]:
+    """Stamp vendor DN onto a claim receive: rename PARTS9 BILLNO, keep KCDN in REMARKS."""
+    claim = db.get_claim(claim_id)
+    internal = str(dn_billno or "").strip()
+    note = str(vendor_dn_no or "").strip()
+    if not internal:
+        raise HqReceiveError("missing_dn", "ไม่พบเลข KCDN")
+    if not note:
+        raise HqReceiveError("missing_vendor_dn", "กรอกเลขที่ใบรับของเคลมจากเจ้าหนี้")
+    receives = list(claim.get("receives") or [])
+    hit = None
+    for rec in receives:
+        if not isinstance(rec, dict):
+            continue
+        if str(rec.get("dn_billno") or "").strip() == internal:
+            hit = rec
+            break
+    if hit is None:
+        raise HqReceiveError("dn_not_on_claim", f"เคลมนี้ไม่มีใบรับ {internal}")
+    if str(hit.get("vendor_dn_no") or "").strip():
+        raise HqReceiveError("dn_already_completed", "กรอกเลขที่เจ้าหนี้ของใบรับเคลมแล้ว")
+
+    settings = get_hq_receive_settings()
+    pimas_billno = None
+    if settings.write_enabled:
+        engine = writer_engine_for_branch("hq")
+        with engine.begin() as conn:
+            pimas_billno = stamp_vendor_dn_doc(
+                conn,
+                dn_billno=internal,
+                vendor_dn_no=note,
+                vendor_dn_date=vendor_dn_date,
+                vendor_acctno=str(claim.get("vendor_acctno") or "") or None,
+            )
+    saved = db.set_claim_receive_vendor_dn(
+        claim_id,
+        dn_billno=internal,
+        vendor_dn_no=note,
+        vendor_dn_date=vendor_dn_date,
+        actor=actor,
+    )
+    return {
+        "claim": saved,
+        "dn_billno": internal,
+        "vendor_dn_no": note,
+        "pimas_billno": pimas_billno,
         "write_enabled": settings.write_enabled,
         "parts9_updated": bool(settings.write_enabled),
     }

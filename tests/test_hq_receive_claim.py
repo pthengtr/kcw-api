@@ -277,6 +277,94 @@ def test_receive_claim_same_sku_and_close(memory, monkeypatch):
     assert detail["can_claim"] is True
 
 
+def test_fill_vendor_claim_dn_overlay(memory, monkeypatch):
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    line_no = next(ln["line_no"] for ln in old["lines"] if ln["bcode"] == "21024441")
+    monkeypatch.setattr(
+        service,
+        "post_goods_claim",
+        lambda receipt, lines, reason, operator: {
+            "status": "claimed",
+            "dry_run": False,
+            "wn_billno": "7KCWN6912-009",
+            "claim": {"kind": "claim", "is_vat": True, "lines": lines},
+            "source_pimas_billno": BILLNO,
+            "write_enabled": True,
+        },
+    )
+    claimed = service.claim_goods(
+        rid,
+        {"lines": [{"line_no": line_no, "qty": 1}], "reason": "ชำรุด"},
+        actor="tester",
+    )
+    cid = claimed["claim"]["claim_id"]
+    monkeypatch.setattr(
+        service,
+        "post_claim_receive",
+        lambda claim, lines, operator: {
+            "status": "received",
+            "dry_run": False,
+            "dn_billno": "7KCDN6912-009",
+            "receive": {"kind": "claim_receive", "dn_billno": "7KCDN6912-009", "lines": lines},
+            "wn_billno": "7KCWN6912-009",
+            "write_enabled": True,
+        },
+    )
+    service.receive_claim_goods(
+        cid,
+        {"lines": [{"line_no": line_no, "qty": 1, "bcode": "21024441"}]},
+        actor="tester",
+    )
+    stamped: dict[str, Any] = {}
+
+    def _fake_stamp(conn, **kwargs):
+        stamped.update(kwargs)
+        return "DN-VENDOR-88"
+
+    monkeypatch.setattr(service, "stamp_vendor_dn_doc", _fake_stamp)
+    cfg = SimpleNamespace(
+        write_enabled=True,
+        hq_receive_require_supabase=False,
+        hq_receive_period_lock_through="",
+    )
+    monkeypatch.setattr(service, "get_hq_receive_settings", lambda: cfg)
+
+    class _Begin:
+        def __enter__(self):
+            return object()
+
+        def __exit__(self, *args):
+            return False
+
+    class _Eng:
+        def begin(self):
+            return _Begin()
+
+    monkeypatch.setattr(service, "writer_engine_for_branch", lambda *_a, **_k: _Eng())
+
+    out = service.fill_vendor_claim_dn(
+        cid,
+        dn_billno="7KCDN6912-009",
+        vendor_dn_no="DN-VENDOR-88",
+        vendor_dn_date="2026-12-15",
+        actor="tester",
+    )
+    assert out["pimas_billno"] == "DN-VENDOR-88"
+    assert out["claim"]["receives"][0]["vendor_dn_no"] == "DN-VENDOR-88"
+    assert stamped["dn_billno"] == "7KCDN6912-009"
+    assert stamped["vendor_acctno"] == "7SSY"
+    with pytest.raises(HqReceiveError) as e:
+        service.fill_vendor_claim_dn(
+            cid,
+            dn_billno="7KCDN6912-009",
+            vendor_dn_no="AGAIN",
+            vendor_dn_date=None,
+            actor="tester",
+        )
+    assert e.value.code == "dn_already_completed"
+
+
 def test_plan_claim_receive_zero_ap():
     lines = [{"line_no": 10, "bcode": "21024441", "qty": 1, "cost": 100.0}]
     vat_claim = {
@@ -308,8 +396,11 @@ def test_plan_claim_receive_zero_ap():
 
 def test_ui_mentions_claim_controls():
     html = page(user_name="tester", write_enabled=False, can_unlock=False)
-    assert "รอรับเคลม" in html
     assert "retModeClaim" in html
     assert "claimRecvDlg" in html
     assert "คืน / เคลม" in html
-    assert "ใบลดหนี้ทั้งหมด" in html
+    assert 'data-qkind="credit_note"' in html
+    assert 'data-qkind="claim_open"' in html
+    assert 'data-qkind="claim_dn"' in html
+    assert "รอเลข DN" in html
+    assert "vendor-dn" in html

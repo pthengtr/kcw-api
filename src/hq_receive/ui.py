@@ -403,6 +403,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
         <button type="button" class="on" data-qkind="">ทั้งหมด <span class="qn" data-n="all">0</span></button>
         <button type="button" data-qkind="credit_note">ใบลดหนี้ <span class="qn" data-n="credit_note">0</span></button>
         <button type="button" data-qkind="claim_open">เคลมสินค้า <span class="qn" data-n="claim_open">0</span></button>
+        <button type="button" data-qkind="claim_dn">รอเลข DN <span class="qn" data-n="claim_dn">0</span></button>
         <button type="button" data-qkind="pending_tax_inv">ใบกำกับภาษี <span class="qn" data-n="pending_tax_inv">0</span></button>
         <button type="button" data-qkind="anomaly">รายการผิดปกติ <span class="qn" data-n="anomaly">0</span></button>
       </div>
@@ -827,6 +828,11 @@ function queueActionButtonsHtml(it){
     if(open && openQty > 0) return `<button type="button" data-claim-recv>รับของเคลม</button>`;
     return `<span class="meta">—</span>`;
   }
+  if(kind === 'claim_dn'){
+    return open
+      ? `<button type="button" data-q-manage>กรอกเลข DN</button>`
+      : `<span class="meta">—</span>`;
+  }
   if(kind === 'pending_tax_inv'){
     return open ? `<button type="button" data-q-manage>จัดการ</button>` : `<span class="meta">—</span>`;
   }
@@ -848,6 +854,16 @@ function queueExpandPanelHtml(it){
         <input data-cnno placeholder="เลขที่ใบลดหนี้เจ้าหนี้" style="flex:1;min-width:8rem"/>
         <input data-cndate type="date"/>
         <button type="button" data-save>บันทึกเลขที่และวันที่</button>
+      </div>
+    </div>`;
+  }
+  if(kind === 'claim_dn'){
+    return `<div class="q-act-panel">
+      <div class="meta" style="margin-bottom:6px">KCDN ชั่วคราว ${esc(p.dn_billno||'')} — กรอกเลขจริงจากเจ้าหนี้ (ระบบเปลี่ยน BILLNO อย่างเดียว · เก็บเลขภายในใน REMARKS)</div>
+      <div class="bar">
+        <input data-dnno placeholder="เลขที่ใบรับของเคลมเจ้าหนี้" style="flex:1;min-width:8rem"/>
+        <input data-dndate type="date"/>
+        <button type="button" data-save>บันทึกเลข DN</button>
       </div>
     </div>`;
   }
@@ -885,7 +901,7 @@ function wireQueueRowActions(tr, expandTr, it){
     manageBtn.onclick = ()=>{
       expandTr.hidden = !expandTr.hidden;
       manageBtn.textContent = expandTr.hidden
-        ? (kind === 'discrepancy' ? 'ตรวจสอบ' : 'จัดการ')
+        ? (kind === 'discrepancy' ? 'ตรวจสอบ' : (kind === 'claim_dn' ? 'กรอกเลข DN' : 'จัดการ'))
         : 'ปิด';
     };
   }
@@ -899,6 +915,20 @@ function wireQueueRowActions(tr, expandTr, it){
         await api('/credit-notes/' + encodeURIComponent(it.id) + '/vendor-doc', {
           method:'POST', body: JSON.stringify({vendor_cn_no: no, vendor_cn_date: dt})});
         showBanner('บันทึกเลขใบลดหนี้เจ้าหนี้แล้ว · ' + no);
+        done();
+      }catch(e){ fail(e); }
+    };
+  }
+  if(kind === 'claim_dn' && saveBtn){
+    saveBtn.onclick = async ()=>{
+      const no = expandTr.querySelector('[data-dnno]').value.trim();
+      const dt = expandTr.querySelector('[data-dndate]').value || null;
+      const claimId = p.claim_id || String(it.id||'').split(':')[0];
+      const dn = p.dn_billno || '';
+      try{
+        await api('/claims/' + encodeURIComponent(claimId) + '/vendor-dn', {
+          method:'POST', body: JSON.stringify({dn_billno: dn, vendor_dn_no: no, vendor_dn_date: dt})});
+        showBanner('บันทึกเลข DN เจ้าหนี้แล้ว · ' + no);
         done();
       }catch(e){ fail(e); }
     };
@@ -931,7 +961,7 @@ function wireQueueRowActions(tr, expandTr, it){
 function queueNeedsExpand(it){
   if(!queueCanManage(it)) return false;
   const kind = it.kind || 'other';
-  return kind === 'credit_note' || kind === 'pending_tax_inv' || kind === 'discrepancy'
+  return kind === 'credit_note' || kind === 'claim_dn' || kind === 'pending_tax_inv' || kind === 'discrepancy'
     || kind === 'amount_variance' || kind === 'other';
 }
 function renderQueueTableRow(it){
@@ -3079,6 +3109,33 @@ function histLineDiscount(ln){
 let returnState = { receiptId: null, lines: [], isVat: false, mode: 'return' };
 let claimRecvState = { claimId: null, lines: [] };
 
+function openClaimDnFill(row, claimId, dnBillno){
+  const panel = row.querySelector('[data-dn-panel]');
+  if(!panel) return;
+  if(!panel.hidden && panel.dataset.dn === dnBillno){ panel.hidden = true; return; }
+  panel.dataset.dn = dnBillno;
+  panel.hidden = false;
+  panel.innerHTML = `<div class="bar">
+    <input data-dnno placeholder="เลขที่ใบรับของเคลมเจ้าหนี้" style="flex:1;min-width:8rem"/>
+    <input data-dndate type="date"/>
+    <button type="button" data-dn-save>บันทึก</button>
+  </div>
+  <div class="meta" style="margin-top:4px">KCDN ชั่วคราว ${esc(dnBillno)} — เปลี่ยนเฉพาะ BILLNO · เก็บเลขภายในใน REMARKS</div>`;
+  panel.querySelector('[data-dn-save]').onclick = async ()=>{
+    const no = panel.querySelector('[data-dnno]').value.trim();
+    const dt = panel.querySelector('[data-dndate]').value || null;
+    if(!no){ showBanner('กรอกเลขที่ใบรับของเคลมจากเจ้าหนี้', true); return; }
+    try{
+      await api('/claims/' + encodeURIComponent(claimId) + '/vendor-dn', {
+        method:'POST', body: JSON.stringify({dn_billno: dnBillno, vendor_dn_no: no, vendor_dn_date: dt})});
+      showBanner('บันทึกเลข DN เจ้าหนี้แล้ว · ' + no);
+      panel.hidden = true;
+      if(state.historyDetailId) openHistoryDetail(state.historyDetailId).catch(()=>{});
+      loadQueue().catch(()=>{});
+    }catch(e){ showBanner(e.message||String(e), true); }
+  };
+}
+
 function renderReturnHistory(returns, claims){
   const box = el('hdReturns');
   if(!box) return;
@@ -3116,16 +3173,28 @@ function renderReturnHistory(returns, claims){
     claimRows.forEach(c => {
       const openQty = (c.lines||[]).reduce((s,ln)=> s + Math.max(0, Number(ln.qty_claimed||0)-Number(ln.qty_received||0)), 0);
       const st = c.status === 'open' ? 'รอรับของ' : (c.status === 'partial' ? 'รับบางส่วน' : (c.status === 'closed' ? 'ครบแล้ว' : (c.status||'')));
+      const recs = (c.receives||[]).filter(r => r && r.dn_billno);
+      const dnBits = recs.map(r => {
+        const vend = r.vendor_dn_no ? (' → ' + esc(r.vendor_dn_no)) : ' (รอเลข DN เจ้าหนี้)';
+        return esc(r.dn_billno) + vend;
+      }).join(' · ');
+      const needDn = recs.filter(r => !String(r.vendor_dn_no||'').trim());
       const row = document.createElement('div');
       row.className = 'row';
       row.style.marginTop = '4px';
       row.innerHTML = `<div style="flex:1"><strong>${esc(c.wn_billno||'-')}</strong>
-        <div class="meta">${esc(st)} · ค้างรับ ${histQty(openQty)} · ${c.reason ? esc(c.reason) : '-'}</div>
+        <div class="meta">${esc(st)} · ค้างรับ ${histQty(openQty)} · ${c.reason ? esc(c.reason) : '-'}${dnBits ? ' · DN ' + dnBits : ''}</div>
         <div class="act"><div class="bar" style="margin-top:8px">
           ${openQty > 0 ? '<button type="button" data-claim-recv>รับของเคลม</button>' : ''}
-        </div></div></div>`;
+          ${needDn.map(r => `<button type="button" data-dn-fill="${esc(r.dn_billno)}">กรอกเลข DN ${esc(r.dn_billno)}</button>`).join('')}
+        </div>
+        <div data-dn-panel hidden style="margin-top:8px"></div>
+        </div></div>`;
       const btn = row.querySelector('[data-claim-recv]');
       if(btn) btn.onclick = ()=> openClaimRecvDlg(c.claim_id).catch(e=> showBanner(e.message||String(e), true));
+      row.querySelectorAll('[data-dn-fill]').forEach(b => {
+        b.onclick = ()=> openClaimDnFill(row, c.claim_id, b.getAttribute('data-dn-fill'));
+      });
       list.appendChild(row);
     });
     box.appendChild(wrap);
@@ -3336,7 +3405,10 @@ async function submitClaimRecv(){
       body: JSON.stringify({ lines }),
     });
     const warn = (data.warnings||[]).join(' · ');
-    showBanner((data.dn_billno ? ('รับของเคลมแล้ว · ' + data.dn_billno) : 'บันทึกรับของเคลมแล้ว') + (warn ? ' · ' + warn : ''));
+    const dnMsg = data.dn_billno
+      ? ('รับของเคลมแล้ว · ' + data.dn_billno + ' — กรอกเลข DN เจ้าหนี้ได้ที่ รอจัดการ → รอเลข DN')
+      : 'บันทึกรับของเคลมแล้ว';
+    showBanner(dnMsg + (warn ? ' · ' + warn : ''));
     el('claimRecvDlg').close();
     if(el('historyDlg').open) el('historyDlg').close();
     await loadQueue().catch(()=>{});

@@ -33,6 +33,7 @@ from src.hq_receive.service import (
     credit_notes_payload,
     discrepancies_payload,
     extract_invoice,
+    fill_vendor_claim_dn,
     fill_vendor_credit_note,
     get_draft,
     history_detail_payload,
@@ -182,6 +183,12 @@ class StickerBody(BaseModel):
 class VendorCnBody(BaseModel):
     vendor_cn_no: str = ""
     vendor_cn_date: str | None = None
+
+
+class VendorDnBody(BaseModel):
+    dn_billno: str = ""
+    vendor_dn_no: str = ""
+    vendor_dn_date: str | None = None
 
 
 class ProductBody(BaseModel):
@@ -715,6 +722,24 @@ def api_credit_note_vendor_doc(
             credit_note_id,
             vendor_cn_no=body.vendor_cn_no,
             vendor_cn_date=body.vendor_cn_date,
+            actor=_actor(ident),
+        )
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/claims/{claim_id}/vendor-dn")
+def api_claim_vendor_dn(request: Request, claim_id: str, body: VendorDnBody):
+    """Fill vendor DN number onto a claim receive — renames PARTS9 BILLNO only."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return fill_vendor_claim_dn(
+            claim_id,
+            dn_billno=body.dn_billno,
+            vendor_dn_no=body.vendor_dn_no,
+            vendor_dn_date=body.vendor_dn_date,
             actor=_actor(ident),
         )
     except Exception as exc:
