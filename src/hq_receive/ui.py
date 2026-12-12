@@ -681,10 +681,19 @@ const state = {
 function esc(s){
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
-/* Kacc9-facing vendor bill max 13 chars — keep the trailing digits (significant). */
+/* Kacc9-facing vendor bill max 13 chars — keep the trailing digits (significant).
+   Spaces between letters/digits are allowed (real invoices e.g. "BV 6911000018").
+   Match Python clean_vendor_billno: collapse runs, trim ends, right-fit to 13. */
 const VENDOR_BILLNO_MAX = 13;
-function normalizeVendorBillno(raw){
-  const s = String(raw ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().replace(/\s+/g, ' ');
+function scrubVendorBillnoRaw(raw, opts){
+  /* opts.live: keep one trailing space so typing "BV 6911…" works keystroke-by-keystroke. */
+  let s = String(raw ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ');
+  if(opts && opts.live) s = s.replace(/^\s+/, '');
+  else s = s.trim();
+  return s;
+}
+function normalizeVendorBillno(raw, opts){
+  const s = scrubVendorBillnoRaw(raw, opts);
   if(s.length <= VENDOR_BILLNO_MAX) return s;
   return s.slice(-VENDOR_BILLNO_MAX);
 }
@@ -692,8 +701,8 @@ function setVendorBillno(raw, opts){
   const inp = el('vendorBillno');
   const hint = el('vendorBillnoHint');
   if(!inp) return '';
-  const cleaned = String(raw ?? '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim().replace(/\s+/g, ' ');
-  const cut = normalizeVendorBillno(cleaned);
+  const cleaned = scrubVendorBillnoRaw(raw, opts);
+  const cut = normalizeVendorBillno(cleaned, opts);
   const wasCut = cleaned.length > VENDOR_BILLNO_MAX;
   if(inp.value !== cut) inp.value = cut;
   if(hint){
@@ -712,7 +721,7 @@ function onVendorBillnoInput(){
   if(!inp) return;
   const start = inp.selectionStart;
   const before = inp.value;
-  setVendorBillno(before);
+  setVendorBillno(before, {live: true, keepHint: true});
   /* Keep caret near end after right-truncation from paste/type overflow. */
   if(before.length > VENDOR_BILLNO_MAX && typeof start === 'number'){
     const delta = before.length - inp.value.length;
@@ -3903,6 +3912,7 @@ el('btnPrintDl').onclick = ()=> printStickers('download').catch(e=> showBanner(e
 el('btnPrintLan').onclick = ()=> printStickers('print').catch(e=> showBanner(e.message, true));
 el('vendorBillno').addEventListener('input', ()=>{ onVendorBillnoInput(); clearVendorBillFieldErrors(); userChanged(); });
 el('vendorBillno').addEventListener('paste', ()=> setTimeout(()=>{ onVendorBillnoInput(); clearVendorBillFieldErrors(); userChanged(); }, 0));
+el('vendorBillno').addEventListener('blur', ()=>{ setVendorBillno(el('vendorBillno').value); });
 el('vendorBillDate').addEventListener('input', ()=>{ clearVendorBillFieldErrors(); userChanged(); });
 el('billDiscount').addEventListener('input', userChanged);
 el('billDiscType').addEventListener('change', userChanged);
