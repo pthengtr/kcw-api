@@ -873,7 +873,14 @@ def api_lock(request: Request, receipt_id: str):
 
 
 @router.get("/api/legacy-bills")
-def api_legacy_bills(request: Request, q: str = "", acctno: str = "", limit: int = 30):
+def api_legacy_bills(
+    request: Request,
+    q: str = "",
+    acctno: str = "",
+    page: int = 1,
+    page_size: int = 30,
+    limit: int | None = None,
+):
     """Admin/exec: search PARTS9 purchase bills not yet in hq_receive overlay."""
     ident, err = _require_api(request)
     if err is not None:
@@ -888,7 +895,9 @@ def api_legacy_bills(request: Request, q: str = "", acctno: str = "", limit: int
             status_code=403,
         )
     try:
-        return search_legacy_bills_payload(q=q, acctno=acctno, limit=limit)
+        return search_legacy_bills_payload(
+            q=q, acctno=acctno, page=page, page_size=page_size, limit=limit
+        )
     except Exception as exc:
         return _err(exc)
 

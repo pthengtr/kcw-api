@@ -481,44 +481,55 @@ dialog h3{margin:0 0 10px;font-size:16px}
   </section>
 
   <section id="tab-history" hidden>
-    <div class="panel" id="legacyAdoptPanel" hidden>
-      <div class="bar">
-        <strong style="font-size:13px">ดึงบิลจาก PARTS9 (Kacc9)</strong>
-        <input id="legacyQ" placeholder="เลขบิล / เจ้าหนี้" style="flex:1;min-width:10rem"/>
-        <button type="button" class="ghost" id="btnLegacySearch">ค้นหา</button>
-      </div>
-      <div class="meta" style="margin-bottom:8px">เฉพาะ admin/exec — บิลที่ยังไม่มีในระบบรับเข้า จะถูกนำเข้าเป็นบิลรับเข้าแล้ว แล้วปลดล็อกแก้ไขได้</div>
-      <div class="hist-wrap"><table>
-        <thead><tr>
-          <th>วันที่</th><th>เลขบิล PARTS9</th><th>เจ้าหนี้</th><th>เลขที่บิลเจ้าหนี้</th>
-          <th class="num">ยอดสุทธิ</th><th></th>
-        </tr></thead>
-        <tbody id="legacyList"></tbody>
-      </table></div>
-      <div id="legacyEmpty" class="meta" hidden>ไม่พบบิลที่ยังไม่ได้นำเข้า</div>
-    </div>
     <div class="panel">
-      <div class="bar">
-        <input id="historyQ" placeholder="ค้นหา เลขที่บิลเจ้าหนี้ / เลข BN / รหัสบริษัท / สถานะ" style="flex:1;min-width:14rem"/>
-        <button type="button" class="ghost" id="btnHistory">รีเฟรช</button>
+      <div class="subtabs" id="historySubtabs">
+        <button type="button" class="on" data-sub="recv" id="subHistRecv">ประวัติรับสินค้า</button>
+        <button type="button" data-sub="legacy" id="subHistLegacy" hidden>ดึงบิลจาก PARTS9</button>
       </div>
-      <div class="hist-wrap">
-        <table id="historyTable">
-          <thead><tr>
-            <th class="sortable" data-sort="date">วันที่<span class="sort-arrow"></span></th>
-            <th class="sortable" data-sort="vendor_billno">เลขที่บิลเจ้าหนี้<span class="sort-arrow"></span></th>
-            <th class="sortable" data-sort="vendor">รหัสบริษัท<span class="sort-arrow"></span></th>
-            <th class="sortable" data-sort="bill">เลข BN<span class="sort-arrow"></span></th>
-            <th class="sortable num" data-sort="net">ยอดสุทธิ<span class="sort-arrow"></span></th>
-            <th class="sortable" data-sort="status">สถานะ<span class="sort-arrow"></span></th><th></th>
-          </tr></thead>
-          <tbody id="historyList"></tbody>
-        </table>
+      <div id="histSubRecv">
+        <div class="bar">
+          <input id="historyQ" placeholder="ค้นหา เลขที่บิลเจ้าหนี้ / เลข BN / รหัสบริษัท / สถานะ" style="flex:1;min-width:14rem"/>
+          <button type="button" class="ghost" id="btnHistory">รีเฟรช</button>
+        </div>
+        <div class="hist-wrap">
+          <table id="historyTable">
+            <thead><tr>
+              <th class="sortable" data-sort="date">วันที่<span class="sort-arrow"></span></th>
+              <th class="sortable" data-sort="vendor_billno">เลขที่บิลเจ้าหนี้<span class="sort-arrow"></span></th>
+              <th class="sortable" data-sort="vendor">รหัสบริษัท<span class="sort-arrow"></span></th>
+              <th class="sortable" data-sort="bill">เลข BN<span class="sort-arrow"></span></th>
+              <th class="sortable num" data-sort="net">ยอดสุทธิ<span class="sort-arrow"></span></th>
+              <th class="sortable" data-sort="status">สถานะ<span class="sort-arrow"></span></th><th></th>
+            </tr></thead>
+            <tbody id="historyList"></tbody>
+          </table>
+        </div>
+        <div id="historyEmpty" class="meta" hidden>ยังไม่มีประวัติ</div>
+        <div class="hist-pager" id="historyPager" hidden>
+          <span id="historyPageInfo" class="meta" style="margin:0"></span>
+          <div class="pager" id="historyPagerBtns"></div>
+        </div>
       </div>
-      <div id="historyEmpty" class="meta" hidden>ยังไม่มีประวัติ</div>
-      <div class="hist-pager" id="historyPager" hidden>
-        <span id="historyPageInfo" class="meta" style="margin:0"></span>
-        <div class="pager" id="historyPagerBtns"></div>
+      <div id="histSubLegacy" hidden>
+        <div id="legacyAdoptPanel">
+          <div class="bar">
+            <input id="legacyQ" placeholder="ค้นหา เลขบิล / เจ้าหนี้ / ชื่อ (ฐานข้อมูลทั้งหมด)" style="flex:1;min-width:10rem"/>
+            <button type="button" class="ghost" id="btnLegacySearch">ค้นหา</button>
+          </div>
+          <div class="meta" style="margin-bottom:8px">เฉพาะ admin/exec — บิลที่ยังไม่มีในระบบรับเข้า จะถูกนำเข้าเป็นบิลรับเข้าแล้ว แล้วปลดล็อกแก้ไขได้</div>
+          <div class="hist-wrap"><table>
+            <thead><tr>
+              <th>วันที่</th><th>เลขบิล PARTS9</th><th>เจ้าหนี้</th><th>เลขที่บิลเจ้าหนี้</th>
+              <th class="num">ยอดสุทธิ</th><th></th>
+            </tr></thead>
+            <tbody id="legacyList"></tbody>
+          </table></div>
+          <div id="legacyEmpty" class="meta" hidden>ไม่พบบิลที่ยังไม่ได้นำเข้า</div>
+          <div class="hist-pager" id="legacyPager" hidden>
+            <span id="legacyPageInfo" class="meta" style="margin:0"></span>
+            <div class="pager" id="legacyPagerBtns"></div>
+          </div>
+        </div>
       </div>
     </div>
   </section>
@@ -749,14 +760,24 @@ function setTab(name){
   document.querySelectorAll('.tabs button').forEach(btn=> btn.classList.toggle('on', btn.dataset.tab === name));
   ['receive','queue','stickers','history'].forEach(t=> el('tab-'+t).hidden = t !== name);
   if(name==='history'){
-    loadHistory();
-    if(CAN_UNLOCK) loadLegacyBills().catch(e=> showBanner(e.message, true));
+    setHistorySub('recv');
   }
   if(name==='queue') loadQueue();
   if(name==='stickers'){
     renderStickerLines();
     loadStickerJobs().catch(()=>{});
     loadStickerPending().catch(e=> showBanner(e.message||String(e), true));
+  }
+}
+function setHistorySub(name){
+  const sub = (name === 'legacy' && CAN_UNLOCK) ? 'legacy' : 'recv';
+  document.querySelectorAll('#historySubtabs button').forEach(b=> b.classList.toggle('on', b.dataset.sub === sub));
+  el('histSubRecv').hidden = sub !== 'recv';
+  el('histSubLegacy').hidden = sub !== 'legacy';
+  if(sub === 'recv'){
+    loadHistory().catch(e=> showBanner(e.message, true));
+  }else if(CAN_UNLOCK){
+    loadLegacyBills().catch(e=> showBanner(e.message, true));
   }
 }
 document.querySelectorAll('.tabs button').forEach(btn=> btn.addEventListener('click', ()=> setTab(btn.dataset.tab)));
@@ -2505,14 +2526,63 @@ async function cancelAmend(){
   setTab('history');
   loadHistory().catch(()=>{});
 }
-async function loadLegacyBills(){
+const LEGACY_PAGE_SIZE = 30;
+const legacyState = { page: 1, pageSize: LEGACY_PAGE_SIZE, total: 0, loadedQ: '' };
+function renderLegacyPager(){
+  const pager = el('legacyPager');
+  const btns = el('legacyPagerBtns');
+  const info = el('legacyPageInfo');
+  if(!pager || !btns || !info) return;
+  const total = Number(legacyState.total || 0);
+  const size = Number(legacyState.pageSize || LEGACY_PAGE_SIZE);
+  const pages = Math.max(1, Math.ceil(total / size) || 1);
+  if(legacyState.page > pages) legacyState.page = pages;
+  if(legacyState.page < 1) legacyState.page = 1;
+  const page = legacyState.page;
+  const from = total ? (page - 1) * size + 1 : 0;
+  const to = Math.min(page * size, total);
+  info.textContent = total
+    ? `แสดง ${from}-${to} จาก ${total} รายการ · หน้า ${page}/${pages}`
+    : '0 รายการ';
+  pager.hidden = total <= 0;
+  const prev = `<button type="button" class="ghost" data-p="${page-1}" ${page<=1?'disabled':''}>ก่อนหน้า</button>`;
+  const next = `<button type="button" class="ghost" data-p="${page+1}" ${page>=pages?'disabled':''}>ถัดไป</button>`;
+  const nums = histPageItems(page, pages).map(n => n === '…'
+    ? `<span style="padding:0 .2rem;color:var(--muted)">…</span>`
+    : `<button type="button" class="ghost ${n===page?'on':''}" data-p="${n}">${n}</button>`
+  ).join('');
+  btns.innerHTML = prev + nums + next;
+  btns.querySelectorAll('button[data-p]').forEach(btn=>{
+    btn.onclick = ()=>{
+      const p = Number(btn.dataset.p);
+      if(p >= 1 && p <= pages && p !== legacyState.page){
+        loadLegacyBills({page: p}).catch(e=> showBanner(e.message, true));
+      }
+    };
+  });
+}
+async function loadLegacyBills({page} = {}){
   if(!CAN_UNLOCK) return;
   const q = (el('legacyQ').value || '').trim();
-  const data = await api('/legacy-bills?limit=30' + (q ? '&q=' + encodeURIComponent(q) : ''));
+  if(page != null) legacyState.page = Math.max(1, Number(page) || 1);
+  const params = new URLSearchParams({
+    page: String(legacyState.page),
+    page_size: String(LEGACY_PAGE_SIZE),
+  });
+  if(q) params.set('q', q);
+  const data = await api('/legacy-bills?' + params.toString());
   const rows = data.bills || [];
+  legacyState.loadedQ = q;
+  legacyState.total = Number(data.total || 0);
+  legacyState.page = Number(data.page || legacyState.page) || 1;
+  legacyState.pageSize = Number(data.page_size || LEGACY_PAGE_SIZE) || LEGACY_PAGE_SIZE;
   const box = el('legacyList');
   box.innerHTML = '';
   el('legacyEmpty').hidden = rows.length > 0;
+  el('legacyEmpty').textContent = legacyState.total
+    ? 'ไม่พบรายการที่ค้นหา'
+    : 'ไม่พบบิลที่ยังไม่ได้นำเข้า';
+  renderLegacyPager();
   rows.forEach(b=>{
     const tr = document.createElement('tr');
     tr.innerHTML = `<td class="nowrap">${esc(isoToDmy(b.vendor_bill_date)||'-')}</td>
@@ -2527,7 +2597,6 @@ async function loadLegacyBills(){
         const res = await api('/legacy-bills/adopt', {method:'POST', body: JSON.stringify({pimas_billno: b.pimas_billno})});
         showBanner('นำเข้าแล้ว · KBN ' + ((res.kcw_billno)||'') + ' · ปลดล็อกแก้ไขได้จากประวัติ');
         await loadLegacyBills().catch(()=>{});
-        await loadHistory().catch(()=>{});
       }catch(err){ showBanner(err.message||String(err), true); }
     };
     box.appendChild(tr);
@@ -3610,12 +3679,18 @@ el('stickerSelAll').onchange = (e)=>{
 };
 el('btnHistory').onclick = ()=> loadHistory().catch(e=> showBanner(e.message, true));
 el('historyQ').addEventListener('input', scheduleHistorySearch);
+document.querySelectorAll('#historySubtabs button').forEach(b=>{
+  b.addEventListener('click', ()=> setHistorySub(b.dataset.sub));
+});
 if(CAN_UNLOCK){
-  el('legacyAdoptPanel').hidden = false;
-  el('btnLegacySearch').onclick = ()=> loadLegacyBills().catch(e=> showBanner(e.message, true));
-  el('legacyQ').addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); el('btnLegacySearch').click(); }});
-  // Prefetch so the panel is not empty until the first manual search.
-  loadLegacyBills().catch(()=>{});
+  el('subHistLegacy').hidden = false;
+  el('btnLegacySearch').onclick = ()=>{
+    legacyState.page = 1;
+    loadLegacyBills({page: 1}).catch(e=> showBanner(e.message, true));
+  };
+  el('legacyQ').addEventListener('keydown', e=>{
+    if(e.key==='Enter'){ e.preventDefault(); el('btnLegacySearch').click(); }
+  });
 }
 el('stickerQ').addEventListener('input', ()=>{ renderStickerPending(); renderStickerJobs(); });
 document.querySelectorAll('#historyTable th[data-sort]').forEach(th=>{
