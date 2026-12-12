@@ -1,4 +1,4 @@
-support: add resume button for draft bills in HQ receive history
+support: แยกชื่อราคาขายกับจำนวนเงินและแสดงหน่วยบาท
 
-Draft receipts could only be viewed, so operators canceled and re-keyed.
-Expose ทำรายการต่อ (history list + detail) via resumeDraft() for draft/dry_run only.
+ราคาขาย 1 ติดกับตัวเลขทำให้พนักงานอ่าน 1,000 เป็น 11,000
+แยก label/amount และเติมหน่วยบาท โดยไม่เปลี่ยน logic ราคา

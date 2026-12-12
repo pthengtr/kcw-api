@@ -385,12 +385,24 @@ main {
 .kv-line { font-size:.82rem; color:var(--text); line-height:1.4; margin:.08rem 0; }
 .kv-line .lbl { color:var(--muted); font-weight:600; margin-right:.25rem; }
 .prices { display:flex; flex-wrap:wrap; gap:.25rem .3rem; margin-top:.15rem; align-items:baseline; }
-.prices span { font-size:.75rem; background:var(--inset); padding:.12rem .35rem; border-radius:.35rem; }
+.prices > span { font-size:.75rem; background:var(--inset); padding:.12rem .35rem; border-radius:.35rem; }
 .prices .price-main {
-  flex:1 1 100%; font-size:1.2rem; font-weight:750; font-variant-numeric:tabular-nums;
+  flex:1 1 100%; font-variant-numeric:tabular-nums;
   background:transparent; padding:.05rem 0; color:var(--text); line-height:1.2;
+  display:flex; flex-direction:column; align-items:flex-start; gap:.05rem;
 }
-.prices .price-sec { font-size:.72rem; color:var(--muted); }
+.prices .price-main .price-lbl {
+  font-size:.75rem; font-weight:400; color:var(--muted);
+}
+.prices .price-main .price-val {
+  font-size:1.2rem; font-weight:750; color:var(--text);
+}
+.prices .price-sec {
+  font-size:.72rem; color:var(--muted);
+  display:inline-flex; flex-direction:column; gap:.02rem;
+}
+.prices .price-sec .price-lbl { font-weight:400; }
+.prices .price-sec .price-val { font-weight:600; color:var(--text); }
 .photos { display:flex; gap:.4rem; overflow-x:auto; margin:.5rem 0; }
 .photos img { height:120px; border-radius:.45rem; background:var(--inset); }
 table { width:100%; border-collapse:collapse; font-size:.84rem; }
@@ -1105,14 +1117,20 @@ function fmtPrices(p) {
   const entries = Object.entries(p);
   const main = entries.find(([k]) => k === "PRICE1");
   const rest = entries.filter(([k]) => k !== "PRICE1");
+  // Keep label and amount in separate spans so "ราคาขาย 1" + "1,000"
+  // is not read as "11,000". Always show บาท; do not change price values.
+  function priceAmt(v) {
+    return Number(v).toLocaleString("th-TH")+" บาท";
+  }
   let html = "";
   if (main) {
     // Match list-card wording so staff recognize PRICE1 as ราคาขาย 1.
-    html += "<span class='price-main'>ราคาขาย 1 "
-      +Number(main[1]).toLocaleString("th-TH")+"</span>";
+    html += "<span class='price-main'><span class='price-lbl'>ราคาขาย 1</span>"
+      +"<span class='price-val'>"+priceAmt(main[1])+"</span></span>";
   }
   html += rest.map(([k,v]) =>
-    "<span class='price-sec'>"+esc(colTh(k))+" "+Number(v).toLocaleString("th-TH")+"</span>"
+    "<span class='price-sec'><span class='price-lbl'>"+esc(colTh(k))+"</span>"
+      +"<span class='price-val'>"+priceAmt(v)+"</span></span>"
   ).join("");
   return html;
 }
@@ -1242,7 +1260,7 @@ function productCardHtml(p, i) {
   // Mobile card: label + amount on separate lines (small muted / bold larger), right-aligned.
   const priceHtml = s.price1 != null
     ? "<div class='c-price'><span class='c-price-lbl'>ราคาขาย 1</span>"
-      +"<span class='c-price-val'>"+Number(s.price1).toLocaleString("th-TH")+"</span></div>"
+      +"<span class='c-price-val'>"+Number(s.price1).toLocaleString("th-TH")+" บาท</span></div>"
     : "<div class='c-price'>—</div>";
   return "<button type='button' class='card compact result-sel' data-pi='"+i+"' id='c"+i+"' onclick='showP("+i+")'>"
     +"<div class='c-head'><strong>"+esc(p.bcode)+"</strong>"+copyBtnHtml(p.bcode, "span")

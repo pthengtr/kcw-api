@@ -653,6 +653,11 @@ def test_explorer_page_shows_location_bits():
     assert "ราคาขาย 1" in html
     assert "c-price-lbl" in html
     assert "c-price-val" in html
+    # Label and amount are separate spans so "ราคาขาย 1" + "1,000" is not read as "11,000".
+    assert "price-lbl" in html
+    assert "price-val" in html
+    assert " บาท" in html
+    assert "ราคาขาย 1 " not in html.split("function fmtPrices")[1].split("function codeBits")[0]
     assert "ชื่อบริษัท" in html
     assert "หน่วยใหญ่" in html
     assert "กลุ่มสินค้า (CODE1)" in html
