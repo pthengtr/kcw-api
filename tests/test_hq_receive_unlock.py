@@ -261,9 +261,23 @@ def test_search_legacy_skips_overlaid_newest_window(monkeypatch):
         }
     ]
 
+    class _Cursor:
+        fast_executemany = False
+
+        def executemany(self, *a, **k):
+            return None
+
+        def close(self):
+            return None
+
     class _Conn:
+        # Mimic SQLAlchemy Connection.connection.driver_connection for temp-table inserts.
+        connection = SimpleNamespace(driver_connection=SimpleNamespace(cursor=lambda: _Cursor()))
+
         def execute(self, statement, params=None):
             sql_s = str(statement)
+            if "CREATE TABLE" in sql_s.upper() or "DROP TABLE" in sql_s.upper():
+                return SimpleNamespace(rowcount=0)
             visible = [r for r in rows if str(r["BILLNO"]).upper() not in overlaid]
             if "COUNT(*)" in sql_s.replace(" ", "").upper() or "COUNT(*)" in sql_s.upper():
                 return SimpleNamespace(scalar=lambda: len(visible))
@@ -283,7 +297,7 @@ def test_search_legacy_skips_overlaid_newest_window(monkeypatch):
     monkeypatch.setattr(
         legacy_adopt,
         "writer_engine_for_branch",
-        lambda branch: SimpleNamespace(connect=lambda: _Conn()),
+        lambda branch: SimpleNamespace(connect=lambda: _Conn(), begin=lambda: _Conn()),
     )
     found = legacy_adopt.search_legacy_pimas(limit=5)
     assert found["total"] == 1
