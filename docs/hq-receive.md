@@ -152,6 +152,7 @@ Migrations:
 - `20261213090000_hq_receive_goods_return.sql` (`credit_notes.kind` / `reason` + shortfall unique index)
 - `20261216100000_hq_receive_claims.sql` (`claims` / `claim_lines` for KCWN→KCDN)
 - `20261211120000_hq_receive_unlock_editing.sql` (`unlocked_at` / `unlocked_by` / `unlock_reason` on receipts)
+- `20261212130000_hq_receive_status_editing.sql` (add `editing` to `hq_receive_receipts_status_check` — required for unlock)
 
 Until migrations are applied, the service keeps drafts / extractions / jobs in process memory. Set `HQ_RECEIVE_REQUIRE_SUPABASE=true` in production to fail loudly instead.
 
