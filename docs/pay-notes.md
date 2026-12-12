@@ -10,11 +10,23 @@ LINE command: `ชำระเจ้าหนี้` (aliases: `โน้ตจ�
 
 | Tab | What you do | Editable? | KSS / Supabase |
 |-----|-------------|-----------|----------------|
-| 1. สร้าง | Create note (vendor, bills, discount, **pay method โอนเงิน/เช็ค**, images) | yes (new) | `PVMAS` INSERT + `PIMAS` stamp; `pay_note.reminder` |
+| 1. สร้าง | Create note (vendor, **credit** bills, discount, **pay method โอนเงิน/เช็ค**, images) | yes (new) | `PVMAS` INSERT + `PIMAS` stamp; `pay_note.reminder` |
+| ซื้อสด | Unpaid cash / COD bills (`BOOKNO=2` / `CASHED=Y`); record **vendor bank + company bank + transfer date** in one shot; then attach slip | settle form | auto `CB-H-{YYMM}######` note + immediate voucher/`BPDET`; lands on รอแนบหลักฐาน |
 | 2. รอชำระ | Pending payment board; edit note; **delete a wrong bill image**; **cancel mistaken note**; record payment | **yes** (bills, discount, due, bank, pay method, remark, bill images); cancel = soft | unvouchered `PVMAS` + reminder |
 | 3. รอแนบหลักฐาน | Vouchered, upload payment proof; **cancel payment** (failed transfer) with required reason → note returns to รอชำระ | proof upload; cancel restores unpaid note | vouchered `PVMAS`; soft-cancel `BPDET`; `pay_note.payment_cancel` history |
 | 4. ใบสำคัญจ่าย | Complete vouchers (proof attached); view / **update** bill + proof images | proof images only (must keep ≥1) | vouchered `PVMAS` with proof |
 | 5. ค้นหาตามเจ้าหนี้ | Browse all notes/vouchers per AP vendor | edit button when stage = รอชำระ | `GET /api/notes?acctno=` |
+
+### ซื้อสด (cash / COD)
+
+HQ-receive cash posts leave `PAID=N` with no bank/date. Accounting uses this tab — **without unlocking the goods bill** — to stamp a pay note + voucher:
+
+1. List open cash bills (`GET /api/cash-buy/bills`)
+2. Pick same-vendor bill(s), vendor destination bank, company payout bank, transfer date
+3. `POST /api/cash-buy/settle` → `create_pay_note` (`pay_kind=cash`, auto `NOTENO` `CB-H-…`) + reminder + `create_voucher` / `BPDET` (`BANKNAME` + `CHKDATE`)
+4. UI jumps to **รอแนบหลักฐาน** for slip upload (same proof / cancel-payment path as credit)
+
+Tab 1 credit create excludes cash bills so they no longer pollute the pickable list. Bank-statement matching then prefers the resulting `PVMAS` voucher (`pvmas` path) over raw PIMAS COD fallback.
 
 After proof upload on tab 3, the row moves to tab 4 automatically (if AI payment verify passes, or AI is off). If AI detects a slip amount mismatch, the operator must tick **ยืนยันว่ายอดสลิปถูกต้อง (AI อ่านผิด)** before completing.
 
@@ -49,7 +61,9 @@ Requires `OPENAI_API_KEY` and `PAY_NOTES_AI_ENABLED=true` (default on when key i
 - `GET /api/banks?acctno=` — AP payment accounts from `pay_note.vendor_bank` (not PARTS9)
 - `POST /api/banks` — add an AP account (`bank_branch`, `account_type`, `is_default`)
 - `PATCH /api/banks?bank_id=` — edit that AP’s account in place (`acctno` must match)
-- `GET /api/bills?acctno=&noteno=` — bills for edit UI (attached + pickable)
+- `GET /api/bills?acctno=&noteno=` — bills for edit UI (attached + **credit** pickable when no `noteno`)
+- `GET /api/cash-buy/bills?acctno=` — unpaid cash / COD bills for the ซื้อสด tab (all vendors when `acctno` omitted)
+- `POST /api/cash-buy/settle` — one-shot note + voucher for cash bills (`bank_id`, `pay_bank`, `chkdate`, `billnos[]`); no bill-image requirement; response includes `voucno` and `stage=await_proof`
 - `GET /api/vouchered?proof=awaiting|done|all` — vouchered board (removed: `/api/awaiting-proof`, `/api/paid`)
 - `POST /api/vouchers` — record payment (allocates `VOUCNO`, stamps `PIMAS`, inserts `BPDET`). **409/400** if already vouchered (`code: already_vouchered`)
 - `POST /api/vouchers/cancel` — **cancel await-proof payment only** (required `reason`): soft-cancel `BPDET` (`CANCELED='Y'`), clear `PVMAS`/`PIMAS` payment stamps, keep the note + reminder so it returns to รอชำระ for a new payment. Writes `pay_note.payment_cancel`. **409** if proof already attached (`has_proof`) or not vouchered

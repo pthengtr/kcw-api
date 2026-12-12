@@ -1848,3 +1848,223 @@ def test_list_pickable_bills_has_no_default_top_cap(monkeypatch):
     sql_capped = str(seen["sql"]).upper().replace(" ", "")
     assert "SELECTTOP" in sql_capped
     assert seen["params"]["lim"] == 50
+
+
+def test_list_pickable_bills_defaults_to_credit_only(monkeypatch):
+    from src.pay_notes import parts9 as pn_parts9
+
+    seen: dict[str, object] = {}
+
+    class _Result:
+        def mappings(self):
+            return self
+
+        def all(self):
+            return []
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, sql, params=None):
+            seen["sql"] = str(sql)
+            return _Result()
+
+    class _Eng:
+        def connect(self):
+            return _Conn()
+
+    monkeypatch.setattr(pn_parts9, "get_site_engine", lambda *_a, **_k: _Eng())
+    pn_parts9.list_pickable_bills("HQ", "VENDOR1")
+    sql = str(seen["sql"]).upper()
+    assert "BOOKNO" in sql
+    assert "CASHED" in sql
+    assert "NOT (" in sql or "NOT(" in sql.replace(" ", "")
+
+    pn_parts9.list_pickable_bills("HQ", "VENDOR1", pay_kind="cash")
+    sql_cash = str(seen["sql"]).upper()
+    assert "BOOKNO" in sql_cash
+    assert " = '2'" in sql_cash or "='2'" in sql_cash.replace(" ", "")
+
+
+def test_is_cash_buy_bill_and_list_cash_buy_sql(monkeypatch):
+    from src.pay_notes.parts9 import is_cash_buy_bill, list_cash_buy_bills
+
+    assert is_cash_buy_bill({"BOOKNO": "2", "CASHED": "N"}) is True
+    assert is_cash_buy_bill({"BOOKNO": "1", "CASHED": "Y"}) is True
+    assert is_cash_buy_bill({"BOOKNO": "1", "CASHED": "N"}) is False
+
+    seen: dict[str, object] = {}
+
+    class _Result:
+        def mappings(self):
+            return self
+
+        def all(self):
+            return []
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, sql, params=None):
+            seen["sql"] = str(sql)
+            seen["params"] = dict(params or {})
+            return _Result()
+
+    class _Eng:
+        def connect(self):
+            return _Conn()
+
+    monkeypatch.setattr("src.pay_notes.parts9.get_site_engine", lambda *_a, **_k: _Eng())
+    list_cash_buy_bills("HQ")
+    assert "acctno" not in seen["params"]
+    assert "BOOKNO" in str(seen["sql"]).upper()
+
+    list_cash_buy_bills("HQ", acctno="7GP")
+    assert seen["params"]["acctno"] == "7GP"
+
+
+def test_cash_buy_noteno_stem_and_next():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from src.pay_notes.writer import cash_buy_noteno_stem, next_cash_buy_noteno
+
+    when = datetime(2026, 12, 12, tzinfo=ZoneInfo("Asia/Bangkok"))
+    stem = cash_buy_noteno_stem(when)
+    assert stem == "CB-H-6912"
+    assert len(stem) <= 9
+
+    class _Conn:
+        def execute(self, sql, params=None):
+            class _R:
+                def mappings(self):
+                    return self
+
+                def first(self):
+                    return {"max_no": "CB-H-6912000003"}
+
+            return _R()
+
+    note = next_cash_buy_noteno(_Conn(), when=when)
+    assert note == "CB-H-6912000004"
+    assert len(note) <= 15
+
+
+def test_api_cash_buy_settle_one_shot():
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+
+    settings = PayNotesSettings(pay_notes_write_enabled=True)
+    kss = {
+        "acctno": "7GP",
+        "noteno": "CB-H-6912000001",
+        "noteno_display": "CB-H-6912000001",
+        "billamt": 1500.0,
+        "billcnt": 1,
+        "notedate": "2026-12-12",
+        "jourmode": "1",
+    }
+    rem = {"acctno": "7GP", "noteno": "CB-H-6912000001", "settle_method": "transfer", "bank_id": "b1"}
+    voucher = {
+        "acctno": "7GP",
+        "noteno": "CB-H-6912000001",
+        "voucno": "P6912-001",
+        "voucdate": "2026-12-12",
+        "billamt": 1500.0,
+        "discount": 0.0,
+        "netamt": 1500.0,
+        "bpdet_count": 1,
+    }
+    with (
+        patch("app.routers.pay_notes._require_api", return_value=(_pay_notes_ident(), None)),
+        patch("app.routers.pay_notes._settings", return_value=settings),
+        patch("app.routers.pay_notes._issuer_label_for_identity", return_value="Tester"),
+        patch("app.routers.pay_notes.get_pay_notes_supabase_client", return_value=object()),
+        patch("app.routers.pay_notes.get_vendor_bank", return_value={"acctno": "7GP", "bank_id": "b1"}),
+        patch("app.routers.pay_notes.allocate_cash_buy_noteno", return_value="CB-H-6912000001"),
+        patch("app.routers.pay_notes.create_pay_note", return_value=kss) as create_m,
+        patch("app.routers.pay_notes.insert_reminder", return_value=rem) as insert_m,
+        patch("app.routers.pay_notes.create_voucher", return_value=voucher) as voucher_m,
+        patch("app.routers.pay_notes.patch_reminder", return_value={**rem, "pay_bank": "kbank_72355"}),
+        patch("app.routers.pay_notes.bpdet_line_from_payment", return_value={"chkamt": 1500.0}) as bpdet_m,
+    ):
+        from app.pay_notes_app import app
+
+        client = TestClient(app)
+        res = client.post(
+            "/pay-notes/api/cash-buy/settle",
+            json={
+                "acctno": "7GP",
+                "acctname": "Vendor",
+                "billnos": ["INV-1"],
+                "bank_id": "b1",
+                "pay_bank": "kbank_72355",
+                "chkdate": "2026-12-11",
+            },
+        )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["voucno"] == "P6912-001"
+    assert body["stage"] == "await_proof"
+    assert body["pay_bank"] == "kbank_72355"
+    assert create_m.call_args.kwargs["pay_kind"] == "cash"
+    assert create_m.call_args.kwargs["billnos"] == ["INV-1"]
+    assert insert_m.called
+    assert voucher_m.called
+    assert bpdet_m.call_args.kwargs["chkdate"] == "2026-12-11"
+    assert bpdet_m.call_args.kwargs["pay_bank_key"] == "kbank_72355"
+
+
+def test_api_cash_buy_settle_rejects_credit_bills():
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+
+    settings = PayNotesSettings(pay_notes_write_enabled=True)
+    with (
+        patch("app.routers.pay_notes._require_api", return_value=(_pay_notes_ident(), None)),
+        patch("app.routers.pay_notes._settings", return_value=settings),
+        patch("app.routers.pay_notes._issuer_label_for_identity", return_value="Tester"),
+        patch("app.routers.pay_notes.get_pay_notes_supabase_client", return_value=object()),
+        patch("app.routers.pay_notes.get_vendor_bank", return_value={"acctno": "7GP", "bank_id": "b1"}),
+        patch("app.routers.pay_notes.allocate_cash_buy_noteno", return_value="CB-H-6912000001"),
+        patch(
+            "app.routers.pay_notes.create_pay_note",
+            side_effect=PayNoteWriteError("one or more bills unavailable for note", code="bill_invalid"),
+        ),
+        patch("app.routers.pay_notes.create_voucher") as voucher_m,
+    ):
+        from app.pay_notes_app import app
+
+        client = TestClient(app)
+        res = client.post(
+            "/pay-notes/api/cash-buy/settle",
+            json={
+                "acctno": "7GP",
+                "acctname": "Vendor",
+                "billnos": ["CREDIT-1"],
+                "bank_id": "b1",
+                "pay_bank": "ktb_44244",
+                "chkdate": "2026-12-11",
+            },
+        )
+    assert res.status_code == 400
+    assert res.json()["code"] == "bill_invalid"
+    voucher_m.assert_not_called()
+
+
+def test_ui_includes_cash_buy_tab():
+    html = page(user_name="Tester", site="HQ", write_enabled=True, ai_enabled=False)
+    assert 'id="tabCashBuy"' in html
+    assert 'id="panelCashBuy"' in html
+    assert "cash-buy/settle" in html
+    assert "cashbuy" in html

@@ -13,12 +13,36 @@ from src.pay_notes.noteno import NOTENO_MAX_LEN, display_noteno, format_suffixed
 _BKK = ZoneInfo("Asia/Bangkok")
 
 _BILL_COLS = (
-    "BILLNO, BILLDATE, ACCTNO, ACCTNAME, AFTERTAX, PAID, NOTENO, VOUCNO2, BILLTYPE, CANCELED, REMARKS"
+    "BILLNO, BILLDATE, ACCTNO, ACCTNAME, AFTERTAX, PAID, NOTENO, VOUCNO2, "
+    "BILLTYPE, BOOKNO, CASHED, CANCELED, REMARKS"
 )
 
 
 def _site_key(site: str) -> str:
     return (site or "hq").strip().lower()
+
+
+def is_cash_buy_bill(row: dict[str, Any] | None) -> bool:
+    """True when PIMAS is a cash / COD purchase (BOOKNO=2 or CASHED=Y)."""
+    if not row:
+        return False
+    bookno = str(row.get("BOOKNO") or "").strip()
+    cashed = str(row.get("CASHED") or "").strip().upper()
+    return bookno == "2" or cashed == "Y"
+
+
+def cash_buy_sql(pimas_alias: str = "i") -> str:
+    """PIMAS cash / COD purchase predicate."""
+    alias = (pimas_alias or "i").strip() or "i"
+    return f"""(
+          LTRIM(RTRIM(COALESCE({alias}.BOOKNO, ''))) = '2'
+          OR UPPER(LTRIM(RTRIM(COALESCE({alias}.CASHED, '')))) = 'Y'
+        )"""
+
+
+def credit_buy_sql(pimas_alias: str = "i") -> str:
+    """PIMAS credit AP purchase (exclude cash / COD)."""
+    return f"NOT {cash_buy_sql(pimas_alias)}"
 
 
 def not_on_live_pay_note_sql(pimas_alias: str = "i") -> str:
@@ -89,9 +113,17 @@ def search_vendors(site: str, q: str, *, limit: int = 30) -> list[dict[str, Any]
 
 
 def list_pickable_bills(
-    site: str, acctno: str, *, limit: int | None = None
+    site: str,
+    acctno: str,
+    *,
+    limit: int | None = None,
+    pay_kind: str = "credit",
 ) -> list[dict[str, Any]]:
     """Open unpaid AP bills free for a new pay note.
+
+    Default ``pay_kind='credit'`` excludes cash / COD so tab-1 create stays
+    credit-only. Pass ``pay_kind='cash'`` for the ซื้อสด board, or ``'any'``
+    for tests / remediations.
 
     No row cap by default — high-volume vendors must see every open bill for
     selection. Pass ``limit`` only for bounded previews.
@@ -101,6 +133,13 @@ def list_pickable_bills(
         return []
     eng = get_site_engine(_site_key(site))
     free = not_on_live_pay_note_sql("i")
+    kind = (pay_kind or "credit").strip().lower()
+    if kind == "cash":
+        kind_clause = f"AND {cash_buy_sql('i')}"
+    elif kind == "any":
+        kind_clause = ""
+    else:
+        kind_clause = f"AND {credit_buy_sql('i')}"
     top_clause = "TOP (:lim) " if limit is not None else ""
     sql = text(
         f"""
@@ -111,6 +150,7 @@ def list_pickable_bills(
           AND ISNULL(LTRIM(RTRIM(i.VOUCNO2)), '') = ''
           AND ISNULL(i.PAID, 'N') = 'N'
           AND ISNULL(i.CANCELED, 'N') <> 'Y'
+          {kind_clause}
         ORDER BY i.BILLDATE DESC, i.BILLNO DESC
         """
     )
@@ -122,16 +162,50 @@ def list_pickable_bills(
             rows = conn.execute(sql, params).mappings().all()
     except Exception as exc:
         raise RuntimeError(format_sql_error(exc, site=site)) from exc
-    out: list[dict[str, Any]] = []
-    for row in rows:
-        item = dict(row)
-        bd = item.get("BILLDATE")
-        if isinstance(bd, datetime):
-            item["BILLDATE"] = bd.date().isoformat()
-        elif isinstance(bd, date):
-            item["BILLDATE"] = bd.isoformat()
-        out.append(item)
-    return out
+    return _format_bill_rows(rows)
+
+
+def list_cash_buy_bills(
+    site: str,
+    *,
+    acctno: str | None = None,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Unpaid cash / COD purchase bills free for ซื้อสด settle.
+
+    When ``acctno`` is omitted, returns open cash bills across vendors
+    (newest first). Optional ``limit`` for bounded previews only.
+    """
+    acct = (acctno or "").strip()
+    eng = get_site_engine(_site_key(site))
+    free = not_on_live_pay_note_sql("i")
+    cash = cash_buy_sql("i")
+    top_clause = "TOP (:lim) " if limit is not None else ""
+    acct_clause = "AND LTRIM(RTRIM(i.ACCTNO)) = :acctno" if acct else ""
+    sql = text(
+        f"""
+        SELECT {top_clause}{_BILL_COLS}
+        FROM dbo.PIMAS i
+        WHERE {free}
+          AND ISNULL(LTRIM(RTRIM(i.VOUCNO2)), '') = ''
+          AND ISNULL(i.PAID, 'N') = 'N'
+          AND ISNULL(i.CANCELED, 'N') <> 'Y'
+          AND {cash}
+          {acct_clause}
+        ORDER BY i.BILLDATE DESC, i.ACCTNO, i.BILLNO DESC
+        """
+    )
+    params: dict[str, Any] = {}
+    if acct:
+        params["acctno"] = acct
+    if limit is not None:
+        params["lim"] = int(limit)
+    try:
+        with eng.connect() as conn:
+            rows = conn.execute(sql, params).mappings().all()
+    except Exception as exc:
+        raise RuntimeError(format_sql_error(exc, site=site)) from exc
+    return _format_bill_rows(rows)
 
 
 def _iso_date(val: Any) -> Any:
@@ -184,7 +258,12 @@ def fetch_bills_for_note(
     *,
     engine: Engine | None = None,
     noteno: str | None = None,
+    pay_kind: str = "any",
 ) -> list[dict[str, Any]]:
+    """Load stampable unpaid bills by BILLNO.
+
+    ``pay_kind``: ``credit`` / ``cash`` / ``any`` (default) filters BOOKNO/CASHED.
+    """
     acct = (acctno or "").strip()
     note = (noteno or "").strip()
     nums = [b.strip() for b in billnos if (b or "").strip()]
@@ -200,6 +279,13 @@ def fetch_bills_for_note(
         noteno_clause = f"AND {stampable_noteno_sql(allow_current_noteno=True, pimas_alias='i')}"
     else:
         noteno_clause = f"AND {stampable_noteno_sql(allow_current_noteno=False, pimas_alias='i')}"
+    kind = (pay_kind or "any").strip().lower()
+    if kind == "cash":
+        kind_clause = f"AND {cash_buy_sql('i')}"
+    elif kind == "credit":
+        kind_clause = f"AND {credit_buy_sql('i')}"
+    else:
+        kind_clause = ""
     sql = text(
         f"""
         SELECT {_BILL_COLS}, JOURMODE
@@ -210,6 +296,7 @@ def fetch_bills_for_note(
           AND ISNULL(LTRIM(RTRIM(i.VOUCNO2)), '') = ''
           AND ISNULL(i.PAID, 'N') = 'N'
           AND ISNULL(i.CANCELED, 'N') <> 'Y'
+          {kind_clause}
         """
     )
     with eng.connect() as conn:
