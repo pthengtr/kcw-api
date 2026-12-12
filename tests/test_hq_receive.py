@@ -48,8 +48,11 @@ def test_pimas_remarks_kbn_helpers():
         classify_remarks_stamp,
         format_pimas_remarks,
         normalize_kcw_billno,
+        normalize_return_claim_docno,
+        parse_internal_docno_from_remarks,
         parse_kbn_from_remarks,
         remarks_date_str,
+        seq_from_prefixed_docno,
     )
 
     assert normalize_kcw_billno("kbn691200001") == "KBN691200001"
@@ -76,6 +79,22 @@ def test_pimas_remarks_kbn_helpers():
             kcw_billno="KBN691200001", current_remarks="KBN691200099 01/12/69"
         )
         == "conflict"
+    )
+    # Return / claim internal ids also stamp into REMARKS (BILLNO may later be vendor CN/DN).
+    assert normalize_return_claim_docno("7kccn6912-001") == "7KCCN6912-001"
+    assert normalize_return_claim_docno("KCWN6912-010") == "KCWN6912-010"
+    assert normalize_return_claim_docno("KCDN6912-003") == "KCDN6912-003"
+    assert normalize_return_claim_docno("KBN691200001") is None
+    assert format_pimas_remarks("7KCCN6912-001", date(2026, 12, 12)) == "7KCCN6912-001 12/12/69"
+    assert format_pimas_remarks("KCWN6912-002", date(2026, 12, 1)) == "KCWN6912-002 01/12/69"
+    assert parse_internal_docno_from_remarks("7KCCN6912-001 12/12/69") == "7KCCN6912-001"
+    assert parse_internal_docno_from_remarks("KCDN6912-004 01/12/69") == "KCDN6912-004"
+    assert seq_from_prefixed_docno("KCCN6912-007", "KCCN6912-") == 7
+    assert (
+        classify_remarks_stamp(
+            kcw_billno="KCCN6912-001", current_remarks="KCCN6912-001 12/12/69"
+        )
+        == "skip_same"
     )
 
 

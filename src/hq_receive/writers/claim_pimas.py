@@ -16,7 +16,15 @@ from sqlalchemy.exc import DBAPIError, ProgrammingError
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.docno import dn_prefix, format_dn, format_wn, wn_prefix
 from src.hq_receive.guards import HqReceiveError
-from src.hq_receive.legacy_text import ACCTNAME_LEN, SALE_LEN, clean_text, legacy_staff_name
+from src.hq_receive.legacy_text import (
+    ACCTNAME_LEN,
+    SALE_LEN,
+    clean_text,
+    format_pimas_remarks,
+    legacy_staff_name,
+    parse_internal_docno_from_remarks,
+    seq_from_prefixed_docno,
+)
 from src.hq_receive.rules import qty_tolerance, resolve_line_mtp
 from src.hq_receive.writers.credit_note_pimas import receipt_is_vat
 from src.transfer.writers._engine import (
@@ -119,6 +127,29 @@ def plan_claim_receive(
     }
 
 
+def _max_seq_for_prefix(conn, prefix: str) -> int:
+    """Highest sequence for ``prefix`` from BILLNO or REMARKS (after BILLNO rename)."""
+    rows = conn.execute(
+        text(
+            """
+            SELECT LTRIM(RTRIM(BILLNO)) AS BILLNO,
+                   LTRIM(RTRIM(COALESCE(REMARKS,''))) AS REMARKS
+            FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
+            WHERE LTRIM(RTRIM(BILLNO)) LIKE :pfx
+               OR LTRIM(RTRIM(COALESCE(REMARKS,''))) LIKE :pfx
+            """
+        ),
+        {"pfx": prefix + "%"},
+    ).mappings().all()
+    seq = 0
+    for row in rows or ():
+        for raw in (row.get("BILLNO"), parse_internal_docno_from_remarks(row.get("REMARKS"))):
+            n = seq_from_prefixed_docno(raw, prefix)
+            if n is not None and n > seq:
+                seq = n
+    return seq
+
+
 def _next_prefixed_billno(
     conn,
     *,
@@ -128,22 +159,7 @@ def _next_prefixed_billno(
     when: datetime | date | None,
 ) -> str:
     when = when or datetime.now()
-    row = conn.execute(
-        text(
-            """
-            SELECT MAX(LTRIM(RTRIM(BILLNO))) AS BILLNO
-            FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
-            WHERE LTRIM(RTRIM(BILLNO)) LIKE :pfx
-            """
-        ),
-        {"pfx": prefix + "%"},
-    ).mappings().first()
-    last = str((row or {}).get("BILLNO") or "").strip()
-    seq = 0
-    if last.startswith(prefix):
-        tail = last[len(prefix) :]
-        if tail.isdigit():
-            seq = int(tail)
+    seq = _max_seq_for_prefix(conn, prefix)
     return format_fn(seq + 1, is_vat=is_vat, when=when)
 
 
@@ -228,7 +244,10 @@ def insert_zero_money_stock_bill(
     is_vat = bool(plan.get("is_vat"))
     billno = allocate_billno(conn, is_vat=is_vat, when=billdate)
     source = str(plan.get("source_pimas_billno") or "")[:15]
-    remarks = str(billdate.strftime("%d/%m/%y"))[:30]
+    # Stamp internal KCWN/KCDN into REMARKS (like purchase KBN / return KCCN)
+    # so BILLNO can later become the vendor DN/CN without losing the KCW id.
+    # NOTENO stays null for pay-notes.
+    remarks = format_pimas_remarks(billno, billdate)
     jourmode = "1" if is_vat else "2"
     vat_flag = 7.0 if is_vat else 0.0
 
