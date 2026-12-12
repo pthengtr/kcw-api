@@ -1,4 +1,3 @@
-fix(hq-receive): avoid OPENJSON when listing PARTS9 legacy bills
+improve(hq-receive): 3-step receive UI with typeahead vendor search
 
-PARTS9 is compatibility level 100, so overlay exclusion now uses a temp table
-(same pattern as transfer/parts9) while keeping full-book search and 30/page.
+Collapse vendor/PO pickers after selection to cut scrolling; keep keyed lines when stepping back. Match pay-notes dropdown search; UI-only.

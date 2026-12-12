@@ -199,13 +199,27 @@ dialog h3{margin:0 0 10px;font-size:16px}
 .sticker-tbl .empty{color:var(--muted);font-size:12px;padding:8px 0}
 .sticker-tbl td.nowrap{white-space:nowrap}
 :root{--acc:var(--bronze);--chip:#f2f4f7;--inset:#fff;--ok:var(--green);--down:var(--bad);--card:#fff}
+/* 3-step receive wizard: vendor → PO → keying (same layout desktop/mobile) */
+.recv-step-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.recv-step-head strong{flex:1;min-width:0;font-size:14px}
+.recv-step-num{display:inline-flex;align-items:center;justify-content:center;width:1.5rem;height:1.5rem;border-radius:999px;background:var(--bronze);color:#fff;font-size:12px;font-weight:700;flex:none}
+.recv-step.done .recv-step-num{background:#dcfce7;color:#166534}
+.combo{position:relative}
+.combo-list{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:6;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(15,23,42,.12);max-height:16rem;overflow:auto}
+.combo-list.hidden{display:none}
+.combo-list button{display:block;width:100%;text-align:left;border:0;background:none;padding:10px 12px;color:var(--text);border-radius:0;font-weight:500}
+.combo-list button:hover,.combo-list button:focus{background:var(--bg)}
+.combo-list .muted{padding:10px 12px;color:var(--muted);font-size:13px}
+.recv-summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.recv-summary-text{flex:1;min-width:0;font-size:13px;font-weight:600}
+.recv-summary .meta{margin:0;font-weight:400}
 @media (max-width:720px){.grid{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
 <header>
   <h1>คีย์สินค้าเข้า HQ</h1>
-  <p>ผู้ใช้: __USER__ · เลือก PO → ตรวจจำนวน/ต้นทุน · ยืนยันก่อนตัดสต็อก</p>
+  <p>ผู้ใช้: __USER__ · เลือกเจ้าหนี้ → เลือก PO → คีย์สินค้า · ยืนยันก่อนตัดสต็อก</p>
   <div class="tabs">
     <button type="button" class="on" data-tab="receive">คีย์สินค้า</button>
     <button type="button" data-tab="queue">รอจัดการ</button>
@@ -218,34 +232,54 @@ dialog h3{margin:0 0 10px;font-size:16px}
   <div id="banner" class="note" hidden></div>
 
   <section id="tab-receive">
-    <div class="panel">
-      <div class="bar">
-        <input id="vendorQ" placeholder="ค้นหาเจ้าหนี้ / รหัส" style="flex:1"/>
-        <button type="button" class="ghost" id="btnVendors">ค้นหา</button>
+    <div class="panel recv-step" id="stepVendor">
+      <div class="recv-step-head">
+        <span class="recv-step-num">1</span>
+        <strong>เลือกเจ้าหนี้</strong>
+        <button type="button" class="ghost" id="btnCancelEditVendor" hidden>ยกเลิก</button>
       </div>
-      <div id="vendorList" class="list"></div>
+      <div id="vendorPickBody">
+        <div class="combo">
+          <input id="vendorQ" placeholder="ค้นหา รหัส / ชื่อเจ้าหนี้" style="width:100%" autocomplete="off"/>
+          <div id="vendorResults" class="combo-list hidden"></div>
+        </div>
+        <p class="meta" style="margin-top:6px">พิมพ์ชื่อหรือรหัสแล้วเลือกจากรายการ — ไม่ต้องกดค้นหา</p>
+      </div>
+      <div id="vendorPicked" class="recv-summary" hidden>
+        <div class="recv-summary-text" id="vendorSummary"></div>
+        <button type="button" class="ghost" id="btnEditVendor">เปลี่ยน</button>
+      </div>
+      <span id="vendorTitle" hidden></span>
     </div>
 
-    <div class="panel" id="openPanel" hidden>
-      <div class="bar">
-        <strong id="vendorTitle" style="flex:1"></strong>
-        <button type="button" class="ghost" id="btnReloadPos">รีเฟรช PO</button>
+    <div class="panel recv-step" id="openPanel" hidden>
+      <div class="recv-step-head">
+        <span class="recv-step-num">2</span>
+        <strong>เลือก PO</strong>
+        <button type="button" class="ghost" id="btnResumeKeying" hidden>กลับไปคีย์สินค้า</button>
+        <button type="button" class="ghost" id="btnReloadPos" hidden>รีเฟรช PO</button>
       </div>
-      <p class="meta" id="vendorPoHint" hidden></p>
-      <p class="meta">เลือก PO ที่ตรงกับบิล (เลือกได้หลายใบ) — ดูรายการสินค้าในแต่ละใบด้านล่าง แล้วดึงรายการค้างรับมาตรวจ</p>
-      <div id="openPos" class="list"></div>
-      <div class="bar" style="margin-top:10px">
-        <button type="button" id="btnUsePos" disabled>ดึงรายการจาก PO ที่เลือก</button>
-        <button type="button" class="ghost" id="btnNewProduct">+ เพิ่มสินค้า</button>
-      </div>
-      <details style="margin-top:12px">
-        <summary class="meta" style="cursor:pointer">ตัวเลือก: อ่านหัวบิลจากรูป (ไม่ match สินค้า)</summary>
-        <div class="bar" style="margin-top:8px">
-          <input type="file" id="invoiceFile" accept="image/jpeg,image/png,image/webp"/>
-          <button type="button" class="ghost" id="btnExtract">AI อ่านหัวบิล</button>
+      <div id="poPickBody">
+        <p class="meta" id="vendorPoHint" hidden></p>
+        <p class="meta">เลือก PO ที่ตรงกับบิล (เลือกได้หลายใบ · กลุ่มเจ้าหนี้ที่ใช้ PO ร่วมกันแสดงอัตโนมัติ) — แล้วดึงรายการค้างรับ หรือเพิ่มสินค้านอก PO</p>
+        <div id="openPos" class="list"></div>
+        <div class="bar" style="margin-top:10px">
+          <button type="button" id="btnUsePos" disabled>ดึงรายการจาก PO ที่เลือก</button>
+          <button type="button" class="ghost" id="btnNewProduct">+ เพิ่มสินค้า</button>
         </div>
-        <div id="aiMeta" class="meta"></div>
-      </details>
+        <details style="margin-top:12px">
+          <summary class="meta" style="cursor:pointer">ตัวเลือก: อ่านหัวบิลจากรูป (ไม่ match สินค้า)</summary>
+          <div class="bar" style="margin-top:8px">
+            <input type="file" id="invoiceFile" accept="image/jpeg,image/png,image/webp"/>
+            <button type="button" class="ghost" id="btnExtract">AI อ่านหัวบิล</button>
+          </div>
+          <div id="aiMeta" class="meta"></div>
+        </details>
+      </div>
+      <div id="poPicked" class="recv-summary" hidden>
+        <div class="recv-summary-text" id="poSummary"></div>
+        <button type="button" class="ghost" id="btnEditPo">แก้ไข</button>
+      </div>
     </div>
 
     <dialog id="addProductDlg">
@@ -287,6 +321,11 @@ dialog h3{margin:0 0 10px;font-size:16px}
     <div id="photoOverlay" hidden><img id="photoImg" alt="รูปสินค้า"/></div>
 
     <div class="panel" id="draftPanel" hidden>
+      <div class="recv-step-head">
+        <span class="recv-step-num">3</span>
+        <strong>คีย์สินค้า</strong>
+        <button type="button" class="ghost" id="btnBackToPo">กลับไปเลือก PO</button>
+      </div>
       <div class="bar" style="justify-content:space-between;margin-bottom:8px">
         <strong>ยอดสุทธิ</strong>
         <span id="topNet" style="font-size:20px;font-weight:700">0.00</span>
@@ -634,6 +673,9 @@ const state = {
   acceptRounding: false,
   confirmed: false,
   lineFilter: 'all',
+  /* 1=เลือกเจ้าหนี้ 2=เลือก PO 3=คีย์สินค้า — ย้อนกลับไม่ล้าง draftLines */
+  recvStep: 1,
+  poPulled: false,
 };
 
 function esc(s){
@@ -1099,24 +1141,98 @@ async function loadQueue({page} = {}){
   }
 }
 
-async function loadVendors(){
+let vendorTimer = null;
+async function searchVendors(){
   const q = el('vendorQ').value.trim();
-  const data = await api('/vendors?q=' + encodeURIComponent(q));
-  const box = el('vendorList');
-  box.innerHTML = '';
-  (data.vendors||[]).forEach(v=>{
-    const row = document.createElement('div');
-    row.className = 'row' + (state.vendor && state.vendor.acctno===v.acctno ? ' on' : '');
-    const shared = v.po_shared ? ' · ใช้ PO ร่วมกลุ่ม' : '';
-    row.innerHTML = `<div style="flex:1"><div><strong>${v.name||v.acctno}</strong> <span class="chip">${v.acctno}</span></div>
-      <div class="meta">ค้างรับ ${v.line_count||0} รายการ · ${(v.qty_total||0).toLocaleString('th-TH')} ชิ้น${shared}</div></div>`;
-    row.onclick = ()=> selectVendor(v);
-    box.appendChild(row);
-  });
-  if(!(data.vendors||[]).length) box.innerHTML = '<div class="meta">ไม่พบเจ้าหนี้</div>';
+  const box = el('vendorResults');
+  if(!q){ box.classList.add('hidden'); box.innerHTML = ''; return; }
+  box.classList.remove('hidden');
+  box.innerHTML = '<div class="muted">กำลังค้นหา…</div>';
+  try{
+    const data = await api('/vendors?q=' + encodeURIComponent(q));
+    const rows = data.vendors || [];
+    if(!rows.length){ box.innerHTML = '<div class="muted">ไม่พบเจ้าหนี้</div>'; return; }
+    box.innerHTML = rows.map(v=>{
+      const shared = v.po_shared ? ' · ใช้ PO ร่วมกลุ่ม' : '';
+      const meta = `ค้างรับ ${v.line_count||0} รายการ · ${(v.qty_total||0).toLocaleString('th-TH')} ชิ้น${shared}`;
+      return `<button type="button" data-acct="${esc(v.acctno)}"><strong>${esc(v.acctno)}</strong> — ${esc(v.name||v.acctno)}<div class="meta" style="margin:2px 0 0">${esc(meta)}</div></button>`;
+    }).join('');
+    box.querySelectorAll('button[data-acct]').forEach(btn=>{
+      btn.onclick = ()=>{
+        const v = rows.find(x => String(x.acctno) === String(btn.dataset.acct));
+        if(v) selectVendor(v).catch(e=> showBanner(e.message, true));
+      };
+    });
+  }catch(e){
+    box.innerHTML = `<div class="muted" style="color:var(--bad)">${esc(e.message||String(e))}</div>`;
+  }
+}
+
+function vendorLabel(v){
+  if(!v) return '';
+  return (v.acctno || '') + ' — ' + (v.name || v.acctno || '');
+}
+function poSummaryText(){
+  const pos = [...state.selectedPos].filter(Boolean);
+  const n = state.draftLines.length;
+  if(pos.length){
+    return pos.join(', ') + ' · ' + n.toLocaleString('th-TH') + ' รายการ';
+  }
+  return 'สินค้านอก PO · ' + n.toLocaleString('th-TH') + ' รายการ';
+}
+function syncRecvSteps(){
+  const v = state.vendor;
+  const amend = !!state.amendId;
+  const step = amend ? 3 : (state.recvStep || 1);
+  const vendorCollapsed = !!v && step > 1;
+  el('vendorPickBody').hidden = vendorCollapsed;
+  el('vendorPicked').hidden = !vendorCollapsed;
+  const cancelVend = el('btnCancelEditVendor');
+  if(cancelVend) cancelVend.hidden = vendorCollapsed || !v || amend;
+  if(v){
+    el('vendorSummary').textContent = vendorLabel(v);
+    el('vendorTitle').textContent = (v.name||v.acctno) + ' (' + v.acctno + ')';
+  }else{
+    el('vendorSummary').textContent = '';
+    el('vendorTitle').textContent = '';
+  }
+  el('stepVendor').classList.toggle('done', vendorCollapsed);
+  /* ขั้น 1 ขณะเปลี่ยนเจ้าหนี้ — ซ่อน PO/คีย์ชั่วคราว (ข้อมูลใน state ยังอยู่) */
+  el('openPanel').hidden = !v || amend || step < 2;
+  if(v && !amend && step >= 2){
+    const poCollapsed = step > 2 && state.poPulled;
+    el('poPickBody').hidden = poCollapsed;
+    el('poPicked').hidden = !poCollapsed;
+    el('btnReloadPos').hidden = poCollapsed;
+    const resumeKey = el('btnResumeKeying');
+    if(resumeKey) resumeKey.hidden = poCollapsed || !state.draftLines.length;
+    if(poCollapsed) el('poSummary').textContent = poSummaryText();
+    el('openPanel').classList.toggle('done', poCollapsed);
+  }else{
+    el('openPanel').classList.remove('done');
+    const resumeKey = el('btnResumeKeying');
+    if(resumeKey) resumeKey.hidden = true;
+  }
+  const showDraft = amend || step >= 3;
+  el('draftPanel').hidden = !showDraft;
+  const backBtn = el('btnBackToPo');
+  if(backBtn) backBtn.hidden = amend || !v;
 }
 
 async function selectVendor(v){
+  const prev = state.vendor;
+  const same = prev && String(prev.acctno) === String(v.acctno);
+  if(!same && (state.draftLines.length || state.receiptId) && !state.confirmed){
+    if(!window.confirm('เปลี่ยนเจ้าหนี้จะล้างรายการที่คีย์ไว้และ PO ที่เลือก — ต้องการดำเนินการต่อหรือไม่?')) return;
+  }
+  el('vendorResults').classList.add('hidden');
+  el('vendorQ').value = '';
+  if(same){
+    state.recvStep = Math.max(state.recvStep || 1, 2);
+    syncRecvSteps();
+    if(!state.openPos.length) await loadOpenPos();
+    return;
+  }
   state.vendor = v;
   state.selectedPos = new Set();
   state.openPos = [];
@@ -1125,17 +1241,38 @@ async function selectVendor(v){
   state.receiptId = null;
   state.extractionId = null;
   state.pimasBillno = null;
+  state.poPulled = false;
+  state.recvStep = 2;
   resetConfirmedState();
   resetBillFields();
-  el('vendorTitle').textContent = (v.name||v.acctno) + ' (' + v.acctno + ')';
   const hint = el('vendorPoHint');
   if(hint){ hint.hidden = true; hint.textContent = ''; }
-  el('openPanel').hidden = false;
-  el('draftPanel').hidden = true;
   el('aiMeta').textContent = '';
+  syncRecvSteps();
   loadVendorVatPref(v.acctno);
   await loadOpenPos();
-  await loadVendors();
+}
+
+function beginEditVendor(){
+  if(state.amendId) return;
+  state.recvStep = 1;
+  el('vendorQ').value = '';
+  el('vendorResults').classList.add('hidden');
+  syncRecvSteps();
+  setTimeout(()=>{ try{ el('vendorQ').focus(); }catch(_){} }, 0);
+}
+function cancelEditVendor(){
+  if(!state.vendor || state.amendId) return;
+  el('vendorResults').classList.add('hidden');
+  el('vendorQ').value = '';
+  state.recvStep = state.poPulled && state.draftLines.length ? 3 : 2;
+  syncRecvSteps();
+  if(state.recvStep === 3) openDraft();
+}
+function beginEditPo(){
+  if(state.amendId || !state.vendor) return;
+  state.recvStep = 2;
+  syncRecvSteps();
 }
 
 function resetBillFields(){
@@ -1306,6 +1443,7 @@ async function useSelectedPos(){
       showBanner('PO ที่เลือกไม่มีรายการค้างรับ', true);
       return;
     }
+    state.poPulled = true;
     openDraft();
     showBanner('ดึง ' + state.draftLines.length + ' รายการจาก ' + state.selectedPos.size + ' PO — คีย์ราคาตามบิลแล้วยืนยัน');
   }catch(e){ showBanner(e.message||String(e), true); }
@@ -1661,7 +1799,13 @@ async function saveEditProduct(){
 }
 
 function openDraft(){
-  el('draftPanel').hidden = false;
+  state.recvStep = 3;
+  if(state.selectedPos.size || state.draftLines.some(ln => ln.iclow_id && !ln.manual)){
+    state.poPulled = true;
+  }else if(state.draftLines.length){
+    state.poPulled = true; /* สินค้านอก PO — ย่อขั้นเลือก PO เป็นสรุป */
+  }
+  syncRecvSteps();
   el('draftResult').textContent = '';
   el('draftErr').hidden = true;
   if(!el('receiveDate').value) el('receiveDate').value = todayDmy();
@@ -2355,7 +2499,12 @@ function syncAmendMode(){
   ['btnConfirm','btnSaveDraft','btnCancelBill'].forEach(id=> el(id).hidden = on);
   el('btnAmend').hidden = !on;
   el('btnCancelAmend').hidden = !on;
-  if(on){ el('openPanel').hidden = true; el('btnToStickers').hidden = true; }
+  if(on){
+    el('btnToStickers').hidden = true;
+    state.recvStep = 3;
+    state.poPulled = true;
+  }
+  syncRecvSteps();
 }
 function lineFromReceipt(r, ln){
   const hasInc = ln.entry_total_inc_vat != null, hasEx = ln.entry_total_ex_vat != null;
@@ -2414,7 +2563,8 @@ async function resumeEditing(receiptId){
   state.receiptId = r.receipt_id;
   state.pimasBillno = r.pimas_billno || null;
   state.extractionId = r.extraction_id || null;
-  el('vendorTitle').textContent = (state.vendor.name||'') + ' (' + state.vendor.acctno + ')';
+  state.recvStep = 3;
+  state.poPulled = true;
   el('amendBill').textContent = histBillNo(r) || r.short_id || '';
   el('amendReason').value = r.unlock_reason || '';
   el('docType').value = (r.doc_type === 'non_vat' || r.vat_mode === 'non_vat') ? 'non_vat' : (r.doc_type === 'delivery_note' ? 'delivery_note' : 'tax_invoice');
@@ -2436,6 +2586,7 @@ async function resumeEditing(receiptId){
   el('billNet').value = r.bill_net != null ? fmtMoneyIn(r.bill_net) : '';
   state.acceptRounding = Number(r.net_adjust||0) !== 0;
   state.draftLines = (r.lines||[]).map(ln => lineFromReceipt(r, ln));
+  state.selectedPos = new Set(state.draftLines.map(ln => String(ln.po_docno||'').trim()).filter(Boolean));
   assignPoSeq();
   state.confirmed = false;
   state.lineFilter = 'all';
@@ -2657,16 +2808,19 @@ function resetToVendorSelect(){
   state.pimasBillno = null;
   state.acceptRounding = false;
   state.lineFilter = 'all';
+  state.recvStep = 1;
+  state.poPulled = false;
   lastCalc = null;
   resetConfirmedState();
   resetBillFields();
-  syncAmendMode();
   el('draftErr').hidden = true;
-  el('draftPanel').hidden = true;
-  el('openPanel').hidden = true;
   el('aiMeta').textContent = '';
   el('invoiceFile').value = '';
-  loadVendors().catch(e=> showBanner(e.message, true));
+  el('vendorQ').value = '';
+  el('vendorResults').classList.add('hidden');
+  el('vendorResults').innerHTML = '';
+  syncAmendMode();
+  syncRecvSteps();
 }
 
 async function cancelBill(){
@@ -3520,7 +3674,8 @@ async function resumeDraft(receiptId){
   state.amendId = null;
   state.pimasBillno = null;
   state.confirmed = false;
-  el('vendorTitle').textContent = (state.vendor.name||'') + ' (' + state.vendor.acctno + ')';
+  state.recvStep = 3;
+  state.poPulled = true;
   el('docType').value = (r.doc_type === 'non_vat' || r.vat_mode === 'non_vat') ? 'non_vat' : (r.doc_type === 'delivery_note' ? 'delivery_note' : 'tax_invoice');
   el('priceBasis').value = r.vat_mode === 'exclusive' ? 'exclusive' : 'inclusive';
   setVendorBillno(r.vendor_billno || '');
@@ -3540,6 +3695,7 @@ async function resumeDraft(receiptId){
   el('billNet').value = r.bill_net != null ? fmtMoneyIn(r.bill_net) : '';
   state.acceptRounding = Number(r.net_adjust||0) !== 0;
   state.draftLines = (r.lines||[]).map(ln => lineFromReceipt(r, ln));
+  state.selectedPos = new Set(state.draftLines.map(ln => String(ln.po_docno||'').trim()).filter(Boolean));
   assignPoSeq();
   state.lineFilter = 'all';
   el('btnConfirm').disabled = false; el('btnSaveDraft').disabled = false; el('btnCancelBill').disabled = false;
@@ -3548,6 +3704,7 @@ async function resumeDraft(receiptId){
   el('historyDlg').close();
   setTab('receive');
   openDraft();
+  loadOpenPos().catch(()=>{});
   showBanner('เปิดบิลร่าง ' + (r.short_id || '') + ' แล้ว — ตรวจรายการแล้วกดยืนยันรับเข้าได้');
 }
 
@@ -3638,8 +3795,26 @@ async function openHistoryDetail(r){
   el('historyDlg').showModal();
 }
 
-el('btnVendors').onclick = ()=> loadVendors().catch(e=> showBanner(e.message, true));
-el('vendorQ').addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); el('btnVendors').click(); }});
+el('vendorQ').addEventListener('input', ()=>{
+  clearTimeout(vendorTimer);
+  vendorTimer = setTimeout(()=> searchVendors().catch(e=> showBanner(e.message, true)), 280);
+});
+el('vendorQ').addEventListener('keydown', e=>{
+  if(e.key==='Enter'){ e.preventDefault(); clearTimeout(vendorTimer); searchVendors().catch(err=> showBanner(err.message, true)); }
+  if(e.key==='Escape'){ el('vendorResults').classList.add('hidden'); }
+});
+document.addEventListener('click', (e)=>{
+  if(!e.target.closest || !e.target.closest('.combo')) el('vendorResults').classList.add('hidden');
+});
+el('btnEditVendor').onclick = ()=> beginEditVendor();
+el('btnCancelEditVendor').onclick = ()=> cancelEditVendor();
+el('btnEditPo').onclick = ()=> beginEditPo();
+el('btnBackToPo').onclick = ()=> beginEditPo();
+el('btnResumeKeying').onclick = ()=>{
+  if(!state.draftLines.length){ showBanner('ยังไม่มีรายการคีย์ไว้ — ดึงจาก PO หรือเพิ่มสินค้าก่อน', true); return; }
+  state.poPulled = true;
+  openDraft();
+};
 el('btnReloadPos').onclick = ()=> loadOpenPos().catch(e=> showBanner(e.message, true));
 el('btnUsePos').onclick = ()=> useSelectedPos();
 el('btnNewProduct').onclick = ()=> openAddProductDlg();
@@ -3761,7 +3936,7 @@ el('btnConfirm').addEventListener('click', ()=> setTimeout(loadStatusBar, 800));
       .then(r=>r.ok?r.json():null)
       .then(v=>{ if(v && v.version) el('prnHelperVer').textContent = '· v'+v.version; })
       .catch(()=>{});
-    await loadVendors();
+    syncRecvSteps();
   }catch(e){ showBanner(e.message || String(e), true); }
 })();
 </script>
