@@ -16,8 +16,12 @@ from src.hq_receive.legacy_text import (
     ACCTNAME_LEN,
     SALE_LEN,
     clean_text,
+    clean_vendor_billno,
+    format_pimas_remarks,
     legacy_staff_name,
+    parse_internal_docno_from_remarks,
     rcvdno_for_billno,
+    seq_from_prefixed_docno,
 )
 from src.hq_receive.rules import credit_note_lines, qty_tolerance, resolve_line_mtp
 from src.transfer.writers._engine import (
@@ -113,8 +117,10 @@ def plan_return_credit_note(
 def fetch_pimas_sale(cn_billno: str) -> str:
     """Best-effort read of PIMAS.SALE for a KCCN/7KCCN (print issuer fallback).
 
-    Returns empty string when the bill is missing or PARTS9 is unreachable.
-    Never raises — print sheets must still render without MSSQL.
+    Looks up by current ``BILLNO`` first, then by leading internal id in
+    ``REMARKS`` (after vendor CN replaced ``BILLNO``). Returns empty string when
+    the bill is missing or PARTS9 is unreachable. Never raises — print sheets
+    must still render without MSSQL.
     """
     billno = str(cn_billno or "").strip()
     if not billno:
@@ -132,31 +138,51 @@ def fetch_pimas_sale(cn_billno: str) -> str:
                 ),
                 {"b": billno},
             ).mappings().first()
+            if not row:
+                row = conn.execute(
+                    text(
+                        """
+                        SELECT TOP 1 LTRIM(RTRIM(COALESCE(SALE,''))) AS SALE
+                        FROM dbo.PIMAS WITH (NOLOCK)
+                        WHERE LTRIM(RTRIM(COALESCE(REMARKS,''))) LIKE :pfx
+                        ORDER BY BILLDATE DESC, BILLNO DESC
+                        """
+                    ),
+                    {"pfx": billno + "%"},
+                ).mappings().first()
     except Exception:  # noqa: BLE001 - print must not fail on lookup
         logger.exception("fetch_pimas_sale failed for %s", billno)
         return ""
     return str((row or {}).get("SALE") or "").strip()
 
 
-def next_cn_billno(conn, *, is_vat: bool, when: datetime | date | None = None) -> str:
-    when = when or datetime.now()
-    prefix = cn_prefix(is_vat=is_vat, when=when)
-    row = conn.execute(
+def _max_seq_for_cn_prefix(conn, prefix: str) -> int:
+    """Highest sequence for ``prefix`` from BILLNO or REMARKS (after BILLNO rename)."""
+    rows = conn.execute(
         text(
             """
-            SELECT MAX(LTRIM(RTRIM(BILLNO))) AS BILLNO
+            SELECT LTRIM(RTRIM(BILLNO)) AS BILLNO,
+                   LTRIM(RTRIM(COALESCE(REMARKS,''))) AS REMARKS
             FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
             WHERE LTRIM(RTRIM(BILLNO)) LIKE :pfx
+               OR LTRIM(RTRIM(COALESCE(REMARKS,''))) LIKE :pfx
             """
         ),
         {"pfx": prefix + "%"},
-    ).mappings().first()
-    last = str((row or {}).get("BILLNO") or "").strip()
+    ).mappings().all()
     seq = 0
-    if last.startswith(prefix):
-        tail = last[len(prefix) :]
-        if tail.isdigit():
-            seq = int(tail)
+    for row in rows or ():
+        for raw in (row.get("BILLNO"), parse_internal_docno_from_remarks(row.get("REMARKS"))):
+            n = seq_from_prefixed_docno(raw, prefix)
+            if n is not None and n > seq:
+                seq = n
+    return seq
+
+
+def next_cn_billno(conn, *, is_vat: bool, when: datetime | date | None = None) -> str:
+    when = when or datetime.now()
+    prefix = cn_prefix(is_vat=is_vat, when=when)
+    seq = _max_seq_for_cn_prefix(conn, prefix)
     return format_cn(seq + 1, is_vat=is_vat, when=when)
 
 
@@ -207,7 +233,10 @@ def insert_credit_note(
     tax = float(plan["tax"])
     after = float(plan["aftertax"])
     source = str(plan.get("source_pimas_billno") or "")[:15]
-    remarks = (str(billdate.strftime("%d/%m/%y"))[:30])
+    # Stamp internal KCCN/7KCCN into REMARKS (like purchase KBN) so BILLNO can
+    # later become the vendor CN number without losing the KCW track. NOTENO
+    # stays null for pay-notes.
+    remarks = format_pimas_remarks(billno, billdate)
     jourmode = "1" if is_vat else "2"
     vat_flag = 7.0 if is_vat else 0.0
 
@@ -499,45 +528,117 @@ def stamp_vendor_cn_doc(
     cn_billno: str,
     vendor_cn_no: str,
     vendor_cn_date: date | datetime | None,
-) -> None:
-    """Fill real vendor credit-note number/date onto a temp 7KCCN bill."""
-    billno = str(cn_billno or "").strip()
-    note = str(vendor_cn_no or "").strip()[:15]
-    if not billno:
+) -> str:
+    """Replace temp KCCN/7KCCN ``BILLNO`` with the vendor CN number.
+
+    Keeps the internal KCW id in ``PIMAS.REMARKS`` (same pattern as purchase
+    KBN). Does **not** write ``NOTENO``/``NOTEDATE`` — those belong to
+    pay-notes. Overlay keeps ``cn_billno`` as the internal id and stores the
+    vendor number in ``vendor_cn_no``. ``vendor_cn_date`` is overlay-only here.
+
+    Returns the PARTS9 ``BILLNO`` after the update (truncated vendor CN).
+    """
+    internal = str(cn_billno or "").strip()
+    new_billno = clean_vendor_billno(vendor_cn_no)
+    if not internal:
         raise HqReceiveError("missing_cn", "ไม่พบเลขใบลดหนี้")
-    if not note:
+    if not new_billno:
         raise HqReceiveError("missing_vendor_cn", "กรอกเลขที่ใบลดหนี้จากเจ้าหนี้")
-    notedate = None
-    if vendor_cn_date:
-        if isinstance(vendor_cn_date, datetime):
-            notedate = vendor_cn_date
-        elif isinstance(vendor_cn_date, date):
-            notedate = datetime(vendor_cn_date.year, vendor_cn_date.month, vendor_cn_date.day)
-        else:
-            raw = str(vendor_cn_date)[:10]
-            notedate = datetime.strptime(raw, "%Y-%m-%d")
+    # vendor_cn_date is stored on the overlay only (complete_credit_note).
+    _ = vendor_cn_date
+
     row = conn.execute(
         text(
             """
-            SELECT LTRIM(RTRIM(BILLNO)) AS BILLNO, CANCELED
+            SELECT LTRIM(RTRIM(BILLNO)) AS BILLNO,
+                   LTRIM(RTRIM(COALESCE(REMARKS,''))) AS REMARKS,
+                   BILLDATE,
+                   CANCELED
             FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
             WHERE LTRIM(RTRIM(BILLNO)) = :b
             """
         ),
-        {"b": billno},
+        {"b": internal},
     ).mappings().first()
     if not row:
-        raise HqReceiveError("cn_not_found", f"ไม่พบใบลดหนี้ {billno} ใน PARTS9")
+        # Already renamed: find via leading REMARKS stamp.
+        row = conn.execute(
+            text(
+                """
+                SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO,
+                       LTRIM(RTRIM(COALESCE(REMARKS,''))) AS REMARKS,
+                       BILLDATE,
+                       CANCELED
+                FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
+                WHERE LTRIM(RTRIM(COALESCE(REMARKS,''))) LIKE :pfx
+                ORDER BY BILLDATE DESC, BILLNO DESC
+                """
+            ),
+            {"pfx": internal + "%"},
+        ).mappings().first()
+    if not row:
+        raise HqReceiveError("cn_not_found", f"ไม่พบใบลดหนี้ {internal} ใน PARTS9")
     if str(row.get("CANCELED") or "").strip().upper() == "Y":
-        raise HqReceiveError("cn_canceled", f"ใบลดหนี้ {billno} ถูกยกเลิกแล้ว")
-    conn.execute(
+        raise HqReceiveError("cn_canceled", f"ใบลดหนี้ {internal} ถูกยกเลิกแล้ว")
+
+    old_billno = str(row.get("BILLNO") or "").strip()
+    stamped = parse_internal_docno_from_remarks(row.get("REMARKS")) or internal
+    remarks = format_pimas_remarks(stamped, row.get("BILLDATE"))
+
+    if old_billno.upper() == new_billno.upper():
+        conn.execute(
+            text(
+                """
+                UPDATE dbo.PIMAS
+                SET REMARKS = :remarks
+                WHERE LTRIM(RTRIM(BILLNO)) = :b
+                """
+            ),
+            {"remarks": remarks, "b": old_billno},
+        )
+        return old_billno
+
+    clash = conn.execute(
         text(
             """
-            UPDATE dbo.PIMAS
-            SET NOTENO = :noteno,
-                NOTEDATE = :notedate
+            SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO
+            FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
             WHERE LTRIM(RTRIM(BILLNO)) = :b
             """
         ),
-        {"noteno": note, "notedate": notedate, "b": billno},
+        {"b": new_billno},
+    ).mappings().first()
+    if clash:
+        raise HqReceiveError(
+            "duplicate_vendor_cn",
+            f"เลขที่ใบลดหนี้เจ้าหนี้ {new_billno} มีในระบบเก่าแล้ว",
+        )
+
+    # Rename PIDET first (FK-style BILLNO link), then PIMAS. Never touch NOTENO.
+    conn.execute(
+        text(
+            """
+            UPDATE dbo.PIDET
+            SET BILLNO = :new_bn
+            WHERE LTRIM(RTRIM(BILLNO)) = :old_bn
+            """
+        ),
+        {"new_bn": new_billno, "old_bn": old_billno},
     )
+    res = conn.execute(
+        text(
+            """
+            UPDATE dbo.PIMAS
+            SET BILLNO = :new_bn,
+                REMARKS = :remarks
+            WHERE LTRIM(RTRIM(BILLNO)) = :old_bn
+            """
+        ),
+        {"new_bn": new_billno, "remarks": remarks, "old_bn": old_billno},
+    )
+    if res.rowcount != 1:
+        raise HqReceiveError(
+            "cn_rename_failed",
+            f"เปลี่ยนเลขที่ใบลดหนี้ {old_billno} → {new_billno} ไม่สำเร็จ",
+        )
+    return new_billno

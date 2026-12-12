@@ -29,9 +29,18 @@ RCVDNO_LEN = 12
 # dbo.PIMAS.REMARKS nvarchar(60) → 30 UTF-16 chars.
 REMARKS_LEN = 30
 
-# Overlay KCW id stamped at the start of PIMAS.REMARKS (KBN… or legacy BN…).
+# Overlay KCW purchase id stamped at the start of PIMAS.REMARKS (KBN… or legacy BN…).
 _KCW_BILLNO_RE = re.compile(r"^(KBN|BN)(\d{9})$", re.IGNORECASE)
 _KCW_IN_REMARKS_RE = re.compile(r"^(KBN|BN)(\d{9})\b", re.IGNORECASE)
+# Return/claim internal docnos: KCCN6912-001 / 7KCWN6912-003 / KCDN6912-010 …
+_RETURN_CLAIM_DOC_RE = re.compile(
+    r"^((?:7)?KC(?:CN|WN|DN)\d{4}-\d{3})$",
+    re.IGNORECASE,
+)
+_RETURN_CLAIM_IN_REMARKS_RE = re.compile(
+    r"^((?:7)?KC(?:CN|WN|DN)\d{4}-\d{3})\b",
+    re.IGNORECASE,
+)
 
 
 def rcvdno_for_billno(billno: object) -> str:
@@ -52,13 +61,39 @@ def normalize_kcw_billno(value: object) -> str | None:
     return f"{m.group(1).upper()}{m.group(2)}"
 
 
+def normalize_return_claim_docno(value: object) -> str | None:
+    """Return ``KCCN…`` / ``KCWN…`` / ``KCDN…`` (optional ``7`` prefix), or None."""
+    raw = str(value or "").strip()
+    m = _RETURN_CLAIM_DOC_RE.match(raw)
+    if not m:
+        return None
+    return m.group(1).upper()
+
+
+def normalize_internal_docno(value: object) -> str | None:
+    """Purchase KBN/BN or return/claim KCCN/KCWN/KCDN internal id."""
+    return normalize_kcw_billno(value) or normalize_return_claim_docno(value)
+
+
 def parse_kbn_from_remarks(remarks: object) -> str | None:
-    """Leading KCW id in ``PIMAS.REMARKS``, if present."""
+    """Leading purchase KCW id in ``PIMAS.REMARKS``, if present."""
     raw = str(remarks or "").strip()
     m = _KCW_IN_REMARKS_RE.match(raw)
     if not m:
         return None
     return f"{m.group(1).upper()}{m.group(2)}"
+
+
+def parse_internal_docno_from_remarks(remarks: object) -> str | None:
+    """Leading internal id in ``PIMAS.REMARKS`` (KBN/BN or KCCN/KCWN/KCDN)."""
+    raw = str(remarks or "").strip()
+    kbn = parse_kbn_from_remarks(raw)
+    if kbn:
+        return kbn
+    m = _RETURN_CLAIM_IN_REMARKS_RE.match(raw)
+    if not m:
+        return None
+    return m.group(1).upper()
 
 
 def remarks_date_str(value: object = None, *, fallback: date | datetime | None = None) -> str:
@@ -89,8 +124,13 @@ def remarks_date_str(value: object = None, *, fallback: date | datetime | None =
 
 
 def format_pimas_remarks(kcw_billno: object, receive_date: object = None) -> str:
-    """``KBN691200001 12/12/69`` for ``PIMAS.REMARKS`` (max 30 chars)."""
-    kcw = normalize_kcw_billno(kcw_billno) or str(kcw_billno or "").strip().upper()
+    """``KBN691200001 12/12/69`` or ``KCCN6912-001 12/12/69`` for ``PIMAS.REMARKS``.
+
+    Max 30 UTF-16 chars. Used for purchase KBN and return/claim KCCN/KCWN/KCDN
+    so PARTS9 keeps the internal id after ``BILLNO`` is later replaced by the
+    vendor document number. ``NOTENO`` stays free for pay-notes.
+    """
+    kcw = normalize_internal_docno(kcw_billno) or str(kcw_billno or "").strip().upper()
     if not kcw:
         return clean_text(remarks_date_str(receive_date), REMARKS_LEN)
     return clean_text(f"{kcw} {remarks_date_str(receive_date)}", REMARKS_LEN)
@@ -101,15 +141,29 @@ def classify_remarks_stamp(*, kcw_billno: object, current_remarks: object) -> st
 
     Returns ``plan``, ``skip_same``, or ``conflict``.
     """
-    want = normalize_kcw_billno(kcw_billno)
+    want = normalize_internal_docno(kcw_billno)
     if not want:
         return "conflict"
-    have = parse_kbn_from_remarks(current_remarks)
+    have = parse_internal_docno_from_remarks(current_remarks)
     if have is None:
         return "plan"
     if have == want:
         return "skip_same"
     return "conflict"
+
+
+def seq_from_prefixed_docno(docno: object, prefix: str) -> int | None:
+    """Trailing integer sequence after ``prefix`` (e.g. ``KCCN6912-`` → ``001``)."""
+    raw = str(docno or "").strip()
+    pfx = str(prefix or "")
+    if not raw or not pfx:
+        return None
+    if not raw.upper().startswith(pfx.upper()):
+        return None
+    tail = raw[len(pfx) :]
+    if tail.isdigit():
+        return int(tail)
+    return None
 
 
 def clean_text(value: object, max_len: int) -> str:
