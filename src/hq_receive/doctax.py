@@ -326,11 +326,8 @@ def _enrich_queue_item(it: dict[str, Any]) -> dict[str, Any]:
         detail = str(p) if p else ""
         status_label = "อื่น ๆ" if work == "open" else "ดำเนินการแล้ว"
 
-    company = vendor
-    if vendor_acctno and vendor and vendor_acctno not in vendor:
-        company = f"{vendor_acctno} · {vendor}"
-    elif vendor_acctno and not vendor:
-        company = vendor_acctno
+    # Queue "บริษัท" column: creditor code only (e.g. 7SCG) — keep rows compact on mobile.
+    company = vendor_acctno or vendor
 
     out = dict(it)
     out["status"] = work
