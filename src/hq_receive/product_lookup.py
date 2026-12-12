@@ -109,3 +109,30 @@ def create_payload(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
     except ExplorerWriteError as exc:
         raise HqReceiveError(exc.code, exc.message) from exc
     return {"product": product, "bcode": product.get("bcode")}
+
+
+def update_payload(
+    bcode: str, payload: dict[str, Any], *, actor: str, site: str = "hq"
+) -> dict[str, Any]:
+    """Save จัดการสินค้า through the same writer as PARTS9 explorer (prices / note / extras)."""
+    from src.parts9_explorer.writes import ExplorerWriteError, update_product_from_explorer
+
+    fields = dict(payload)
+    fields.pop("site", None)
+    try:
+        product = update_product_from_explorer(
+            bcode, fields, site=site or "hq", actor=actor
+        )
+    except ExplorerWriteError as exc:
+        raise HqReceiveError(exc.code, exc.message) from exc
+    return {"product": product}
+
+
+def qtymin_payload(bcode: str, qtymin: Any, *, site: str = "hq") -> dict[str, Any]:
+    """Per-site L (QTYMIN), same endpoint shape as PARTS9 explorer."""
+    from src.parts9_explorer.writes import ExplorerWriteError, update_qtymin_from_explorer
+
+    try:
+        return update_qtymin_from_explorer(bcode, qtymin, site=site or "hq")
+    except ExplorerWriteError as exc:
+        raise HqReceiveError(exc.code, exc.message) from exc

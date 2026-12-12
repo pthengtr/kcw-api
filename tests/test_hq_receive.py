@@ -205,7 +205,7 @@ def test_ui_po_first_and_typed_cost():
     assert "/open-pos" in html
     assert "/products" in html
     assert "renderPoLines" in html
-    assert "แก้ไขข้อมูลสินค้า" in html
+    assert "จัดการสินค้า" in html
     assert "PUT" in html and "/products/" in html
 
 
@@ -228,6 +228,24 @@ def test_ui_add_product_uses_shared_parts9_form():
     assert "ทุนล่าสุด" in html
     assert "ผูก PO" in html and "เพิ่มโดยไม่ผูก PO" in html
     assert "const kept = state.draftLines.filter(l => l.manual)" in html
+
+
+def test_ui_edit_product_uses_shared_parts9_manage_form():
+    html = page(user_name="tester", write_enabled=True)
+    # Edit opens the central product form (same as PARTS9 จัดการสินค้า), not a private field grid.
+    assert "productFormHtml('ep', {mode:'edit'})" in html
+    assert "function pfValuesForEdit" in html
+    assert "body.extra_numbers" in html and "body.remarks" in html
+    assert "body['price'+n] = null" in html
+    assert "/qtymin" in html
+    # Saving must not rewrite bill qty / bill_price / discount / po_cost.
+    assert "Do not touch po_cost" in html
+    save_fn = html.split("async function saveEditProduct()")[1].split("function openDraft()")[0]
+    assert "ln.bill_price =" not in save_fn
+    assert "ln.po_cost =" not in save_fn
+    assert "ln.bill_qty =" not in save_fn
+    assert "ln.received_qty =" not in save_fn
+    assert "epDescr" not in html  # old private edit form removed
 
 
 def test_product_search_decorates_hits_with_vendor_open_po_lines(monkeypatch):
@@ -302,6 +320,39 @@ def test_create_payload_uses_explorer_auto_numbering(monkeypatch):
         pl.create_payload({"descr": "x"}, actor="t")
     except HqReceiveError as exc:
         assert exc.code == "missing_category"
+    else:
+        raise AssertionError("expected HqReceiveError")
+
+
+def test_update_payload_uses_explorer_writer(monkeypatch):
+    from src.hq_receive import product_lookup as pl
+    from src.parts9_explorer.writes import ExplorerWriteError
+
+    got = {}
+
+    def fake_update(bcode, fields, *, site, actor=""):
+        got.update(bcode=bcode, site=site, actor=actor, **fields)
+        return {"bcode": bcode, "descr": fields.get("descr"), "price2": fields.get("price2")}
+
+    monkeypatch.setattr("src.parts9_explorer.writes.update_product_from_explorer", fake_update)
+    out = pl.update_payload(
+        "07000001",
+        {"descr": "n", "price2": 12.5, "remarks": "note", "extra_numbers": ["X1"]},
+        actor="tester",
+        site="hq",
+    )
+    assert out["product"]["bcode"] == "07000001"
+    assert got["price2"] == 12.5 and got["remarks"] == "note" and got["extra_numbers"] == ["X1"]
+    assert got["actor"] == "tester" and got["site"] == "hq"
+
+    def bad(bcode, fields, *, site, actor=""):
+        raise ExplorerWriteError("nothing_to_update", "ไม่มีฟิลด์")
+
+    monkeypatch.setattr("src.parts9_explorer.writes.update_product_from_explorer", bad)
+    try:
+        pl.update_payload("07000001", {"descr": "x"}, actor="t")
+    except HqReceiveError as exc:
+        assert exc.code == "nothing_to_update"
     else:
         raise AssertionError("expected HqReceiveError")
 
