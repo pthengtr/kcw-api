@@ -110,7 +110,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
 .hit{display:grid;gap:6px}
 .hit .acts{display:flex;gap:6px;flex-wrap:wrap}
 .hit .acts button{padding:6px 10px;font-size:12px}
-#addProductDlg,#newProductDlg{max-width:40rem;max-height:92vh;overflow:auto}
+#addProductDlg,#newProductDlg,#editProductDlg{max-width:40rem;max-height:92vh;overflow:auto}
 /* central PARTS9 product form (shared with the explorer) */
 .edit-grid{display:grid;gap:.45rem;grid-template-columns:1fr}
 @media (min-width:560px){.edit-grid{grid-template-columns:1fr 1fr}}
@@ -274,24 +274,14 @@ dialog h3{margin:0 0 10px;font-size:16px}
     </dialog>
 
     <dialog id="editProductDlg">
-      <h3>แก้ไขข้อมูลสินค้า</h3>
-      <p class="meta" id="epBcodeLabel" style="margin:0 0 8px"></p>
-      <div class="grid">
-        <label class="field" style="grid-column:1/-1"><span>ชื่อสินค้า *</span><input id="epDescr"/></label>
-        <label class="field"><span>ยี่ห้อ</span><input id="epBrand"/></label>
-        <label class="field"><span>รุ่น</span><input id="epModel"/></label>
-        <label class="field"><span>เบอร์แท้</span><input id="epPcode"/></label>
-        <label class="field"><span>เบอร์โรงงาน</span><input id="epMcode"/></label>
-        <label class="field"><span>ที่เก็บ</span><input id="epLoc1"/></label>
-        <label class="field"><span>รหัสคุม</span><input id="epCode1" maxlength="1"/></label>
-        <label class="field"><span>ราคา</span><input id="epPrice" inputmode="decimal"/></label>
-        <label class="field"><span>ค่า</span><input id="epCost" inputmode="decimal"/></label>
-      </div>
-      <div id="epErr" class="err" hidden></div>
+      <h3>จัดการสินค้า</h3>
+      <p class="meta" id="epHint" style="margin:0 0 8px">แก้ไขข้อมูลสินค้าชุดเดียวกับค้นหา PARTS9 — ไม่กระทบจำนวนรับเข้า / ราคาในบิล / ส่วนลด / ยอดบิลที่กำลังคีย์</p>
+      <div id="epHost"></div>
       <div class="bar" style="margin-top:12px">
-        <button type="button" id="btnSaveProduct">บันทึก</button>
-        <button type="button" class="ghost" id="btnCancelEditProduct">ยกเลิก</button>
+        <button type="button" id="btnSaveProduct">บันทึกข้อมูล</button>
+        <button type="button" class="ghost" id="btnCancelEditProduct">ปิด</button>
       </div>
+      <div class="edit-msg" id="epMsg"></div>
     </dialog>
 
     <div id="photoOverlay" hidden><img id="photoImg" alt="รูปสินค้า"/></div>
@@ -627,6 +617,7 @@ const state = {
   stickerJobsAll: [],
   stickerPendingSel: [],
   editIdx: null,
+  editProduct: null,
   addHits: [],
   acceptRounding: false,
   confirmed: false,
@@ -1498,63 +1489,123 @@ async function createNewProduct(){
   }
 }
 
-function openEditProduct(idx){
+/* Same shape as PARTS9 จัดการสินค้า fill — kept here because product_form.py hosts create helpers only. */
+function pfValuesForEdit(p){
+  const pr = p.prices || {};
+  const v = {
+    bcode: p.bcode, category: (String(p.bcode || '').match(/^\d{2}/) || [''])[0], ui: p.ui1 || '',
+    descr: p.descr, model: p.model, brand: p.brand, pcode: p.pcode, mcode: p.mcode,
+    vendor: p.vendor, code1: p.code1, cost: CAN_SEE_COST ? p.costlast : '',
+    price1: pr.PRICE1, location1: p.location1, qtymin: p.qtymin,
+    remarks: p.remarks_text || '', extra_numbers: (p.extra_numbers || []).filter(Boolean),
+  };
+  for(let n = 2; n <= 5; n++) v['price'+n] = pr['PRICE'+n];
+  return v;
+}
+function closeEditProductDlg(){
+  if(el('editProductDlg').open) el('editProductDlg').close();
+  state.editIdx = null;
+  state.editProduct = null;
+}
+async function openEditProduct(idx){
   const ln = state.draftLines[idx];
   if(!ln || !ln.bcode){ showBanner('ไม่มีรหัสสินค้า', true); return; }
   state.editIdx = idx;
-  el('epErr').hidden = true;
-  el('epBcodeLabel').textContent = 'รหัส ' + ln.bcode;
-  el('epDescr').value = ln.descr || '';
-  el('epBrand').value = ln.brand || '';
-  el('epModel').value = ln.model || '';
-  el('epPcode').value = ln.pcode || '';
-  el('epMcode').value = ln.mcode || '';
-  el('epLoc1').value = ln.location1 || '';
-  el('epCode1').value = ln.code1 || '';
-  el('epPrice').value = ln.price1 != null && ln.price1 !== '' ? String(ln.price1) : '';
-  el('epCost').value = ln.cost != null && ln.cost !== '' ? String(ln.cost) : '';
-  el('editProductDlg').showModal();
+  setEditMsg('epMsg', 'กำลังโหลดข้อมูลสินค้า…', true);
+  el('epHost').innerHTML = '';
+  el('btnSaveProduct').disabled = true;
+  if(!el('editProductDlg').open) el('editProductDlg').showModal();
+  try{
+    const d = await apiJson(PF_PRODUCT_URL + encodeURIComponent(ln.bcode) + '?site=hq');
+    if(!d.product) throw new Error('ไม่พบสินค้า ' + ln.bcode + ' ใน HQ');
+    const p = d.product;
+    state.editProduct = p;
+    el('epHost').innerHTML = productFormHtml('ep', {mode:'edit'});
+    wireProductForm('ep', 'epMsg');
+    pfFill('ep', pfValuesForEdit(p));
+    const copyNew = $('epCopyToNew');
+    if(copyNew) copyNew.onclick = ()=>{
+      closeEditProductDlg();
+      openNewProductDlg({copyFrom: ln.bcode});
+    };
+    el('btnSaveProduct').disabled = false;
+    setEditMsg('epMsg', '');
+  }catch(e){
+    setEditMsg('epMsg', e.message || 'โหลดข้อมูลไม่สำเร็จ', false);
+  }
 }
 
 async function saveEditProduct(){
-  el('epErr').hidden = true;
   const idx = state.editIdx;
   const ln = state.draftLines[idx];
-  if(ln == null){ el('editProductDlg').close(); return; }
-  const body = {
-    descr: el('epDescr').value.trim(),
-    brand: el('epBrand').value.trim(),
-    model: el('epModel').value.trim(),
-    pcode: el('epPcode').value.trim(),
-    mcode: el('epMcode').value.trim(),
-    location1: el('epLoc1').value.trim(),
-    code1: el('epCode1').value.trim().toUpperCase(),
-    price1: Number(String(el('epPrice').value||'0').replace(/,/g,'')) || 0,
-    cost: Number(String(el('epCost').value||'0').replace(/,/g,'')) || 0,
-  };
+  const p = state.editProduct;
+  if(ln == null || !p){ closeEditProductDlg(); return; }
+  const bcode = ln.bcode;
+  /* Diff-only body — same save rules as PARTS9 จัดการสินค้า. Never rewrite bill qty/price/discount. */
+  const body = {site: 'hq'};
+  const orig = pfValuesForEdit(p);
+  const same = (a, b) => String(a == null ? '' : a).trim() === String(b == null ? '' : b).trim();
+  [['descr','Descr'],['pcode','Pcode'],['mcode','Mcode'],['brand','Brand'],['model','Model'],
+   ['location1','Loc'],['code1','Code1']].forEach(([k, f])=>{
+    const v = pfVal('ep', f);
+    if(!same(v, orig[k])) body[k] = v;
+  });
+  for(let n = 1; n <= 5; n++){
+    const raw = pfVal('ep', 'Price'+n);
+    const had = orig['price'+n];
+    const hadVal = had != null && had !== '';
+    if(raw !== ''){ if(!hadVal || Number(raw) !== Number(had)) body['price'+n] = Number(raw); }
+    else if(hadVal && n > 1) body['price'+n] = null;
+  }
+  const remarks = (($('epRemarks')||{}).value || '').trim();
+  if(remarks !== String(p.remarks_text || '').trim()) body.remarks = remarks;
+  const extras = pfExtras('ep');
+  const norms = [normPartNo(pfVal('ep', 'Pcode')), normPartNo(pfVal('ep', 'Mcode'))].filter(Boolean);
+  const seen = new Set(norms);
+  for(const x of extras){
+    const k = normPartNo(x);
+    if(seen.has(k)){ $('epMore').open = true; setEditMsg('epMsg', 'เบอร์ซ้ำในรหัสสินค้าเดียวกัน: ' + x, false); return; }
+    seen.add(k);
+  }
+  if(JSON.stringify(extras) !== JSON.stringify((p.extra_numbers || []).filter(Boolean))) body.extra_numbers = extras;
+  if(CAN_SEE_COST && pfVal('ep', 'Cost') !== '' && Number(pfVal('ep', 'Cost')) !== Number(p.costlast || 0)) body.cost = Number(pfVal('ep', 'Cost'));
+  const newL = pfReadL('ep');
+  const oldL = orig.qtymin != null && orig.qtymin !== '' ? Number(orig.qtymin) : 0;
+  const lChanged = Number(newL) !== Number(oldL);
+  if(Object.keys(body).length === 1 && !lChanged){
+    setEditMsg('epMsg', 'ยังไม่ได้แก้ข้อมูลช่องใด', false);
+    return;
+  }
+  const btn = el('btnSaveProduct');
+  btn.disabled = true;
+  setEditMsg('epMsg', 'กำลังบันทึก…', true);
   try{
-    const data = await api('/products/' + encodeURIComponent(ln.bcode), {
-      method:'PUT', body: JSON.stringify(body)
-    });
-    const p = data.product || {};
-    ln.descr = p.descr || body.descr;
-    ln.brand = p.brand != null ? p.brand : body.brand;
-    ln.model = p.model != null ? p.model : body.model;
-    ln.pcode = p.pcode != null ? p.pcode : body.pcode;
-    ln.mcode = p.mcode != null ? p.mcode : body.mcode;
-    ln.location1 = p.location1 != null ? p.location1 : body.location1;
-    ln.code1 = p.code1 != null ? p.code1 : body.code1;
-    if(p.price1 != null) ln.price1 = Number(p.price1);
-    else ln.price1 = body.price1;
-    if(p.cost != null) ln.cost = Number(p.cost);
-    else ln.cost = body.cost;
-    el('editProductDlg').close();
-    state.editIdx = null;
+    if(Object.keys(body).length > 1){
+      await api('/products/' + encodeURIComponent(bcode), {
+        method:'PUT', body: JSON.stringify(body)
+      });
+    }
+    if(lChanged){
+      await api('/products/' + encodeURIComponent(bcode) + '/qtymin', {
+        method:'POST', body: JSON.stringify({site:'hq', qtymin: Number(newL)})
+      });
+    }
+    /* Refresh catalog display fields only — leave bill qty / bill_price / disc / totals alone.
+       Do not touch po_cost (auto bill-price hint) so keyed amounts stay put. */
+    if(body.descr != null) ln.descr = body.descr;
+    if(body.brand != null) ln.brand = body.brand;
+    if(body.model != null) ln.model = body.model;
+    if(body.pcode != null) ln.pcode = body.pcode;
+    if(body.mcode != null) ln.mcode = body.mcode;
+    if(body.location1 != null) ln.location1 = body.location1;
+    if(body.code1 != null) ln.code1 = body.code1;
+    if(body.price1 != null) ln.price1 = Number(body.price1);
+    closeEditProductDlg();
     renderDraft();
-    showBanner('อัปเดต ' + ln.bcode + ' ในระบบแล้ว');
+    showBanner('อัปเดต ' + bcode + ' ในระบบแล้ว — กลับมาคีย์บิลต่อได้');
   }catch(e){
-    el('epErr').hidden = false;
-    el('epErr').textContent = e.message || String(e);
+    btn.disabled = false;
+    setEditMsg('epMsg', e.message || 'บันทึกไม่สำเร็จ', false);
   }
 }
 
@@ -1749,7 +1800,7 @@ function renderDraft(){
         </div>
       </td>
       <td>${esc(ln.descr||'')}${bits?`<div class="meta">${esc(bits)}</div>`:''}
-        <div style="margin-top:4px"><button type="button" class="linkish" data-edit="${idx}">แก้ไข</button></div>
+        <div style="margin-top:4px"><button type="button" class="linkish" data-edit="${idx}">จัดการสินค้า</button></div>
       </td>
       <td class="num"><input data-k="bill_qty" data-i="${idx}" type="text" inputmode="decimal" value="${ln.bill_qty}"/></td>
       <td class="num"><input data-k="received_qty" data-i="${idx}" type="text" inputmode="decimal" value="${ln.received_qty}"/></td>
@@ -3459,7 +3510,7 @@ el('apClose').onclick = ()=> el('addProductDlg').close();
 el('npSave').onclick = ()=> createNewProduct();
 el('npCancel').onclick = ()=> closeNewProductDlg();
 el('btnSaveProduct').onclick = ()=> saveEditProduct();
-el('btnCancelEditProduct').onclick = ()=> { state.editIdx = null; el('editProductDlg').close(); };
+el('btnCancelEditProduct').onclick = ()=> closeEditProductDlg();
 el('photoOverlay').onclick = ()=> closePhoto();
 el('btnExtract').onclick = ()=> runExtract();
 el('btnSaveDraft').onclick = ()=> saveDraft();

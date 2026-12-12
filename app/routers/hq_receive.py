@@ -14,7 +14,9 @@ from src.hq_receive.product_lookup import (
     categories_payload,
     create_payload,
     product_payload,
+    qtymin_payload,
     search_payload,
+    update_payload,
 )
 from src.hq_receive.access import can_adopt_legacy_bill, can_unlock_receipt
 from src.hq_receive.service import (
@@ -53,7 +55,6 @@ from src.hq_receive.service import (
     sticker_preview,
     sticker_print,
     unlock_receipt,
-    update_product_payload,
     vendors_payload,
 )
 from src.hq_receive.service_v2 import (  # noqa: E402
@@ -228,6 +229,9 @@ class ProductCreateBody(BaseModel):
 
 
 class ProductUpdateBody(BaseModel):
+    """Same fields as PARTS9 จัดการสินค้า — only changed keys are sent."""
+
+    site: str | None = None
     descr: str | None = None
     brand: str | None = None
     model: str | None = None
@@ -237,6 +241,18 @@ class ProductUpdateBody(BaseModel):
     code1: str | None = None
     cost: float | None = None
     price1: float | None = None
+    # Explicit null clears the slot; omit the key to leave it unchanged.
+    price2: float | None = None
+    price3: float | None = None
+    price4: float | None = None
+    price5: float | None = None
+    remarks: str | None = None
+    extra_numbers: list[str] | None = None
+
+
+class QtyminBody(BaseModel):
+    site: str | None = None
+    qtymin: float | None = None
 
 
 def _settings():
@@ -537,9 +553,21 @@ def api_update_product(request: Request, bcode: str, body: ProductUpdateBody):
     if err is not None:
         return err
     try:
-        return update_product_payload(
-            bcode, body.model_dump(exclude_unset=True), actor=_actor(ident)
-        )
+        fields = body.model_dump(exclude_unset=True)
+        site = fields.pop("site", None) or "hq"
+        return update_payload(bcode, fields, site=site, actor=_actor(ident))
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/products/{bcode}/qtymin")
+def api_update_qtymin(request: Request, bcode: str, body: QtyminBody):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    _ = ident
+    try:
+        return qtymin_payload(bcode, body.qtymin, site=body.site or "hq")
     except Exception as exc:
         return _err(exc)
 
