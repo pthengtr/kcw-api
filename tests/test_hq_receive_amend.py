@@ -876,6 +876,7 @@ def test_ui_has_edit_bill_flow():
         'id="hdUnlock"', 'id="btnAmend"', 'id="amendReason"', "/amend", "resumeEditing",
         "unlockThenEdit", 'id="hdAmendLog"', "amendSaving", "amend-log", "<details>",
         'id="legacyAdoptPanel"', "/legacy-bills",
+        'id="historySubtabs"', "setHistorySub", 'id="legacyPager"',
     ):
         assert needle in html
 

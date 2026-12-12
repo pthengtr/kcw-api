@@ -1097,11 +1097,18 @@ def lock_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
 
 
 def search_legacy_bills_payload(
-    *, q: str = "", acctno: str = "", limit: int = 30
+    *,
+    q: str = "",
+    acctno: str = "",
+    page: int = 1,
+    page_size: int = 30,
+    limit: int | None = None,
 ) -> dict[str, Any]:
     from src.hq_receive.legacy_adopt import search_legacy_pimas
 
-    return {"bills": search_legacy_pimas(q=q, acctno=acctno, limit=limit)}
+    return search_legacy_pimas(
+        q=q, acctno=acctno, page=page, page_size=page_size, limit=limit
+    )
 
 
 def adopt_legacy_bill(pimas_billno: str, *, actor: str) -> dict[str, Any]:

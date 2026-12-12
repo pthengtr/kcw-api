@@ -214,7 +214,9 @@ def test_save_draft_while_editing(memory):
 
 
 def test_search_legacy_skips_overlaid_newest_window(monkeypatch):
-    """Newest PARTS9 rows are often already in overlay — must scan past them."""
+    """Newest PARTS9 rows are often already in overlay — exclude them in SQL pages."""
+    import re
+
     from src.hq_receive import legacy_adopt
 
     overlaid = {f"NEW{i}" for i in range(40)}
@@ -260,8 +262,16 @@ def test_search_legacy_skips_overlaid_newest_window(monkeypatch):
     ]
 
     class _Conn:
-        def execute(self, *a, **k):
-            return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows))
+        def execute(self, statement, params=None):
+            sql_s = str(statement)
+            visible = [r for r in rows if str(r["BILLNO"]).upper() not in overlaid]
+            if "COUNT(*)" in sql_s.replace(" ", "").upper() or "COUNT(*)" in sql_s.upper():
+                return SimpleNamespace(scalar=lambda: len(visible))
+            off = int((params or {}).get("off") or 0)
+            lim = int((params or {}).get("lim") or 5)
+            m = re.search(r"OFFSET\s+:off\s+ROWS\s+FETCH\s+NEXT\s+:lim\s+ROWS", sql_s, re.I)
+            page_rows = visible[off : off + lim] if m or "OFFSET" in sql_s.upper() else visible
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: page_rows))
 
         def __enter__(self):
             return self
@@ -276,8 +286,9 @@ def test_search_legacy_skips_overlaid_newest_window(monkeypatch):
         lambda branch: SimpleNamespace(connect=lambda: _Conn()),
     )
     found = legacy_adopt.search_legacy_pimas(limit=5)
-    assert [b["pimas_billno"] for b in found] == ["LEGACY1"]
-    assert found[0]["vendor_billno"] == "INV-9"
+    assert found["total"] == 1
+    assert [b["pimas_billno"] for b in found["bills"]] == ["LEGACY1"]
+    assert found["bills"][0]["vendor_billno"] == "INV-9"
 
 
 def test_adopt_maps_pimas_pidet(memory, monkeypatch):

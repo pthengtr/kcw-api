@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
 
@@ -107,24 +108,28 @@ def search_legacy_pimas(
     *,
     q: str = "",
     acctno: str = "",
-    limit: int = 30,
-) -> list[dict[str, Any]]:
-    """List HQ purchase PIMAS rows that have no hq_receive overlay yet.
+    page: int = 1,
+    page_size: int = 30,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """Paginated HQ purchase PIMAS rows that have no hq_receive overlay yet.
 
-    Recent PARTS9 rows are almost all HQ-receive posts already in overlay, so we
-    must scan past the newest window (not ``TOP limit`` then filter) or the UI
-    shows an empty list.
+    Searches the full PARTS9 purchase book (not a recent TOP window). Overlay keys
+    are excluded in SQL so pages stay filled and totals stay accurate. ``limit`` is
+    kept as a page_size alias for older callers.
     """
     needle = (q or "").strip()
     acct = (acctno or "").strip()
-    lim = max(1, min(int(limit or 30), 50))
+    page = max(1, int(page or 1))
+    size = max(1, min(int(page_size if limit is None else limit or 30), 50))
+    offset = (page - 1) * size
     overlaid = _overlay_pimas_keys()
     engine = writer_engine_for_branch("hq")
     clauses = [
         "LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'",
         "LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt",
     ]
-    params: dict[str, Any] = {"bt": BILLTYPE_PURCHASE}
+    params: dict[str, Any] = {"bt": BILLTYPE_PURCHASE, "off": offset, "lim": size}
     if acct:
         clauses.append("LTRIM(RTRIM(ACCTNO)) = :acct")
         params["acct"] = acct
@@ -134,12 +139,16 @@ def search_legacy_pimas(
             "OR LTRIM(RTRIM(ACCTNO)) LIKE :q OR LTRIM(RTRIM(COALESCE(ACCTNAME,''))) LIKE :q)"
         )
         params["q"] = f"%{needle}%"
+    if overlaid:
+        # Exclude bills already in hq_receive so OFFSET pages are not starved.
+        clauses.append(
+            "UPPER(LTRIM(RTRIM(BILLNO))) NOT IN ("
+            "SELECT UPPER(LTRIM(RTRIM(value))) FROM OPENJSON(:overlay_json)"
+            ")"
+        )
+        params["overlay_json"] = json.dumps(sorted(overlaid))
     where = " AND ".join(clauses)
-    # Literal TOP — pyodbc does not bind TOP (:n) reliably. Scan a wide window so
-    # overlaid HQ-receive bills do not starve the result set.
-    scan = 2000 if not needle else max(200, lim * 20)
-    sql = f"""
-        SELECT TOP ({int(scan)})
+    cols = """
                LTRIM(RTRIM(BILLNO)) AS BILLNO,
                LTRIM(RTRIM(ACCTNO)) AS ACCTNO,
                LTRIM(RTRIM(COALESCE(ACCTNAME,''))) AS ACCTNAME,
@@ -152,21 +161,22 @@ def search_legacy_pimas(
                LTRIM(RTRIM(COALESCE(PO,''))) AS PO,
                LTRIM(RTRIM(COALESCE(RE,''))) AS RE,
                LTRIM(RTRIM(COALESCE(SALE,''))) AS SALE
+    """
+    count_sql = text(f"SELECT COUNT(*) AS n FROM dbo.PIMAS WITH (NOLOCK) WHERE {where}")
+    page_sql = text(
+        f"""
+        SELECT {cols}
         FROM dbo.PIMAS WITH (NOLOCK)
         WHERE {where}
         ORDER BY BILLDATE DESC, BILLNO DESC
-    """
-    out: list[dict[str, Any]] = []
+        OFFSET :off ROWS FETCH NEXT :lim ROWS ONLY
+        """
+    )
     with engine.connect() as conn:
-        rows = conn.execute(text(sql), params).mappings().all()
-    for row in rows:
-        billno = str(row.get("BILLNO") or "").strip()
-        if not billno or billno.upper() in overlaid:
-            continue
-        out.append(_row_to_legacy_bill(dict(row)))
-        if len(out) >= lim:
-            break
-    return out
+        total = int(conn.execute(count_sql, params).scalar() or 0)
+        rows = conn.execute(page_sql, params).mappings().all()
+    bills = [_row_to_legacy_bill(dict(row)) for row in rows if str(row.get("BILLNO") or "").strip()]
+    return {"bills": bills, "total": total, "page": page, "page_size": size}
 
 
 def _fetch_pimas_header(conn, billno: str) -> dict[str, Any]:
