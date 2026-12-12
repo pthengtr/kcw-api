@@ -50,7 +50,10 @@ def test_vendor_billno_keeps_last_13():
     assert _units(clean_vendor_billno("X" * 40)) == 13
     # OCR/keyboard junk (Thai sara i) must not become PARTS9 BILLNO.
     assert clean_vendor_billno("ิBV6912000006") == "BV6912000006"
+    # Spaces between letters/digits (real invoices) are kept; still right-fit to 13.
     assert clean_vendor_billno("BV 6911000018") == "BV 6911000018"
+    assert clean_vendor_billno("XX BV 6911000018") == "BV 6911000018"
+    assert clean_vendor_billno("  BV  6911  ") == "BV 6911"
 
 
 def test_legacy_noteno_match_keeps_pre_change_left_fit():
