@@ -807,16 +807,16 @@ def api_recover_confirming(request: Request, receipt_id: str):
 
 @router.post("/api/receipts/{receipt_id}/unlock")
 def api_unlock(request: Request, receipt_id: str, body: UnlockBody):
-    """Admin/exec soft-unlock confirmed → editing (PARTS9 unchanged until amend save)."""
+    """Admin/exec/Tailscale soft-unlock confirmed → editing (PARTS9 unchanged until amend save)."""
     ident, err = _require_api(request)
     if err is not None:
         return err
     if not can_unlock_receipt(getattr(ident, "line_user_id", None)):
         return JSONResponse(
             {
-                "error": "ปลดล็อกบิลได้เฉพาะ admin หรือ exec",
+                "error": "ปลดล็อกบิลได้เฉพาะ admin, exec หรือ Tailscale",
                 "code": "forbidden",
-                "message": "ปลดล็อกบิลได้เฉพาะ admin หรือ exec",
+                "message": "ปลดล็อกบิลได้เฉพาะ admin, exec หรือ Tailscale",
             },
             status_code=403,
         )
@@ -835,9 +835,9 @@ def api_lock(request: Request, receipt_id: str):
     if not can_unlock_receipt(getattr(ident, "line_user_id", None)):
         return JSONResponse(
             {
-                "error": "ล็อกบิลกลับได้เฉพาะ admin หรือ exec",
+                "error": "ล็อกบิลกลับได้เฉพาะ admin, exec หรือ Tailscale",
                 "code": "forbidden",
-                "message": "ล็อกบิลกลับได้เฉพาะ admin หรือ exec",
+                "message": "ล็อกบิลกลับได้เฉพาะ admin, exec หรือ Tailscale",
             },
             status_code=403,
         )
@@ -856,9 +856,9 @@ def api_legacy_bills(request: Request, q: str = "", acctno: str = "", limit: int
     if not can_adopt_legacy_bill(getattr(ident, "line_user_id", None)):
         return JSONResponse(
             {
-                "error": "ดึงบิลเก่าได้เฉพาะ admin หรือ exec",
+                "error": "ดึงบิลเก่าได้เฉพาะ admin, exec หรือ Tailscale",
                 "code": "forbidden",
-                "message": "ดึงบิลเก่าได้เฉพาะ admin หรือ exec",
+                "message": "ดึงบิลเก่าได้เฉพาะ admin, exec หรือ Tailscale",
             },
             status_code=403,
         )
@@ -877,9 +877,9 @@ def api_adopt_legacy(request: Request, body: AdoptBody):
     if not can_adopt_legacy_bill(getattr(ident, "line_user_id", None)):
         return JSONResponse(
             {
-                "error": "ดึงบิลเก่าได้เฉพาะ admin หรือ exec",
+                "error": "ดึงบิลเก่าได้เฉพาะ admin, exec หรือ Tailscale",
                 "code": "forbidden",
-                "message": "ดึงบิลเก่าได้เฉพาะ admin หรือ exec",
+                "message": "ดึงบิลเก่าได้เฉพาะ admin, exec หรือ Tailscale",
             },
             status_code=403,
         )

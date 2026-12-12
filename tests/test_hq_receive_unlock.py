@@ -75,9 +75,11 @@ def test_access_admin_exec_only(monkeypatch):
     assert access.can_unlock_receipt("Uadmin") is True
     assert access.can_unlock_receipt("Uexec") is True
     assert access.can_unlock_receipt("Ustaff") is False
-    assert access.can_unlock_receipt("tailscale") is False
+    assert access.can_unlock_receipt("tailscale") is True
     assert access.can_unlock_receipt("lan") is False
     assert access.can_adopt_legacy_bill("Uadmin") is True
+    assert access.can_adopt_legacy_bill("tailscale") is True
+    assert access.can_adopt_legacy_bill("lan") is False
     assert access.can_adopt_legacy_bill("Ustaff") is False
 
 
