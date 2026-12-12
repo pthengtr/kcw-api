@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from typing import Any
 
@@ -19,6 +18,8 @@ from src.hq_receive.legacy_text import (
 from src.transfer.writers._engine import writer_engine_for_branch
 
 BILLTYPE_PURCHASE = "1"
+# PARTS9 runs at compatibility level 100 — OPENJSON is not available there.
+_OVERLAY_TMP = "#kcw_hq_recv_overlay"
 
 
 def _iso_date(value: Any) -> str | None:
@@ -139,15 +140,17 @@ def search_legacy_pimas(
             "OR LTRIM(RTRIM(ACCTNO)) LIKE :q OR LTRIM(RTRIM(COALESCE(ACCTNAME,''))) LIKE :q)"
         )
         params["q"] = f"%{needle}%"
-    if overlaid:
-        # Exclude bills already in hq_receive so OFFSET pages are not starved.
-        clauses.append(
-            "UPPER(LTRIM(RTRIM(BILLNO))) NOT IN ("
-            "SELECT UPPER(LTRIM(RTRIM(value))) FROM OPENJSON(:overlay_json)"
-            ")"
-        )
-        params["overlay_json"] = json.dumps(sorted(overlaid))
     where = " AND ".join(clauses)
+    # Same pattern as src/transfer/parts9.py: load overlay keys into a temp table
+    # so OFFSET pages stay filled without OPENJSON (compat level 100).
+    # Column must not be named billno — SQL Server resolves unqualified BILLNO to the
+    # inner column (case-insensitive) and NOT EXISTS would match every outer row.
+    if overlaid:
+        where = (
+            f"{where} AND NOT EXISTS ("
+            f"SELECT 1 FROM {_OVERLAY_TMP} AS o "
+            "WHERE o.ov_billno = UPPER(LTRIM(RTRIM(BILLNO))))"
+        )
     cols = """
                LTRIM(RTRIM(BILLNO)) AS BILLNO,
                LTRIM(RTRIM(ACCTNO)) AS ACCTNO,
@@ -172,9 +175,39 @@ def search_legacy_pimas(
         OFFSET :off ROWS FETCH NEXT :lim ROWS ONLY
         """
     )
-    with engine.connect() as conn:
-        total = int(conn.execute(count_sql, params).scalar() or 0)
-        rows = conn.execute(page_sql, params).mappings().all()
+    drop_tmp = text(
+        f"IF OBJECT_ID('tempdb..{_OVERLAY_TMP}') IS NOT NULL DROP TABLE {_OVERLAY_TMP}"
+    )
+
+    def _page(conn) -> tuple[int, list]:
+        total_n = int(conn.execute(count_sql, params).scalar() or 0)
+        page_rows = conn.execute(page_sql, params).mappings().all()
+        return total_n, page_rows
+
+    if overlaid:
+        with engine.begin() as conn:
+            conn.execute(drop_tmp)
+            conn.execute(
+                text(
+                    f"CREATE TABLE {_OVERLAY_TMP} "
+                    "(ov_billno nvarchar(40) NOT NULL PRIMARY KEY)"
+                )
+            )
+            raw_conn = conn.connection.driver_connection
+            cursor = raw_conn.cursor()
+            try:
+                cursor.fast_executemany = True
+                cursor.executemany(
+                    f"INSERT INTO {_OVERLAY_TMP} (ov_billno) VALUES (?)",
+                    [(k,) for k in sorted(overlaid)],
+                )
+            finally:
+                cursor.close()
+            total, rows = _page(conn)
+            conn.execute(drop_tmp)
+    else:
+        with engine.connect() as conn:
+            total, rows = _page(conn)
     bills = [_row_to_legacy_bill(dict(row)) for row in rows if str(row.get("BILLNO") or "").strip()]
     return {"bills": bills, "total": total, "page": page, "page_size": size}
 

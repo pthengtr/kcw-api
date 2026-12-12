@@ -1,4 +1,4 @@
-support: แยกชื่อราคาขายกับจำนวนเงินและแสดงหน่วยบาท
+fix(hq-receive): avoid OPENJSON when listing PARTS9 legacy bills
 
-ราคาขาย 1 ติดกับตัวเลขทำให้พนักงานอ่าน 1,000 เป็น 11,000
-แยก label/amount และเติมหน่วยบาท โดยไม่เปลี่ยน logic ราคา
+PARTS9 is compatibility level 100, so overlay exclusion now uses a temp table
+(same pattern as transfer/parts9) while keeping full-book search and 30/page.
