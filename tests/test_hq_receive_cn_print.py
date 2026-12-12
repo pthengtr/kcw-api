@@ -252,7 +252,7 @@ def test_ui_queue_has_cn_view_and_print_controls():
     # Queue (รอจัดการ): view only — print is only on the detail modal.
     assert 'id="cnDocPrint"' in html
     assert html.count("data-cn-view") >= 3
-    queue_js = html.split("function queueActionRow", 1)[1].split("async function loadHistory", 1)[0]
+    queue_js = html.split("function wireQueueRowActions", 1)[1].split("async function loadHistory", 1)[0]
     assert "data-cn-print" not in queue_js
     assert "พิมพ์เอกสาร" not in queue_js
     # Inline/side detail helpers were replaced by the full-sheet modal.

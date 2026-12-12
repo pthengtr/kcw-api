@@ -152,11 +152,25 @@ dialog h3{margin:0 0 10px;font-size:16px}
 .cn-doc-dlg .cn-doc-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 12px;border-bottom:1px solid var(--line);background:#fff}
 .cn-doc-dlg .cn-doc-bar strong{flex:1;font-size:14px}
 .cn-doc-dlg iframe{flex:1;width:100%;border:0;background:#fff;min-height:0}
-#queueList .row{padding:8px 10px;align-items:center}
-#queueList .row .q-main{flex:1;min-width:0}
-#queueList .row .q-title{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-#queueList .row .q-title strong{font-size:14px}
-#queueList .row .act .bar{margin-top:6px}
+.queue-kinds{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px}
+.queue-kinds button{background:#fff;color:#334155;border:1px solid #d0d5dd;border-radius:999px;padding:7px 12px;font-size:12px;font-weight:600;min-height:36px}
+.queue-kinds button.on{background:var(--bronze);color:#fff;border-color:var(--bronze)}
+.queue-kinds button .qn{display:inline-block;min-width:1.25rem;margin-left:4px;padding:0 6px;border-radius:999px;background:rgba(15,23,42,.08);font-size:11px;font-weight:700}
+.queue-kinds button.on .qn{background:rgba(255,255,255,.22)}
+#queueTable{font-size:12px}
+#queueTable th{white-space:nowrap;font-size:12px;color:#475467}
+#queueTable td{vertical-align:middle}
+#queueTable td.q-co{max-width:12rem}
+#queueTable td.q-detail{max-width:16rem;color:var(--muted);line-height:1.35}
+#queueTable td .acts{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+#queueTable td .acts button{padding:5px 10px;font-size:12px}
+#queueTable tr.q-expand td{background:#f8fafc;border-bottom:1px solid var(--line)}
+#queueTable tr.q-expand .q-act-panel{display:flex;flex-direction:column;gap:8px;padding:4px 0}
+#queueTable tr.q-expand .bar{margin:0}
+@media (max-width:720px){
+  #queueTable th:nth-child(4),#queueTable td.q-detail{display:none}
+  #queueTable td.q-co{max-width:8rem}
+}
 @media (min-width:1000px){
   main:has(#tab-history:not([hidden])),main:has(#tab-stickers:not([hidden])),main:has(#tab-queue:not([hidden])){max-width:1100px}
   /* product-key table has many columns — use leftover screen width so desktop avoids horizontal scroll */
@@ -393,20 +407,42 @@ dialog h3{margin:0 0 10px;font-size:16px}
     <div class="panel">
       <div class="bar">
         <strong style="flex:1">รอจัดการ</strong>
-        <select id="queueKind">
-          <option value="">ทุกประเภทงาน</option>
-          <option value="credit_note">ใบลดหนี้รอเอกสาร</option>
-          <option value="claim_open">รอรับเคลม</option>
-          <option value="pending_tax_inv">รอใบกำกับภาษี</option>
-          <option value="discrepancy">รายการผิดปกติ</option>
-          <option value="amount_variance">ส่วนต่างยอด</option>
-          <option value="other">อื่น ๆ</option>
-          <option value="credit_note_done">ใบลดหนี้ที่ครบแล้ว</option>
-          <option value="credit_note_all">ใบลดหนี้ทั้งหมด</option>
-        </select>
         <button type="button" class="ghost" id="btnQueue">รีเฟรช</button>
       </div>
-      <div id="queueList" class="list"></div>
+      <div class="queue-kinds" id="queueKinds">
+        <button type="button" class="on" data-qkind="">ทั้งหมด <span class="qn" data-n="all">0</span></button>
+        <button type="button" data-qkind="credit_note">ใบลดหนี้ <span class="qn" data-n="credit_note">0</span></button>
+        <button type="button" data-qkind="claim_open">เคลมสินค้า <span class="qn" data-n="claim_open">0</span></button>
+        <button type="button" data-qkind="pending_tax_inv">ใบกำกับภาษี <span class="qn" data-n="pending_tax_inv">0</span></button>
+        <button type="button" data-qkind="anomaly">รายการผิดปกติ <span class="qn" data-n="anomaly">0</span></button>
+      </div>
+      <div class="bar">
+        <select id="queueStatus" title="สถานะงาน" style="min-width:9rem">
+          <option value="open" selected>งานค้าง</option>
+          <option value="done">เรียบร้อยแล้ว</option>
+          <option value="all">ทั้งหมด</option>
+        </select>
+        <input id="queueQ" placeholder="ค้นหา ชื่อบริษัท / รหัสบริษัท / เลขที่บิล / รหัสสินค้า" style="flex:1;min-width:12rem"/>
+      </div>
+      <div class="hist-wrap">
+        <table id="queueTable">
+          <thead><tr>
+            <th>วันที่</th>
+            <th>เลขที่บิล</th>
+            <th>บริษัท</th>
+            <th>รายละเอียด</th>
+            <th>สถานะ</th>
+            <th class="num">วันค้าง</th>
+            <th></th>
+          </tr></thead>
+          <tbody id="queueList"></tbody>
+        </table>
+      </div>
+      <div id="queueEmpty" class="meta" hidden>ไม่มีงานตามตัวกรองนี้</div>
+      <div class="hist-pager" id="queuePager" hidden>
+        <span id="queuePageInfo" class="meta" style="margin:0"></span>
+        <div class="pager" id="queuePagerBtns"></div>
+      </div>
     </div>
   </section>
   <dialog id="cnDocDlg" class="cn-doc-dlg">
@@ -749,11 +785,9 @@ async function loadStatusBar(){
     bar.removeAttribute('aria-busy');
   }
 }
-const KIND_LABEL = {
-  credit_note: 'ใบลดหนี้รอเอกสาร', claim_open: 'รอรับเคลม',
-  pending_tax_inv: 'รอใบกำกับภาษี',
-  discrepancy: 'รายการผิดปกติ', amount_variance: 'ส่วนต่างยอด', other: 'อื่น ๆ'
-};
+const QUEUE_PAGE_SIZE = 30;
+const queueState = { kind: '', status: 'open', q: '', page: 1, pageSize: QUEUE_PAGE_SIZE, total: 0 };
+let queueSearchTimer = null;
 function cnPrintUrl(id, autoprint){
   const base = '/hq-receive/print/credit-note/' + encodeURIComponent(id);
   return autoprint === false ? (base + '?autoprint=0') : base;
@@ -778,22 +812,98 @@ function wireCnViewPrint(row, creditNoteId){
   if(viewBtn) viewBtn.onclick = ()=> openCnDocModal(creditNoteId);
   if(printBtn) printBtn.onclick = ()=> window.open(cnPrintUrl(creditNoteId), '_blank', 'noopener');
 }
-function queueActionRow(row, it, kind){
+function queueBits(parts){
+  return parts.filter(Boolean).join(' · ');
+}
+function queueStatusChip(it){
+  const done = String(it.status||'') === 'done';
+  const cls = done ? 'ok' : 'mismatch';
+  return `<span class="chip ${cls}">${esc(it.status_label || (done ? 'เรียบร้อยแล้ว' : 'งานค้าง'))}</span>`;
+}
+function queueCanManage(it){
+  return String(it.status||'') === 'open';
+}
+function queueActionButtonsHtml(it){
+  const kind = it.kind || 'other';
+  const open = queueCanManage(it);
+  if(kind === 'credit_note'){
+    return open
+      ? `<button type="button" class="ghost" data-cn-view>ดูรายละเอียด</button><button type="button" data-q-manage>จัดการ</button>`
+      : `<button type="button" class="ghost" data-cn-view>ดูรายละเอียด</button>`;
+  }
+  if(kind === 'claim_open'){
+    const openQty = Number((it.payload||{}).open_qty||0);
+    if(open && openQty > 0) return `<button type="button" data-claim-recv>รับของเคลม</button>`;
+    return `<span class="meta">—</span>`;
+  }
+  if(kind === 'pending_tax_inv'){
+    return open ? `<button type="button" data-q-manage>จัดการ</button>` : `<span class="meta">—</span>`;
+  }
+  if(kind === 'discrepancy'){
+    return open
+      ? `<button type="button" class="ghost" data-q-manage>ตรวจสอบ</button>`
+      : `<span class="meta">—</span>`;
+  }
+  return open
+    ? `<button type="button" class="ghost" data-q-manage>จัดการ</button>`
+    : `<span class="meta">—</span>`;
+}
+function queueExpandPanelHtml(it){
+  const kind = it.kind || 'other';
+  const p = it.payload || {};
+  if(kind === 'credit_note'){
+    return `<div class="q-act-panel">
+      <div class="bar">
+        <input data-cnno placeholder="เลขที่ใบลดหนี้เจ้าหนี้" style="flex:1;min-width:8rem"/>
+        <input data-cndate type="date"/>
+        <button type="button" data-save>บันทึกเลขที่และวันที่</button>
+      </div>
+    </div>`;
+  }
+  if(kind === 'pending_tax_inv'){
+    const rem = Number(p.remaining_net||0);
+    return `<div class="q-act-panel">
+      <div class="bar">
+        <input data-tno placeholder="เลขที่ใบกำกับภาษี" style="flex:1;min-width:8rem"/>
+        <input data-tdate type="date" title="วันที่ใบกำกับ"/>
+        <input data-tnet type="number" step="0.01" value="${rem.toFixed(2)}" style="width:7rem" title="ยอดสุทธิ"/>
+        <button type="button" data-save>รับใบกำกับภาษี</button>
+      </div>
+    </div>`;
+  }
+  if(kind === 'discrepancy'){
+    return `<div class="q-act-panel">
+      <div class="meta" data-detail>${esc(JSON.stringify(p.detail||{}))}</div>
+    </div>`;
+  }
+  const label = kind === 'amount_variance' ? 'ตรวจส่วนต่างยอดแล้ว' : 'ดำเนินการแล้ว';
+  return `<div class="q-act-panel">
+    <div class="bar"><button type="button" class="ghost" data-resolve>${label}</button></div>
+  </div>`;
+}
+function wireQueueRowActions(tr, expandTr, it){
+  const kind = it.kind || 'other';
   const p = it.payload || {};
   const done = ()=> loadQueue();
   const fail = e=> showBanner(e.message||String(e), true);
-  if(kind === 'credit_note'){
-    row.querySelector('.act').innerHTML = `<div class="bar" style="margin-top:8px">
-        <button type="button" data-cn-view>ดูรายละเอียด</button>
-      </div>
-      <div class="bar">
-        <input data-cnno placeholder="เลขที่ใบลดหนี้เจ้าหนี้" style="flex:1"/>
-        <input data-cndate type="date"/>
-        <button type="button" data-save>บันทึกเลขที่และวันที่</button></div>`;
-    wireCnViewPrint(row, it.id);
-    row.querySelector('[data-save]').onclick = async ()=>{
-      const no = row.querySelector('[data-cnno]').value.trim();
-      const dt = row.querySelector('[data-cndate]').value || null;
+  wireCnViewPrint(tr, it.id);
+  const claimBtn = tr.querySelector('[data-claim-recv]');
+  if(claimBtn) claimBtn.onclick = ()=> openClaimRecvDlg(it.id).catch(fail);
+  const manageBtn = tr.querySelector('[data-q-manage]');
+  if(manageBtn && expandTr){
+    manageBtn.onclick = ()=>{
+      expandTr.hidden = !expandTr.hidden;
+      manageBtn.textContent = expandTr.hidden
+        ? (kind === 'discrepancy' ? 'ตรวจสอบ' : 'จัดการ')
+        : 'ปิด';
+    };
+  }
+  if(!expandTr) return;
+  const saveBtn = expandTr.querySelector('[data-save]');
+  if(kind === 'credit_note' && saveBtn){
+    saveBtn.onclick = async ()=>{
+      const no = expandTr.querySelector('[data-cnno]').value.trim();
+      const dt = expandTr.querySelector('[data-cndate]').value || null;
       try{
         await api('/credit-notes/' + encodeURIComponent(it.id) + '/vendor-doc', {
           method:'POST', body: JSON.stringify({vendor_cn_no: no, vendor_cn_date: dt})});
@@ -801,25 +911,16 @@ function queueActionRow(row, it, kind){
         done();
       }catch(e){ fail(e); }
     };
-  }else if(kind === 'claim_open'){
-    row.querySelector('.act').innerHTML = `<div class="bar" style="margin-top:8px">
-        <button type="button" data-claim-recv>รับของเคลม</button></div>`;
-    row.querySelector('[data-claim-recv]').onclick = ()=> openClaimRecvDlg(it.id).catch(fail);
-  }else if(kind === 'pending_tax_inv'){
-    const rem = Number(p.remaining_net||0);
-    row.querySelector('.act').innerHTML = `<div class="bar" style="margin-top:8px">
-        <input data-tno placeholder="เลขที่ใบกำกับภาษี" style="flex:1"/>
-        <input data-tdate type="date" title="วันที่ใบกำกับ"/>
-        <input data-tnet type="number" step="0.01" value="${rem.toFixed(2)}" style="width:7rem" title="ยอดสุทธิ"/>
-        <button type="button" data-save>รับใบกำกับภาษี</button></div>`;
-    row.querySelector('[data-save]').onclick = async ()=>{
-      const no = row.querySelector('[data-tno]').value.trim();
-      const net = Number(row.querySelector('[data-tnet]').value||0);
+  }
+  if(kind === 'pending_tax_inv' && saveBtn){
+    saveBtn.onclick = async ()=>{
+      const no = expandTr.querySelector('[data-tno]').value.trim();
+      const net = Number(expandTr.querySelector('[data-tnet]').value||0);
       const vat = Math.round((net - net/1.07)*100)/100;
       try{
         await api('/tax-invoices', {method:'POST', body: JSON.stringify({
           vendor_acctno: p.vendor_acctno || '', tax_inv_no: no,
-          tax_inv_date: row.querySelector('[data-tdate]').value || null,
+          tax_inv_date: expandTr.querySelector('[data-tdate]').value || null,
           received_date: new Date().toISOString().slice(0,10),
           doc_base: Math.round((net-vat)*100)/100, doc_vat: vat, doc_net: net,
           receipt_ids: [String(it.id)]})});
@@ -827,166 +928,131 @@ function queueActionRow(row, it, kind){
         done();
       }catch(e){ fail(e); }
     };
-  }else if(kind === 'discrepancy'){
-    row.querySelector('.act').innerHTML = `<div class="bar" style="margin-top:8px">
-        <button type="button" class="ghost" data-review>ตรวจสอบรายการ</button></div>
-        <div class="meta" data-detail hidden></div>`;
-    row.querySelector('[data-review]').onclick = ()=>{
-      const d = row.querySelector('[data-detail]');
-      d.textContent = JSON.stringify(p.detail||{});
-      d.hidden = !d.hidden;
-    };
-  }else{
-    const label = kind === 'amount_variance' ? 'ตรวจส่วนต่างยอดแล้ว' : 'ดำเนินการแล้ว';
-    row.querySelector('.act').innerHTML = `<div class="bar" style="margin-top:8px"><button type="button" class="ghost" data-resolve>${label}</button></div>`;
-    row.querySelector('[data-resolve]').onclick = async ()=>{
+  }
+  const resolveBtn = expandTr.querySelector('[data-resolve]');
+  if(resolveBtn){
+    resolveBtn.onclick = async ()=>{
       try{ await api('/queue/' + encodeURIComponent(it.id) + '/resolve', {method:'POST', body:'{}'}); done(); }
       catch(e){ fail(e); }
     };
   }
 }
-function queueBits(parts){
-  return parts.filter(Boolean).join(' · ');
+function queueNeedsExpand(it){
+  if(!queueCanManage(it)) return false;
+  const kind = it.kind || 'other';
+  return kind === 'credit_note' || kind === 'pending_tax_inv' || kind === 'discrepancy'
+    || kind === 'amount_variance' || kind === 'other';
 }
-function queueSummary(it, kind){
-  const p = it.payload || {};
-  if(kind === 'credit_note'){
-    const kindLbl = String(p.cn_kind||'')==='return' ? 'คืนสินค้า' : 'สินค้าไม่ครบ';
-    const waitDoc = (p.is_vat && String(p.cn_status||'')==='awaiting_vendor_doc') ? 'เอกสารภายใน' : '';
-    return {
-      title: p.cn_billno || '-',
-      meta: queueBits([
-        kindLbl,
-        waitDoc,
-        p.vendor ? esc(p.vendor) : '',
-        p.source_pimas_billno ? ('บิลซื้อ ' + esc(p.source_pimas_billno)) : '',
-        'สุทธิ ' + money(p.aftertax),
-      ]),
-    };
+function renderQueueTableRow(it){
+  const frag = document.createDocumentFragment();
+  const tr = document.createElement('tr');
+  const days = it.days_open != null ? String(it.days_open) : '—';
+  tr.innerHTML = `<td class="nowrap">${esc(it.date || '—')}</td>
+    <td class="nowrap">${esc(it.billno || '—')}</td>
+    <td class="q-co">${esc(it.company || it.vendor || '—')}</td>
+    <td class="q-detail">${esc(it.detail || '')}</td>
+    <td>${queueStatusChip(it)}</td>
+    <td class="num">${esc(days)}</td>
+    <td><div class="acts">${queueActionButtonsHtml(it)}</div></td>`;
+  frag.appendChild(tr);
+  let expandTr = null;
+  if(queueNeedsExpand(it)){
+    expandTr = document.createElement('tr');
+    expandTr.className = 'q-expand';
+    expandTr.hidden = true;
+    expandTr.innerHTML = `<td colspan="7">${queueExpandPanelHtml(it)}</td>`;
+    frag.appendChild(expandTr);
   }
-  if(kind === 'claim_open'){
-    const codes = (p.bcodes||[]).slice(0,3).map(esc).join(', ');
-    return {
-      title: p.wn_billno || '-',
-      meta: queueBits([
-        p.vendor ? esc(p.vendor) : '',
-        p.source_pimas_billno ? ('บิลซื้อ ' + esc(p.source_pimas_billno)) : '',
-        p.open_qty != null ? ('ค้างรับ ' + histQty(p.open_qty)) : '',
-        codes,
-        p.reason ? esc(p.reason) : '',
-      ]),
-    };
+  wireQueueRowActions(tr, expandTr, it);
+  return frag;
+}
+function updateQueueCounts(counts){
+  const c = counts || {};
+  document.querySelectorAll('#queueKinds [data-n]').forEach(span=>{
+    const key = span.getAttribute('data-n');
+    span.textContent = String(c[key] != null ? c[key] : 0);
+  });
+}
+function renderQueuePager(){
+  const pager = el('queuePager');
+  const btns = el('queuePagerBtns');
+  const info = el('queuePageInfo');
+  const size = Number(queueState.pageSize || QUEUE_PAGE_SIZE);
+  const total = Number(queueState.total || 0);
+  const pages = Math.max(1, Math.ceil(total / size) || 1);
+  const page = Math.min(Math.max(1, queueState.page || 1), pages);
+  queueState.page = page;
+  if(total <= size){
+    pager.hidden = true;
+    btns.innerHTML = '';
+    info.textContent = '';
+    return;
   }
-  if(kind === 'pending_tax_inv')
-    return {
-      title: p.short_id || it.id || '-',
-      meta: queueBits([
-        p.vendor_name ? esc(p.vendor_name) : '',
-        'ค้างใบกำกับ ' + money(p.remaining_net),
-      ]),
-    };
-  if(kind === 'discrepancy')
-    return {
-      title: p.bcode || '-',
-      meta: esc(p.kind || ''),
-    };
-  if(kind === 'amount_variance')
-    return {
-      title: p.tax_inv_no || it.id || '-',
-      meta: queueBits([
-        p.tax_net != null ? ('ยอดใบกำกับ ' + money(p.tax_net)) : '',
-        p.do_remaining != null ? ('ค้างใบส่งของ ' + money(p.do_remaining)) : '',
-      ]),
-    };
-  return { title: it.id || '-', meta: esc(JSON.stringify(p)) };
-}
-function renderCnListRow(cn, chipLbl, chipCls){
-  const kindLbl = String(cn.kind||'')==='return' ? 'คืนสินค้า' : 'สินค้าไม่ครบ';
-  const row = document.createElement('div');
-  row.className = 'row';
-  const meta = queueBits([
-    kindLbl,
-    cn.source_pimas_billno ? ('บิลซื้อ ' + esc(cn.source_pimas_billno)) : '',
-    esc(cn.vendor_name || cn.vendor_acctno || ''),
-    'สุทธิ ' + money(cn.aftertax),
-    cn.vendor_cn_no ? ('เลขเจ้าหนี้ ' + esc(cn.vendor_cn_no) + (cn.vendor_cn_date ? (' · ' + esc(cn.vendor_cn_date)) : '')) : '',
-    cn.reason ? esc(cn.reason) : '',
-  ]);
-  row.innerHTML = `<div class="q-main"><div class="q-title"><span class="chip ${chipCls||'ok'}">${esc(chipLbl)}</span><strong>${esc(cn.cn_billno||'-')}</strong></div>
-    <div class="meta">${meta}</div>
-    <div class="act"><div class="bar">
-      <button type="button" data-cn-view>ดูรายละเอียด</button>
-    </div></div></div>`;
-  wireCnViewPrint(row, cn.credit_note_id);
-  return row;
-}
-async function loadQueue(){
-  const kind = el('queueKind').value;
-  const box = el('queueList');
-  box.innerHTML = '<div class="meta" aria-busy="true">กำลังโหลดงานค้าง…</div>';
-  try{
-    let n = 0;
-    box.innerHTML = '';
-    if(kind === 'credit_note_done'){
-      const data = await api('/credit-notes?status=completed');
-      (data.credit_notes||[]).forEach(cn=>{
-        n++;
-        box.appendChild(renderCnListRow(cn, 'ครบแล้ว', 'ok'));
-      });
-    }else if(kind === 'credit_note_all'){
-      const data = await api('/credit-notes');
-      (data.credit_notes||[]).forEach(cn=>{
-        n++;
-        const st = String(cn.status||'');
-        const chip = st === 'awaiting_vendor_doc' ? 'รอเอกสาร' : (st === 'completed' ? 'ครบแล้ว' : st || 'ใบลดหนี้');
-        box.appendChild(renderCnListRow(cn, chip, st === 'completed' ? 'ok' : 'mismatch'));
-      });
-    }else if(kind === 'claim_open'){
-      const data = await api('/claims?status=open');
-      (data.claims||[]).forEach(c=>{
-        n++;
-        const openQty = (c.lines||[]).reduce((s,ln)=> s + Math.max(0, Number(ln.qty_claimed||0)-Number(ln.qty_received||0)), 0);
-        const codes = (c.lines||[]).map(ln=>ln.bcode).filter(Boolean).slice(0,3).join(', ');
-        const row = document.createElement('div');
-        row.className = 'row';
-        const meta = queueBits([
-          c.source_pimas_billno ? ('บิลซื้อ ' + esc(c.source_pimas_billno)) : '',
-          esc(c.vendor_name || c.vendor_acctno || ''),
-          'ค้างรับ ' + histQty(openQty),
-          codes,
-          c.reason ? esc(c.reason) : '',
-        ]);
-        row.innerHTML = `<div class="q-main"><div class="q-title"><span class="chip mismatch">รอรับเคลม</span><strong>${esc(c.wn_billno||'-')}</strong></div>
-          <div class="meta">${meta}</div>
-          <div class="act"><div class="bar" style="margin-top:8px">
-            <button type="button" data-claim-recv>รับของเคลม</button>
-          </div></div></div>`;
-        row.querySelector('[data-claim-recv]').onclick = ()=> openClaimRecvDlg(c.claim_id).catch(e=> showBanner(e.message||String(e), true));
-        box.appendChild(row);
-      });
-    }else{
-      const data = await api('/queue?status=open');
-      const seen = new Set();
-      (data.queue||[]).forEach(it=>{
-        const k = it.kind || 'other';
-        const group = KIND_LABEL[k] ? k : 'other';
-        if(kind && kind !== group) return;
-        const key = k + ':' + (it.id||'');
-        if(it.id && seen.has(key)) return;
-        seen.add(key);
-        n++;
-        const sum = queueSummary(it, group);
-        const row = document.createElement('div');
-        row.className = 'row';
-        row.innerHTML = `<div class="q-main"><div class="q-title"><span class="chip mismatch">${esc(KIND_LABEL[group])}</span><strong>${esc(sum.title)}</strong></div>
-          <div class="meta">${sum.meta}</div><div class="act"></div></div>`;
-        queueActionRow(row, it, group);
-        box.appendChild(row);
-      });
+  pager.hidden = false;
+  const from = (page - 1) * size + 1;
+  const to = Math.min(page * size, total);
+  info.textContent = `${from}–${to} จาก ${total}`;
+  btns.innerHTML = '';
+  const add = (label, p, on)=>{
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = on ? 'ghost on' : 'ghost';
+    b.textContent = label;
+    b.disabled = p < 1 || p > pages || (on && p === page);
+    if(!on || p !== page){
+      b.onclick = ()=> loadQueue({page: p}).catch(e=> showBanner(e.message, true));
     }
-    if(!n) box.innerHTML = '<div class="meta">ไม่มีงานค้างตามตัวกรองนี้</div>';
+    btns.appendChild(b);
+  };
+  add('‹', page - 1, false);
+  const windowSize = 5;
+  let start = Math.max(1, page - Math.floor(windowSize / 2));
+  let end = Math.min(pages, start + windowSize - 1);
+  start = Math.max(1, end - windowSize + 1);
+  for(let p = start; p <= end; p++) add(String(p), p, true);
+  add('›', page + 1, false);
+}
+function setQueueKind(kind){
+  queueState.kind = kind || '';
+  document.querySelectorAll('#queueKinds button').forEach(btn=>{
+    btn.classList.toggle('on', (btn.dataset.qkind || '') === queueState.kind);
+  });
+}
+async function loadQueue({page} = {}){
+  if(page != null) queueState.page = page;
+  queueState.status = el('queueStatus').value || 'open';
+  queueState.q = (el('queueQ').value || '').trim();
+  const box = el('queueList');
+  const empty = el('queueEmpty');
+  empty.hidden = true;
+  box.innerHTML = `<tr><td colspan="7" class="meta" aria-busy="true">กำลังโหลดงานค้าง…</td></tr>`;
+  try{
+    const params = new URLSearchParams({
+      status: queueState.status,
+      page: String(queueState.page || 1),
+      page_size: String(QUEUE_PAGE_SIZE),
+    });
+    if(queueState.kind) params.set('kind', queueState.kind);
+    if(queueState.q) params.set('q', queueState.q);
+    const data = await api('/queue?' + params.toString());
+    updateQueueCounts(data.counts || {});
+    queueState.total = Number(data.total != null ? data.total : data.count || 0);
+    queueState.page = Number(data.page || queueState.page || 1);
+    queueState.pageSize = Number(data.page_size || QUEUE_PAGE_SIZE) || QUEUE_PAGE_SIZE;
+    box.innerHTML = '';
+    const rows = data.queue || [];
+    if(!rows.length){
+      empty.hidden = false;
+      empty.textContent = queueState.status === 'done'
+        ? 'ไม่มีงานที่เรียบร้อยตามตัวกรองนี้'
+        : 'ไม่มีงานค้างตามตัวกรองนี้';
+    }else{
+      rows.forEach(it=> box.appendChild(renderQueueTableRow(it)));
+    }
+    renderQueuePager();
   }catch(e){
-    box.innerHTML = '<div class="meta">โหลดงานค้างไม่สำเร็จ</div>';
+    box.innerHTML = `<tr><td colspan="7" class="meta">โหลดงานค้างไม่สำเร็จ</td></tr>`;
+    el('queuePager').hidden = true;
     showBanner(e.message||String(e), true);
   }
 }
@@ -3445,7 +3511,20 @@ el('cnDocPrint').onclick = ()=>{
   if(!cnDocState.id) return;
   window.open(cnPrintUrl(cnDocState.id), '_blank', 'noopener');
 };
-el('queueKind').onchange = ()=> loadQueue().catch(e=> showBanner(e.message, true));
+document.querySelectorAll('#queueKinds button').forEach(btn=>{
+  btn.addEventListener('click', ()=>{
+    setQueueKind(btn.dataset.qkind || '');
+    loadQueue({page: 1}).catch(e=> showBanner(e.message, true));
+  });
+});
+el('queueStatus').onchange = ()=> loadQueue({page: 1}).catch(e=> showBanner(e.message, true));
+el('queueQ').addEventListener('input', ()=>{
+  clearTimeout(queueSearchTimer);
+  queueSearchTimer = setTimeout(
+    ()=> loadQueue({page: 1}).catch(e=> showBanner(e.message, true)),
+    300
+  );
+});
 el('btnPreview').onclick = ()=> previewStickers().catch(e=> showBanner(e.message, true));
 el('btnPrintDl').onclick = ()=> printStickers('download').catch(e=> showBanner(e.message, true));
 el('btnPrintLan').onclick = ()=> printStickers('print').catch(e=> showBanner(e.message, true));
