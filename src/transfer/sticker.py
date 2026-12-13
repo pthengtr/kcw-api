@@ -1,20 +1,17 @@
 """5×3.5 cm product barcode stickers for TSC TE310 / TTP-244 Pro (TSPL).
 
+    30010030                    [HQ] 13B-3-3.3
+    ลูกหมากแกนเลื่อนเกียร์บน/คันเร่งมือ RH
+    M5000-M9540 46x6.75x12/14
+    454040-95770 | 6-23-131-06
+    แท้สั่ง · หน่วย · CRRK | OTSMXLTM
     [=========== CODE 128 (full width) ===========]
-         07051647 | E6-3-9 | SYP
-    ไส้กรองเครื่อง กระดาษ
-    BT50 PRO,R/G 2012
-    แท้ • หน่วย • 7SSY1
-    -----------------------------------------------
-    FL-2137 | JU2Z6-731B | OTMTXTCM
 
-Thai text is rasterized (TSC built-in fonts are ASCII-only) as BITMAP.
-Both printers are 2-across (SIZE 102×35 mm) and invert BITMAP polarity.
-Barcode is full-width (10 mm tall) for scanning. The line under it is
-``{bcode} | {location} | {HQ|SYP}`` in one large row. The footer stays
-``{factory} | {genuine} | {price cipher}``; the price cipher is larger
-than the part numbers. ชื่อย่อ (ACODE) is not printed. Location comes
-from that site's ICMAS.
+Thai → Sarabun; Latin / digits → Noto Sans (bundled under fonts/).
+Rasterized as BITMAP (TSC built-ins are ASCII-only). Both printers are
+2-across (SIZE 102×35 mm) and invert BITMAP polarity. Barcode is 8 mm
+Code 128 at the bottom — no qty and no repeated BCODE under the bars.
+ชื่อย่อ (ACODE) is not printed. Location comes from that site's ICMAS.
 """
 
 from __future__ import annotations
@@ -35,25 +32,24 @@ logger = logging.getLogger(__name__)
 LABEL_WIDTH_MM = 50.0
 LABEL_HEIGHT_MM = 35.0
 LABEL_GAP_MM = 2.0
-LABEL_PAD_MM = 2.2
-BODY_FONT_MM = 2.2
-NAME_FONT_MM = 3.5
-MODEL_FONT_MM = 3.1
-# One line under the barcode: BCODE | location | print-site. Preferred size
-# shrinks down to IDENTITY_FONT_MIN_MM so a long bin code still fits.
-IDENTITY_FONT_MM = 3.8
-IDENTITY_FONT_MIN_MM = 2.5
-FOOT_FONT_MM = 2.3
-# Price cipher (OT…X…) is a bit larger than the factory / genuine numbers.
-PRICE_FONT_MM = 3.2
-PRICE_FONT_MIN_MM = 2.6
-# Full-width Code 128; taller bars for handheld scanners.
-BARCODE_HEIGHT_MM = 10.0
-# Gap under the identity line before the Thai name.
-NAME_GAP_AFTER_HEADER_MM = 0.7
-# Gap under the footer rule before factory | genuine | price.
-FOOT_TEXT_GAP_MM = 0.45
-FOOT_H_MM = 6.4
+LABEL_PAD_MM = 1.6
+# Spec sizes are in pt (1 pt = 25.4/72 mm).
+PT_TO_MM = 25.4 / 72.0
+BCODE_FONT_PT = 11.0
+SITE_BADGE_FONT_PT = 7.5
+LOCATION_FONT_PT = 9.0
+NAME_FONT_PT = 9.0
+NAME_FONT_MIN_PT = 8.0
+MODEL_FONT_PT = 8.5
+PARTS_FONT_PT = 8.5
+META_FONT_PT = 7.5
+# Full-width Code 128 at the bottom.
+BARCODE_HEIGHT_MM = 8.0
+LINE_GAP_MM = 0.55
+BARCODE_GAP_MM = 0.7
+SITE_BADGE_PAD_X_MM = 0.45
+SITE_BADGE_PAD_Y_MM = 0.2
+SITE_LOC_GAP_MM = 0.55
 TSPL_BIT0_PRINTS_MARK = "kcw_tspl_bit0_prints"
 MAX_QTY_PER_LINE = 200
 MAX_COPIES_TOTAL = 1000
@@ -99,28 +95,31 @@ PRICE_DIGIT_TO_LETTER = {
 }
 PRICE_LETTER_TO_DIGIT = {v: k for k, v in PRICE_DIGIT_TO_LETTER.items()}
 
-# Noto Sans Thai has no Latin glyphs — pair it with Noto/DejaVu for BCODE/prices.
-# Bundled first: the print host often has only DejaVu, which draws Thai as empty boxes.
+# Thai → Sarabun; Latin/digits → Noto Sans. Bundled first so print hosts without
+# system Thai fonts still render correctly (DejaVu draws Thai as empty boxes).
 _BUNDLED_FONTS = Path(__file__).resolve().parent / "fonts"
-_FONT_THAI_CANDIDATES = (
-    _BUNDLED_FONTS / "NotoSansThai-Regular.ttf",
+_FONT_WEIGHT_FILES: dict[int, tuple[str, str]] = {
+    400: ("Sarabun-Regular.ttf", "NotoSans-Regular.ttf"),
+    500: ("Sarabun-Medium.ttf", "NotoSans-Medium.ttf"),
+    600: ("Sarabun-SemiBold.ttf", "NotoSans-SemiBold.ttf"),
+    700: ("Sarabun-Bold.ttf", "NotoSans-Bold.ttf"),
+}
+_FONT_THAI_FALLBACK = (
     Path("/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf"),
     Path("/usr/share/fonts/truetype/noto/NotoLoopedThai-Regular.ttf"),
     Path("/usr/share/fonts/truetype/tlwg/Waree.ttf"),
-    Path("/usr/share/fonts/truetype/tlwg/Loma.ttf"),
 )
-_FONT_THAI_BOLD_CANDIDATES = (
-    _BUNDLED_FONTS / "NotoSansThai-Bold.ttf",
+_FONT_THAI_BOLD_FALLBACK = (
     Path("/usr/share/fonts/truetype/noto/NotoSansThai-Bold.ttf"),
     Path("/usr/share/fonts/truetype/noto/NotoLoopedThai-Bold.ttf"),
     Path("/usr/share/fonts/truetype/tlwg/Waree-Bold.ttf"),
 )
-_FONT_LATIN_CANDIDATES = (
+_FONT_LATIN_FALLBACK = (
     Path("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
     Path("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
     Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
 )
-_FONT_LATIN_BOLD_CANDIDATES = (
+_FONT_LATIN_BOLD_FALLBACK = (
     Path("/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"),
     Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
     Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
@@ -279,7 +278,7 @@ def normalize_site(site: str | None) -> str:
 
 
 def format_header_line(location: str, site: str = "") -> str:
-    """``{location} | {HQ|SYP}`` for the box that prints the sticker (TRANSFER_SITE)."""
+    """Legacy helper: ``{location} | {HQ|SYP}``. Layout draws site as a badge."""
     loc = (location or "").strip()
     site_key = normalize_site(site)
     if loc and site_key:
@@ -288,7 +287,7 @@ def format_header_line(location: str, site: str = "") -> str:
 
 
 def format_identity_line(bcode: str, location: str = "", site: str = "") -> str:
-    """``{bcode} | {location} | {HQ|SYP}`` on one line under the barcode."""
+    """Legacy helper kept for callers/tests; sticker no longer prints this row."""
     parts: list[str] = []
     code = (bcode or "").strip()
     if code:
@@ -301,10 +300,31 @@ def format_identity_line(bcode: str, location: str = "", site: str = "") -> str:
 
 def format_meta_line(brand: str = "", unit: str = "", company: str = "") -> str:
     parts = [p.strip() for p in (brand, unit, company) if (p or "").strip()]
-    return " • ".join(parts)
+    return " · ".join(parts)
+
+
+def format_parts_line(genuine_no: str = "", factory_no: str = "") -> str:
+    """``เบอร์แท้ | เบอร์โรงงาน`` — skip empty sides so separators stay clean."""
+    parts = [p.strip() for p in (genuine_no, factory_no) if (p or "").strip()]
+    return " | ".join(parts)
+
+
+def format_meta_price_line(
+    brand: str = "",
+    unit: str = "",
+    company: str = "",
+    price_code: str = "",
+) -> str:
+    """``ยี่ห้อ · หน่วย · เจ้าหนี้ | รหัสราคา`` without dangling separators."""
+    left = format_meta_line(brand, unit, company)
+    price = (price_code or "").strip()
+    if left and price:
+        return f"{left} | {price}"
+    return left or price
 
 
 def format_footer_line(factory_no: str = "", genuine_no: str = "", price_code: str = "") -> str:
+    """Legacy helper (old footer order). Prefer format_parts_line + price on meta."""
     parts = [p.strip() for p in (factory_no, genuine_no, price_code) if (p or "").strip()]
     return " | ".join(parts)
 
@@ -373,14 +393,40 @@ def _first_font(
 _thai_font_missing_logged = False
 
 
-def _load_font_pair(size: int, *, bold: bool = False) -> tuple[ImageFont.ImageFont, ImageFont.ImageFont]:
-    global _thai_font_missing_logged
-    thai = _first_font(
-        _FONT_THAI_BOLD_CANDIDATES if bold else _FONT_THAI_CANDIDATES,
-        size,
-        require_thai=True,
+def _normalize_weight(weight: int) -> int:
+    if weight >= 700:
+        return 700
+    if weight >= 600:
+        return 600
+    if weight >= 500:
+        return 500
+    return 400
+
+
+def _font_candidates_for_weight(weight: int) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
+    key = _normalize_weight(weight)
+    thai_name, latin_name = _FONT_WEIGHT_FILES[key]
+    boldish = key >= 600
+    thai = (_BUNDLED_FONTS / thai_name,) + (
+        _FONT_THAI_BOLD_FALLBACK if boldish else _FONT_THAI_FALLBACK
     )
-    latin = _first_font(_FONT_LATIN_BOLD_CANDIDATES if bold else _FONT_LATIN_CANDIDATES, size)
+    latin = (_BUNDLED_FONTS / latin_name,) + (
+        _FONT_LATIN_BOLD_FALLBACK if boldish else _FONT_LATIN_FALLBACK
+    )
+    return thai, latin
+
+
+def _load_font_pair(
+    size: int,
+    *,
+    bold: bool = False,
+    weight: int | None = None,
+) -> tuple[ImageFont.ImageFont, ImageFont.ImageFont]:
+    global _thai_font_missing_logged
+    resolved = _normalize_weight(700 if bold and weight is None else (weight or 400))
+    thai_cands, latin_cands = _font_candidates_for_weight(resolved)
+    thai = _first_font(thai_cands, size, require_thai=True)
+    latin = _first_font(latin_cands, size)
     fallback = ImageFont.load_default()
     if thai is None:
         if not _thai_font_missing_logged:
@@ -392,6 +438,23 @@ def _load_font_pair(size: int, *, bold: bool = False) -> tuple[ImageFont.ImageFo
     if latin is None:
         latin = thai or fallback
     return latin, thai
+
+
+def _pt_to_mm(pt: float) -> float:
+    return float(pt) * PT_TO_MM
+
+
+def _load_font_pair_pt(
+    dots_mm: int,
+    pt: float,
+    *,
+    weight: int,
+    min_px: int = 8,
+) -> tuple[ImageFont.ImageFont, ImageFont.ImageFont]:
+    return _load_font_pair(
+        max(min_px, _mm(dots_mm, _pt_to_mm(pt))),
+        weight=weight,
+    )
 
 
 def _is_thai(ch: str) -> bool:
@@ -422,11 +485,13 @@ def _draw_mixed(
     text: str,
     latin: ImageFont.ImageFont,
     thai: ImageFont.ImageFont,
+    *,
+    fill: int = 0,
 ) -> None:
     x, y = xy
     for chunk, is_thai in _script_runs(text):
         font = thai if is_thai else latin
-        draw.text((x, y), chunk, font=font, fill=0)
+        draw.text((x, y), chunk, font=font, fill=fill)
         x += draw.textlength(chunk, font=font)
 
 
@@ -527,28 +592,16 @@ def _name_max_width(dots_mm: int) -> int:
     return _mm(dots_mm, LABEL_WIDTH_MM) - 2 * _mm(dots_mm, LABEL_PAD_MM)
 
 
-def sticker_name_lines(descr: str, *, printer_model: str = "te310") -> list[str]:
-    """Wrap the product name at full label width (2 lines max)."""
-    profile = printer_profile(printer_model)
-    dots_mm = int(profile["dots_mm"])
-    probe = Image.new("1", (8, 8), 1)
-    draw = ImageDraw.Draw(probe)
-    latin, thai = _load_font_pair(max(16, _mm(dots_mm, NAME_FONT_MM)), bold=True)
-    return _wrap_text(draw, descr, latin, thai, _name_max_width(dots_mm), max_lines=2)
-
-
-def _mm_steps(preferred_mm: float, minimum_mm: float):
-    """Preferred size down to the floor, in 0.1 mm steps."""
-    start = int(round(preferred_mm * 10))
-    stop = int(round(minimum_mm * 10))
-    if start < stop:
-        start = stop
-    for tenths in range(start, stop - 1, -1):
-        yield tenths / 10.0
-
-
-def _font_pair_for_mm(dots_mm: int, mm: float, *, bold: bool, min_px: int):
-    return _load_font_pair(max(min_px, _mm(dots_mm, mm)), bold=bold)
+def _pt_steps(preferred_pt: float, minimum_pt: float, step: float = 0.25):
+    """Preferred size down to the floor."""
+    pt = float(preferred_pt)
+    floor = float(minimum_pt)
+    if pt < floor:
+        pt = floor
+    while pt > floor + 1e-9:
+        yield pt
+        pt = round(pt - step, 4)
+    yield floor
 
 
 def _run_metrics(latin: ImageFont.ImageFont, thai: ImageFont.ImageFont) -> tuple[int, int]:
@@ -557,106 +610,206 @@ def _run_metrics(latin: ImageFont.ImageFont, thai: ImageFont.ImageFont) -> tuple
     return max(int(latin_ascent), int(thai_ascent)), max(int(latin_descent), int(thai_descent))
 
 
-def _fit_single_line(
+def _line_height(latin: ImageFont.ImageFont, thai: ImageFont.ImageFont) -> int:
+    ascent, descent = _run_metrics(latin, thai)
+    return ascent + descent
+
+
+def _mixed_ink_height(
     draw: ImageDraw.ImageDraw,
     text: str,
+    latin: ImageFont.ImageFont,
+    thai: ImageFont.ImageFont,
+) -> int:
+    """Visible text height (bbox). Falls back to em-box when empty."""
+    raw = text or ""
+    if not raw.strip():
+        return _line_height(latin, thai)
+    x = 0.0
+    top: float | None = None
+    bottom: float | None = None
+    for chunk, is_thai in _script_runs(raw):
+        font = thai if is_thai else latin
+        bbox = draw.textbbox((x, 0), chunk, font=font)
+        top = bbox[1] if top is None else min(top, bbox[1])
+        bottom = bbox[3] if bottom is None else max(bottom, bbox[3])
+        x += draw.textlength(chunk, font=font)
+    if top is None or bottom is None:
+        return _line_height(latin, thai)
+    return max(1, int(math.ceil(bottom - top)))
+
+
+def _advance_for_line(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    latin: ImageFont.ImageFont,
+    thai: ImageFont.ImageFont,
+    dots_mm: int,
+    pt: float,
+) -> int:
+    """Step to the next baseline row — nominal size, not the full em box."""
+    ink = _mixed_ink_height(draw, text, latin, thai)
+    nominal = _mm(dots_mm, _pt_to_mm(pt))
+    return max(ink, nominal)
+
+
+def _fit_name_block(
+    draw: ImageDraw.ImageDraw,
+    descr: str,
     dots_mm: int,
     max_width: int,
-    preferred_mm: float,
-    minimum_mm: float,
-    *,
-    bold: bool,
-    min_px: int,
-) -> tuple[str, ImageFont.ImageFont | None, ImageFont.ImageFont | None]:
-    """Largest font in [minimum, preferred] that fits; ellipsize only at the floor."""
-    raw = (text or "").strip()
+) -> tuple[list[str], ImageFont.ImageFont, ImageFont.ImageFont]:
+    """Prefer one line in the 8–9 pt band; wrap only when still too wide."""
+    raw = (descr or "").strip()
+    latin, thai = _load_font_pair_pt(dots_mm, NAME_FONT_PT, weight=600, min_px=10)
     if not raw:
-        return "", None, None
-    chosen: tuple[ImageFont.ImageFont, ImageFont.ImageFont] | None = None
-    for mm in _mm_steps(preferred_mm, minimum_mm):
-        latin, thai = _font_pair_for_mm(dots_mm, mm, bold=bold, min_px=min_px)
-        chosen = (latin, thai)
+        return [], latin, thai
+    # Spec band is 8–9 pt; allow a hair under 8 pt to keep one line before wrapping.
+    for pt in _pt_steps(NAME_FONT_PT, 7.5):
+        latin, thai = _load_font_pair_pt(dots_mm, pt, weight=600, min_px=10)
         if _text_length(draw, raw, latin, thai) <= max_width:
-            return raw, latin, thai
-    assert chosen is not None
-    latin, thai = chosen
-    return _fit_text(draw, raw, latin, thai, max_width), latin, thai
+            return [raw], latin, thai
+    latin, thai = _load_font_pair_pt(dots_mm, NAME_FONT_MIN_PT, weight=600, min_px=10)
+    return _wrap_text(draw, raw, latin, thai, max_width, max_lines=2), latin, thai
 
 
-def _draw_baseline_runs(
+def sticker_name_lines(descr: str, *, printer_model: str = "te310") -> list[str]:
+    """Wrap / autofit the product name at full label width (2 lines max)."""
+    profile = printer_profile(printer_model)
+    dots_mm = int(profile["dots_mm"])
+    probe = Image.new("1", (8, 8), 1)
+    draw = ImageDraw.Draw(probe)
+    lines, _latin, _thai = _fit_name_block(draw, descr, dots_mm, _name_max_width(dots_mm))
+    return lines
+
+
+def _draw_site_badge(
     draw: ImageDraw.ImageDraw,
-    x: float,
-    top: float,
-    runs: list[tuple[str, ImageFont.ImageFont, ImageFont.ImageFont]],
-) -> int:
-    """Draw runs on one baseline. ``top`` is the top of the tallest em box."""
-    if not runs:
-        return 0
-    metrics = [_run_metrics(latin, thai) for _, latin, thai in runs]
-    max_ascent = max(ascent for ascent, _ in metrics)
-    max_descent = max(descent for _, descent in metrics)
-    baseline = top + max_ascent
-    cursor = x
-    for (text, latin, thai), (ascent, _) in zip(runs, metrics):
-        _draw_mixed(draw, (cursor, baseline - ascent), text, latin, thai)
-        cursor += _text_length(draw, text, latin, thai)
-    return max_ascent + max_descent
+    *,
+    site: str,
+    right: float,
+    baseline: float,
+    ascent: int,
+    descent: int,
+    latin: ImageFont.ImageFont,
+    thai: ImageFont.ImageFont,
+    dots_mm: int,
+) -> float:
+    """Draw white HQ/SYP on a black pill; return the left edge of the badge."""
+    text = normalize_site(site)
+    if not text:
+        return right
+    pad_x = _mm(dots_mm, SITE_BADGE_PAD_X_MM)
+    pad_y = _mm(dots_mm, SITE_BADGE_PAD_Y_MM)
+    text_w = _text_length(draw, text, latin, thai)
+    box_w = text_w + pad_x * 2
+    box_h = ascent + descent + pad_y * 2
+    x1 = right
+    x0 = x1 - box_w
+    y1 = baseline + descent + pad_y
+    y0 = y1 - box_h
+    draw.rectangle([int(x0), int(y0), int(x1) - 1, int(y1) - 1], fill=0)
+    _draw_mixed(draw, (x0 + pad_x, baseline - ascent), text, latin, thai, fill=1)
+    return x0
 
 
-def _footer_runs(
+def _draw_header_row(
     draw: ImageDraw.ImageDraw,
     label: StickerLabel,
+    *,
+    pad: int,
+    full_w: int,
+    y: float,
     dots_mm: int,
-    max_width: int,
-) -> list[tuple[str, ImageFont.ImageFont, ImageFont.ImageFont]]:
-    """``factory | genuine`` at the footer size, price cipher a bit larger."""
-    prefix = " | ".join(
-        part.strip()
-        for part in (label.factory_no, label.genuine_no)
-        if (part or "").strip()
-    )
-    price = (label.price_code or "").strip()
-    if not prefix and not price:
-        return []
+) -> float:
+    """BCODE left; HQ/SYP black badge + location right. Returns y after the row."""
+    bcode = (label.bcode or "").strip()
+    site = normalize_site(label.site)
+    location = (label.location or "").strip()
 
-    foot_latin, foot_thai = _font_pair_for_mm(dots_mm, FOOT_FONT_MM, bold=True, min_px=12)
-    sep = " | " if prefix and price else ""
-    price_latin, price_thai = foot_latin, foot_thai
-    for mm in _mm_steps(PRICE_FONT_MM, PRICE_FONT_MIN_MM if price else FOOT_FONT_MM):
-        price_latin, price_thai = _font_pair_for_mm(dots_mm, mm, bold=True, min_px=12)
-        width = 0.0
-        if prefix:
-            width += _text_length(draw, prefix, foot_latin, foot_thai)
-        if sep:
-            width += _text_length(draw, sep, foot_latin, foot_thai)
-        if price:
-            width += _text_length(draw, price, price_latin, price_thai)
-        if width <= max_width:
-            break
+    latin_code, thai_code = _load_font_pair_pt(dots_mm, BCODE_FONT_PT, weight=700, min_px=12)
+    latin_site, thai_site = _load_font_pair_pt(dots_mm, SITE_BADGE_FONT_PT, weight=700, min_px=9)
+    latin_loc, thai_loc = _load_font_pair_pt(dots_mm, LOCATION_FONT_PT, weight=600, min_px=10)
 
-    price_w = _text_length(draw, price, price_latin, price_thai) if price else 0.0
-    sep_w = _text_length(draw, sep, foot_latin, foot_thai) if sep else 0.0
-    if price and price_w > max_width and not prefix:
-        price = _fit_text(draw, price, price_latin, price_thai, max_width)
-        price_w = _text_length(draw, price, price_latin, price_thai)
-    if prefix:
-        avail = int(max_width - price_w - sep_w)
-        if avail <= 0:
-            prefix = ""
-            sep = ""
+    metrics = []
+    if bcode:
+        metrics.append(_run_metrics(latin_code, thai_code))
+    if site:
+        metrics.append(_run_metrics(latin_site, thai_site))
+    if location:
+        metrics.append(_run_metrics(latin_loc, thai_loc))
+    if not metrics:
+        return y
+    max_ascent = max(a for a, _ in metrics)
+    max_descent = max(d for _, d in metrics)
+    baseline = y + max_ascent
+    right = float(pad + full_w)
+
+    if location:
+        # Prefer full location text — shrink before ellipsizing.
+        avail_guess = full_w
+        if bcode:
+            avail_guess = max(
+                40,
+                int(
+                    full_w
+                    - _text_length(draw, bcode, latin_code, thai_code)
+                    - _mm(dots_mm, 2.0)
+                    - (
+                        _text_length(draw, site, latin_site, thai_site)
+                        + 2 * _mm(dots_mm, SITE_BADGE_PAD_X_MM)
+                        + _mm(dots_mm, SITE_LOC_GAP_MM)
+                        if site
+                        else 0
+                    )
+                ),
+            )
+        loc_text = location
+        for pt in _pt_steps(LOCATION_FONT_PT, 6.5):
+            latin_loc, thai_loc = _load_font_pair_pt(dots_mm, pt, weight=600, min_px=9)
+            if _text_length(draw, location, latin_loc, thai_loc) <= avail_guess:
+                loc_text = location
+                break
         else:
-            prefix = _fit_text(draw, prefix, foot_latin, foot_thai, avail)
-            if not prefix:
-                sep = ""
+            loc_text = _fit_text(draw, location, latin_loc, thai_loc, avail_guess)
+        loc_w = _text_length(draw, loc_text, latin_loc, thai_loc)
+        _draw_mixed(draw, (right - loc_w, baseline - _run_metrics(latin_loc, thai_loc)[0]), loc_text, latin_loc, thai_loc)
+        right -= loc_w
+        if site:
+            right -= _mm(dots_mm, SITE_LOC_GAP_MM)
 
-    runs: list[tuple[str, ImageFont.ImageFont, ImageFont.ImageFont]] = []
-    if prefix:
-        runs.append((prefix, foot_latin, foot_thai))
-    if sep and prefix and price:
-        runs.append((sep, foot_latin, foot_thai))
-    if price:
-        runs.append((price, price_latin, price_thai))
-    return runs
+    if site:
+        right = _draw_site_badge(
+            draw,
+            site=site,
+            right=right,
+            baseline=baseline,
+            ascent=_run_metrics(latin_site, thai_site)[0],
+            descent=_run_metrics(latin_site, thai_site)[1],
+            latin=latin_site,
+            thai=thai_site,
+            dots_mm=dots_mm,
+        )
+
+    if bcode:
+        max_bcode_w = max(20, int(right - pad - _mm(dots_mm, 0.8)))
+        code_text = bcode
+        for pt in _pt_steps(BCODE_FONT_PT, 8.0):
+            latin_code, thai_code = _load_font_pair_pt(dots_mm, pt, weight=700, min_px=11)
+            if _text_length(draw, bcode, latin_code, thai_code) <= max_bcode_w:
+                code_text = bcode
+                break
+        else:
+            code_text = _fit_text(draw, bcode, latin_code, thai_code, max_bcode_w)
+        _draw_mixed(
+            draw,
+            (pad, baseline - _run_metrics(latin_code, thai_code)[0]),
+            code_text,
+            latin_code,
+            thai_code,
+        )
+
+    return y + max_ascent + max_descent
 
 
 def render_label_image(label: StickerLabel, *, printer_model: str = "te310") -> Image.Image:
@@ -669,67 +822,95 @@ def render_label_image(label: StickerLabel, *, printer_model: str = "te310") -> 
     draw = ImageDraw.Draw(img)
 
     pad = _mm(dots_mm, LABEL_PAD_MM)
-    barcode_left = pad
-    barcode_right = width - pad
-    barcode_top = pad
-    barcode_bottom = pad + _mm(dots_mm, BARCODE_HEIGHT_MM)
     full_w = width - pad * 2
+    gap = _mm(dots_mm, LINE_GAP_MM)
+    barcode_h = _mm(dots_mm, BARCODE_HEIGHT_MM)
+    barcode_bottom = height - pad
+    barcode_top = barcode_bottom - barcode_h
+    text_bottom = barcode_top - _mm(dots_mm, BARCODE_GAP_MM)
 
-    latin_name, thai_name = _load_font_pair(max(16, _mm(dots_mm, NAME_FONT_MM)), bold=True)
-    latin_model, thai_model = _load_font_pair(max(15, _mm(dots_mm, MODEL_FONT_MM)), bold=True)
-    latin_meta, thai_meta = _load_font_pair(max(11, _mm(dots_mm, BODY_FONT_MM)))
+    def _emit(
+        text: str,
+        *,
+        preferred_pt: float,
+        min_pt: float,
+        weight: int,
+        min_px: int,
+        ellipsize: bool,
+    ) -> None:
+        nonlocal y
+        raw = (text or "").strip()
+        if not raw:
+            return
+        used_pt = preferred_pt
+        latin, thai = _load_font_pair_pt(dots_mm, preferred_pt, weight=weight, min_px=min_px)
+        shown = raw
+        for pt in _pt_steps(preferred_pt, min_pt):
+            latin, thai = _load_font_pair_pt(dots_mm, pt, weight=weight, min_px=min_px)
+            used_pt = pt
+            if _text_length(draw, raw, latin, thai) <= full_w:
+                shown = raw
+                break
+        else:
+            if not ellipsize:
+                # Keep full genuine/factory text even if slightly tight.
+                shown = raw
+            else:
+                shown = _fit_text(draw, raw, latin, thai, full_w)
+        if not shown:
+            return
+        line_h = _advance_for_line(draw, shown, latin, thai, dots_mm, used_pt)
+        if y + line_h > text_bottom:
+            return
+        _draw_mixed(draw, (pad, y), shown, latin, thai)
+        y += line_h + gap
 
-    _draw_code128(draw, label.bcode, (barcode_left, barcode_top, barcode_right, barcode_bottom))
-    y = barcode_bottom + _mm(dots_mm, 0.2)
-    identity, latin_id, thai_id = _fit_single_line(
-        draw,
-        format_identity_line(label.bcode, label.location, label.site),
-        dots_mm,
-        full_w,
-        IDENTITY_FONT_MM,
-        IDENTITY_FONT_MIN_MM,
-        bold=True,
-        min_px=14,
-    )
-    if identity and latin_id is not None and thai_id is not None:
-        identity_w = _text_length(draw, identity, latin_id, thai_id)
-        identity_x = pad + max(0, (full_w - identity_w) / 2)
-        _draw_mixed(draw, (identity_x, y), identity, latin_id, thai_id)
-        ascent, descent = _run_metrics(latin_id, thai_id)
-        y += ascent + descent + _mm(dots_mm, NAME_GAP_AFTER_HEADER_MM)
+    y = float(pad)
+    y = _draw_header_row(draw, label, pad=pad, full_w=full_w, y=y, dots_mm=dots_mm)
+    y += gap
 
-    rule_y = height - _mm(dots_mm, FOOT_H_MM)
-    draw.line(
-        [(_mm(dots_mm, 1.2), rule_y), (width - _mm(dots_mm, 1.2), rule_y)],
-        fill=0,
-        width=1,
-    )
-    footer_runs = _footer_runs(draw, label, dots_mm, full_w)
-    if footer_runs:
-        _draw_baseline_runs(draw, pad, rule_y + _mm(dots_mm, FOOT_TEXT_GAP_MM), footer_runs)
-
-    name_step = _mm(dots_mm, NAME_FONT_MM) + _mm(dots_mm, 0.15)
-    for line in sticker_name_lines(label.descr, printer_model=printer_model):
-        if y + name_step > rule_y - _mm(dots_mm, 0.2):
+    name_lines, latin_name, thai_name = _fit_name_block(draw, label.descr, dots_mm, full_w)
+    # Name size after autofit is between ~7.5–9 pt; use mid for advance.
+    name_pt = NAME_FONT_PT
+    if name_lines and _text_length(draw, name_lines[0], latin_name, thai_name) > full_w * 0.98:
+        name_pt = NAME_FONT_MIN_PT
+    for i, line in enumerate(name_lines):
+        line_h = _advance_for_line(draw, line, latin_name, thai_name, dots_mm, name_pt)
+        if y + line_h > text_bottom:
             break
         _draw_mixed(draw, (pad, y), line, latin_name, thai_name)
-        y += name_step
+        y += line_h
+        if i + 1 < len(name_lines):
+            y += _mm(dots_mm, 0.15)
+    if name_lines:
+        y += gap
 
-    model = _fit_text(draw, label.model, latin_model, thai_model, full_w)
-    if model and y + _mm(dots_mm, MODEL_FONT_MM) <= rule_y - _mm(dots_mm, 0.2):
-        _draw_mixed(draw, (pad, y), model, latin_model, thai_model)
-        y += _mm(dots_mm, MODEL_FONT_MM) + _mm(dots_mm, 0.3)
-
-    meta = _fit_text(
-        draw,
-        format_meta_line(label.brand, label.unit, label.company),
-        latin_meta,
-        thai_meta,
-        full_w,
+    _emit(
+        label.model,
+        preferred_pt=MODEL_FONT_PT,
+        min_pt=6.5,
+        weight=500,
+        min_px=9,
+        ellipsize=True,
     )
-    if meta and y < rule_y - _mm(dots_mm, 0.4):
-        _draw_mixed(draw, (pad, y), meta, latin_meta, thai_meta)
+    _emit(
+        format_parts_line(label.genuine_no, label.factory_no),
+        preferred_pt=PARTS_FONT_PT,
+        min_pt=6.0,
+        weight=500,
+        min_px=9,
+        ellipsize=False,
+    )
+    _emit(
+        format_meta_price_line(label.brand, label.unit, label.company, label.price_code),
+        preferred_pt=META_FONT_PT,
+        min_pt=5.5,
+        weight=400,
+        min_px=8,
+        ellipsize=True,
+    )
 
+    _draw_code128(draw, label.bcode, (pad, barcode_top, width - pad, barcode_bottom))
     return img
 
 
