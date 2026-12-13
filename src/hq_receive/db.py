@@ -411,6 +411,65 @@ def mark_confirmed(
     return updated
 
 
+def patch_receipt_doc_type(
+    receipt_id: str, *, doc_type: str, actor: str
+) -> dict[str, Any]:
+    """Overlay-only ``doc_type`` update for a confirmed bill. Never touches PARTS9."""
+    rid = str(receipt_id or "").strip()
+    dtype = str(doc_type or "").strip().lower()
+    if not rid:
+        raise HqReceiveError("missing_id", "ไม่พบรหัสใบรับ")
+    if dtype not in {"tax_invoice", "delivery_note"}:
+        raise HqReceiveError(
+            "invalid_doc_type",
+            "เปลี่ยนได้เฉพาะบิล VAT กับบิลรอใบกำกับภาษี",
+        )
+
+    patch = {
+        "doc_type": dtype,
+        "updated_by": actor,
+        "updated_at": _now(),
+    }
+    if rid in _MEMORY or _use_memory():
+        row = _MEMORY.get(rid)
+        if not row:
+            raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
+        if str(row.get("status") or "") != "confirmed":
+            raise HqReceiveError(
+                "not_confirmed",
+                "เปลี่ยนประเภทบิลได้เฉพาะบิลที่ยืนยันรับเข้าแล้ว",
+            )
+        row.update(patch)
+        _MEMORY[rid] = row
+        out = dict(row)
+        out["_storage"] = "memory"
+        return out
+
+    client = get_hq_receive_supabase_client()
+    updated = _first(
+        _table(client, "receipts")
+        .update(patch)
+        .eq("receipt_id", rid)
+        .eq("status", "confirmed")
+        .execute()
+    )
+    if not updated:
+        existing = _first(
+            _table(client, "receipts").select("status").eq("receipt_id", rid).limit(1).execute()
+        )
+        if not existing:
+            raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
+        raise HqReceiveError(
+            "not_confirmed",
+            "เปลี่ยนประเภทบิลได้เฉพาะบิลที่ยืนยันรับเข้าแล้ว",
+        )
+    updated["lines"] = _rows(
+        _table(client, "lines").select("*").eq("receipt_id", rid).order("line_no").execute()
+    )
+    updated["_storage"] = "supabase"
+    return updated
+
+
 CANCELABLE_STATUSES = ("draft", "dry_run")
 
 
@@ -482,10 +541,26 @@ _HISTORY_STATUS_LABELS = {
     "canceled": "ยกเลิก",
 }
 
+# Display/search labels for overlay doc_type (history status chip uses delivery_note).
+_HISTORY_DOC_TYPE_LABELS = {
+    "delivery_note": "รอใบกำกับภาษี",
+    "tax_invoice": "บิล VAT",
+    "non_vat": "บิลไม่มี VAT",
+}
+
 _HISTORY_LIST_COLS = (
     "receipt_id,short_id,status,vendor_acctno,vendor_name,vendor_billno,"
     "kcw_billno,pimas_billno,receive_date,net,doc_type,confirmed_at,updated_at,extraction_id"
 )
+
+
+def history_display_status(row: dict[str, Any]) -> str:
+    """Thai status for history list/detail. Confirmed DO → รอใบกำกับภาษี."""
+    status = str(row.get("status") or "")
+    doc_type = str(row.get("doc_type") or "tax_invoice")
+    if status in {"confirmed", "editing"} and doc_type == "delivery_note":
+        return "รอใบกำกับภาษี"
+    return _HISTORY_STATUS_LABELS.get(status, status or "-")
 
 
 def _history_search_needle(q: str) -> str:
@@ -508,6 +583,7 @@ def _history_row_matches(row: dict[str, Any], needle: str) -> bool:
     if not n:
         return True
     status = str(row.get("status") or "")
+    doc_type = str(row.get("doc_type") or "")
     hay = " ".join(
         [
             str(row.get(k) or "")
@@ -518,11 +594,16 @@ def _history_row_matches(row: dict[str, Any], needle: str) -> bool:
                 "vendor_acctno",
                 "vendor_name",
                 "status",
+                "doc_type",
                 "short_id",
                 "receipt_id",
             )
         ]
-        + [_HISTORY_STATUS_LABELS.get(status, "")]
+        + [
+            _HISTORY_STATUS_LABELS.get(status, ""),
+            history_display_status(row),
+            _HISTORY_DOC_TYPE_LABELS.get(doc_type, ""),
+        ]
     ).lower()
     return n in hay
 
@@ -538,6 +619,17 @@ def _history_status_codes_for_needle(needle: str) -> list[str]:
     ]
 
 
+def _history_doc_types_for_needle(needle: str) -> list[str]:
+    n = (needle or "").strip().lower()
+    if not n:
+        return []
+    return [
+        code
+        for code, label in _HISTORY_DOC_TYPE_LABELS.items()
+        if n in code.lower() or n in label.lower()
+    ]
+
+
 def _history_filter_parts(needle: str) -> list[str]:
     # PostgREST ``or`` + ``ilike`` on text columns only.
     # ``receipt_id`` is uuid — ``ilike`` yields Postgres 42883 (uuid ~~* unknown).
@@ -549,6 +641,7 @@ def _history_filter_parts(needle: str) -> list[str]:
         f"vendor_name.ilike.%{needle}%",
         f"short_id.ilike.%{needle}%",
         f"status.ilike.%{needle}%",
+        f"doc_type.ilike.%{needle}%",
     ]
     try:
         parts.append(f"receipt_id.eq.{uuid.UUID(str(needle))}")
@@ -556,6 +649,8 @@ def _history_filter_parts(needle: str) -> list[str]:
         pass
     for code in _history_status_codes_for_needle(needle):
         parts.append(f"status.eq.{code}")
+    for code in _history_doc_types_for_needle(needle):
+        parts.append(f"doc_type.eq.{code}")
     return parts
 
 

@@ -590,6 +590,8 @@ dialog h3{margin:0 0 10px;font-size:16px}
     <div id="hdAmendLog" style="margin-top:12px;font-size:13px"></div>
     <div class="bar" style="margin-top:12px;justify-content:flex-end">
       <button type="button" id="hdResume" hidden>ทำรายการต่อ</button>
+      <button type="button" id="hdToPendingTax" hidden>เปลี่ยนเป็นรอใบกำกับ</button>
+      <button type="button" id="hdToTaxInvoice" hidden>เปลี่ยนเป็นบิล VAT</button>
       <button type="button" id="hdUnlock" hidden>ปลดล็อกแก้ไข</button>
       <button type="button" id="hdLock" hidden>ล็อกกลับ (ไม่แก้)</button>
       <button type="button" id="hdReturn" hidden>คืน / เคลม</button>
@@ -3169,6 +3171,7 @@ function renderStickerJobs(){
 }
 
 const HIST_STATUS = {draft:'ร่าง', dry_run:'ร่าง (ทดสอบ)', editing:'ปลดล็อกแก้ไข', confirming:'กำลังยืนยัน', confirmed:'รับเข้าแล้ว', canceled:'ยกเลิก'};
+const HIST_DOC_TYPE = {tax_invoice:'บิล VAT', delivery_note:'บิลรอใบกำกับภาษี', non_vat:'บิลไม่มี VAT'};
 const STORE_STATUS = {none:'ไม่ต้องจัดเก็บ', waiting:'รอจัดเก็บ', partial:'จัดเก็บบางส่วน', done:'จัดเก็บแล้ว'};
 const HIST_PAGE_SIZE = 30;
 const histState = {
@@ -3182,7 +3185,7 @@ const HIST_SORT_VAL = {
   vendor: r => String(r.vendor_acctno || '').toLowerCase(),
   vendor_billno: r => String(histVendorBillNo(r) || '').toLowerCase(),
   net: r => Number(r.net || 0),
-  status: r => histStatusLabel(r.status),
+  status: r => histDisplayStatus(r),
 };
 function histPageItems(page, pages){
   if(pages <= 1) return [1];
@@ -3229,6 +3232,14 @@ function renderHistoryPager(){
   });
 }
 function histStatusLabel(s){ return HIST_STATUS[s] || s || '-'; }
+function histWaitingTax(r){
+  const st = String(r && r.status || '');
+  return (st === 'confirmed' || st === 'editing') && String(r.doc_type || '') === 'delivery_note';
+}
+function histDisplayStatus(r){
+  if(histWaitingTax(r)) return 'รอใบกำกับภาษี';
+  return histStatusLabel(r && r.status);
+}
 function histBillNo(r){
   // เลข BN column: prefer Supabase kcw_billno (KBN… / legacy BN…) over PARTS9 BILLNO.
   const k = String(r.kcw_billno || '').trim();
@@ -3248,7 +3259,8 @@ function histVisibleRows(){
   if(q && q !== histState.loadedQ){
     rows = rows.filter(r => [
       histVendorBillNo(r), histBillNo(r), r.vendor_billno, r.vendor_acctno, r.vendor_name,
-      histStatusLabel(r.status), r.status, isoToDmy(histDate(r)), r.short_id, money(r.net)
+      histDisplayStatus(r), histStatusLabel(r.status), r.status, r.doc_type,
+      HIST_DOC_TYPE[r.doc_type] || '', isoToDmy(histDate(r)), r.short_id, money(r.net)
     ].join(' ').toLowerCase().includes(q));
   }
   const {key, dir} = histState.sort;
@@ -3291,13 +3303,14 @@ function renderHistory(){
     /* Confirm-stuck has no PARTS9 bill yet; amend-stuck keeps pimas_billno from the original confirm. */
     const recoverable = r.status === 'confirming' && !String(r.pimas_billno || '').trim();
     const label = histVendorBillNo(r) || histBillNo(r) || r.short_id || r.receipt_id;
-    const chip = r.status==='confirmed' ? 'ok' : (canceled ? 'canceled' : 'hold');
+    const waitingTax = histWaitingTax(r);
+    const chip = waitingTax ? 'hold' : (r.status==='confirmed' ? 'ok' : (canceled ? 'canceled' : 'hold'));
     tr.innerHTML = `<td class="nowrap">${esc(isoToDmy(histDate(r)) || '-')}</td>
       <td class="nowrap"><strong>${esc(histVendorBillNo(r) || '-')}</strong></td>
       <td title="${esc(r.vendor_name||'')}">${esc(r.vendor_acctno || '-')}</td>
       <td class="nowrap">${esc(histBillNo(r) || '-')}</td>
       <td class="num">${money(r.net)}</td>
-      <td><span class="chip ${chip}">${esc(histStatusLabel(r.status))}</span></td>
+      <td><span class="chip ${chip}">${esc(histDisplayStatus(r))}</span></td>
       <td><div class="acts"><button type="button" class="ghost" data-view>ดู</button>
         ${resumable ? '<button type="button" data-resume>ทำรายการต่อ</button>' : ''}
         ${editing ? '<button type="button" data-resume-edit>ทำรายการต่อ</button>' : ''}
@@ -3756,6 +3769,23 @@ async function resumeDraft(receiptId){
   showBanner('เปิดบิลร่าง ' + (r.short_id || '') + ' แล้ว — ตรวจรายการแล้วกดยืนยันรับเข้าได้');
 }
 
+async function changeHistDocType(receiptId, docType){
+  /* Overlay-only doc_type flip — no unlock/amend, no PARTS9 / stock / PO / AP. */
+  const toPending = docType === 'delivery_note';
+  const msg = toPending
+    ? 'เปลี่ยนบิลนี้เป็นบิลรอใบกำกับภาษี?\nแก้เฉพาะประเภทบิลในระบบใหม่ — ไม่กระทบสต็อก PO เจ้าหนี้ และยอดเงินเดิม'
+    : 'เปลี่ยนกลับเป็นบิล VAT?\nใช้ได้เมื่อยังไม่ได้จับคู่ใบกำกับภาษี — ไม่กระทบสต็อก PO เจ้าหนี้ และยอดเงินเดิม';
+  if(!window.confirm(msg)) return;
+  const data = await api('/receipts/' + encodeURIComponent(receiptId) + '/doc-type', {
+    method:'POST', body: JSON.stringify({ doc_type: docType }),
+  });
+  const label = (data && data.status_label) || (toPending ? 'รอใบกำกับภาษี' : 'รับเข้าแล้ว');
+  showBanner('เปลี่ยนประเภทบิลแล้ว · สถานะ ' + label);
+  await loadHistory().catch(()=>{});
+  await loadQueue().catch(()=>{});
+  await openHistoryDetail({ receipt_id: receiptId });
+}
+
 async function openHistoryDetail(r){
   /* viewing is read-only: GET only; never touches stock / PO / cost / AP (editing goes through unlock → resumeEditing) */
   const data = await api('/receipts/' + encodeURIComponent(r.receipt_id) + '/detail');
@@ -3765,9 +3795,15 @@ async function openHistoryDetail(r){
   const resumable = h.status === 'draft' || h.status === 'dry_run';
   el('hdTitle').textContent = 'รายละเอียดบิลรับสินค้า ' + (histBillNo(h) || histBillNo(r) || h.short_id || '');
   el('hdNote').textContent = confirmed
-    ? (data.can_unlock
-      ? 'บิลที่ยืนยันรับเข้าแล้ว — กด "ปลดล็อกแก้ไข" (admin/exec) เพื่อให้คีย์แก้ได้ · หรือ "คืนสินค้า" เพื่อตัดสต็อก+ใบลดหนี้'
-      : 'บิลที่ยืนยันรับเข้าแล้ว — การดูไม่เปลี่ยนแปลงสต็อก PO ทุน หรือเจ้าหนี้ · ปลดล็อกแก้ไขได้เฉพาะ admin/exec')
+    ? (histWaitingTax(h)
+      ? (data.can_to_tax_invoice
+        ? 'บิลรอใบกำกับภาษี — จับคู่ใบกำกับได้ที่แท็บรอจัดการ · หรือกด "เปลี่ยนเป็นบิล VAT" หากยังไม่ได้จับคู่ (ไม่กระทบสต็อก/เจ้าหนี้)'
+        : 'บิลรอใบกำกับภาษี — จับคู่ใบกำกับแล้ว เปลี่ยนกลับเป็นบิล VAT ไม่ได้')
+      : (data.can_to_pending_tax
+        ? 'บิล VAT ที่ยืนยันแล้ว — กด "เปลี่ยนเป็นรอใบกำกับ" เพื่อรอจับคู่ใบกำกับ (แก้เฉพาะประเภทบิล · ไม่ unlock/amend) · หรือปลดล็อกแก้ไข/คืนสินค้าตามสิทธิ์'
+        : (data.can_unlock
+          ? 'บิลที่ยืนยันรับเข้าแล้ว — กด "ปลดล็อกแก้ไข" (admin/exec) เพื่อให้คีย์แก้ได้ · หรือ "คืนสินค้า" เพื่อตัดสต็อก+ใบลดหนี้'
+          : 'บิลที่ยืนยันรับเข้าแล้ว — การดูไม่เปลี่ยนแปลงสต็อก PO ทุน หรือเจ้าหนี้ · ปลดล็อกแก้ไขได้เฉพาะ admin/exec')))
     : (editing
       ? 'บิลปลดล็อกแก้ไขแล้ว — กด "ทำรายการต่อ" เพื่อคีย์แก้ แล้วบันทึกการแก้ไข (ปรับ PARTS9 เฉพาะส่วนต่าง)'
       : (data.can_recover
@@ -3789,13 +3825,21 @@ async function openHistoryDetail(r){
   el('hdRecover').onclick = ()=> recoverConfirming(h.receipt_id || r.receipt_id).catch(err=> showBanner(err.message||String(err), true));
   el('hdReturn').hidden = !(data.can_return || data.can_claim);
   el('hdReturn').onclick = ()=> openReturnDlg(data);
+  const rid = h.receipt_id || r.receipt_id;
+  el('hdToPendingTax').hidden = !data.can_to_pending_tax;
+  el('hdToPendingTax').onclick = ()=> changeHistDocType(rid, 'delivery_note').catch(err=> showBanner(err.message||String(err), true));
+  el('hdToTaxInvoice').hidden = !data.can_to_tax_invoice;
+  el('hdToTaxInvoice').onclick = ()=> changeHistDocType(rid, 'tax_invoice').catch(err=> showBanner(err.message||String(err), true));
   renderAmendLog(data.amendments);
   renderReturnHistory(data.returns, data.claims);
   const vatMode = {inclusive:'รวม VAT', exclusive:'แยก VAT', non_vat:'ไม่มี VAT'}[h.vat_mode] || (h.vat_mode || '-');
+  const docTypeLabel = HIST_DOC_TYPE[h.doc_type] || h.doc_type || '-';
+  const statusLabel = data.status_label || histDisplayStatus(h);
   const fields = [
     ['เลขที่บิลเจ้าหนี้', histVendorBillNo(h) || '-'],
     ['เลข BN', histBillNo(h) || '-'],
-    ['สถานะ', histStatusLabel(h.status)],
+    ['สถานะ', statusLabel],
+    ['ประเภทบิล', docTypeLabel],
     ['วันที่รับ', isoToDmy(h.receive_date) || '-'],
     ['เจ้าหนี้', ((h.vendor_acctno||'') + (h.vendor_name ? ' · ' + h.vendor_name : '')) || '-'],
     ['วันที่บิลเจ้าหนี้', isoToDmy(h.vendor_bill_date) || '-'],

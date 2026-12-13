@@ -598,6 +598,21 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
     )
     can_claim = can_return
     can_recover = status == "confirming" and not receipt.get("confirmed_at")
+    doc_type = str(receipt.get("doc_type") or "tax_invoice").strip().lower()
+    vat_mode = str(receipt.get("vat_mode") or "").strip().lower()
+    is_vat_bill = doc_type != "non_vat" and vat_mode not in {"non_vat", "nonvat", "none"}
+    tax_matched = False
+    if confirmed and doc_type == "delivery_note":
+        try:
+            tax_matched = any(
+                float(a.get("allocated_net") or 0) > 0.005
+                for a in db_v2.list_tax_allocations(receipt_id=rid)
+            )
+        except Exception:  # noqa: BLE001 - detail flags are informational
+            tax_matched = False
+    # Overlay-only VAT ↔ รอใบกำกับ (no unlock/amend / PARTS9). Revert only if unmatched.
+    can_to_pending_tax = confirmed and is_vat_bill and doc_type == "tax_invoice"
+    can_to_tax_invoice = confirmed and doc_type == "delivery_note" and not tax_matched
     # Unlock is the only edit entry for committed bills (admin/exec). After unlock,
     # staff resume key-in and save via amend. Direct can_amend on confirmed is false.
     return {
@@ -613,6 +628,10 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
         "can_return": can_return,
         "can_claim": can_claim,
         "can_recover": can_recover,
+        "can_to_pending_tax": can_to_pending_tax,
+        "can_to_tax_invoice": can_to_tax_invoice,
+        "tax_invoice_matched": tax_matched,
+        "status_label": db.history_display_status(receipt),
         "unlock_reason": receipt.get("unlock_reason"),
     }
 
@@ -1081,6 +1100,68 @@ def _sticker_totals(lines: list[dict[str, Any]]) -> dict[str, float]:
         if bcode and str(ln.get("status") or "ok").lower() != "hold":
             out[bcode] = out.get(bcode, 0.0) + line_sticker_qty(ln)
     return out
+
+
+def change_receipt_doc_type(
+    receipt_id: str, *, doc_type: str, actor: str
+) -> dict[str, Any]:
+    """Switch confirmed VAT ↔ รอใบกำกับภาษี by overlay ``doc_type`` only.
+
+    Does not unlock/amend, and never writes PARTS9 (stock / PO / AP / amounts stay).
+    Revert to tax_invoice is blocked once a tax invoice has been matched.
+    """
+    from src.hq_receive import db_v2
+
+    rid = str(receipt_id or "").strip()
+    target = str(doc_type or "").strip().lower()
+    if target not in {"tax_invoice", "delivery_note"}:
+        raise HqReceiveError(
+            "invalid_doc_type",
+            "เปลี่ยนได้เฉพาะบิล VAT กับบิลรอใบกำกับภาษี",
+        )
+    receipt = db.get_receipt(rid)
+    status = str(receipt.get("status") or "")
+    if status != "confirmed":
+        raise HqReceiveError(
+            "not_confirmed",
+            "เปลี่ยนประเภทบิลได้เฉพาะบิลที่ยืนยันรับเข้าแล้ว",
+        )
+    current = str(receipt.get("doc_type") or "tax_invoice").strip().lower()
+    vat_mode = str(receipt.get("vat_mode") or "").strip().lower()
+    if current == "non_vat" or vat_mode in {"non_vat", "nonvat", "none"}:
+        raise HqReceiveError(
+            "non_vat_locked",
+            "บิลไม่มี VAT เปลี่ยนเป็นรอใบกำกับภาษีไม่ได้",
+        )
+    if current not in {"tax_invoice", "delivery_note"}:
+        raise HqReceiveError(
+            "invalid_doc_type",
+            "เปลี่ยนได้เฉพาะบิล VAT กับบิลรอใบกำกับภาษี",
+        )
+    if current == target:
+        return {
+            "receipt": receipt,
+            "doc_type": current,
+            "changed": False,
+            "status_label": db.history_display_status(receipt),
+        }
+    if target == "tax_invoice" and current == "delivery_note":
+        allocated = sum(
+            float(a.get("allocated_net") or 0)
+            for a in db_v2.list_tax_allocations(receipt_id=rid)
+        )
+        if allocated > 0.005:
+            raise HqReceiveError(
+                "tax_invoice_matched",
+                "บิลนี้จับคู่ใบกำกับภาษีแล้ว — เปลี่ยนกลับเป็นบิล VAT ไม่ได้",
+            )
+    saved = db.patch_receipt_doc_type(rid, doc_type=target, actor=actor)
+    return {
+        "receipt": saved,
+        "doc_type": target,
+        "changed": True,
+        "status_label": db.history_display_status(saved),
+    }
 
 
 def unlock_receipt(receipt_id: str, *, actor: str, reason: str = "") -> dict[str, Any]:
