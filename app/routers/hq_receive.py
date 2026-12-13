@@ -27,6 +27,7 @@ from src.hq_receive.service import (
     confirm_receipt,
     create_draft,
     create_product_payload,
+    claim_detail_payload,
     claim_goods,
     claims_payload,
     credit_note_detail_payload,
@@ -44,6 +45,7 @@ from src.hq_receive.service import (
     open_lines_payload,
     open_pos_payload,
     open_vendors_payload,
+    print_claim_html,
     print_credit_note_html,
     receive_claim_goods,
     recover_confirming_receipt,
@@ -656,13 +658,12 @@ def api_claims(request: Request, status: str = "open", limit: int = 80):
 
 @router.get("/api/claims/{claim_id}")
 def api_claim_detail(request: Request, claim_id: str):
+    """Claim detail for รับของเคลม / ดูเอกสาร — read-only (no stock/AP/status side effects)."""
     ident, err = _require_api(request)
     if err is not None:
         return err
     try:
-        from src.hq_receive import db as hq_db
-
-        return {"claim": hq_db.get_claim(claim_id)}
+        return claim_detail_payload(claim_id)
     except Exception as exc:
         return _err(exc)
 
@@ -704,6 +705,23 @@ def print_credit_note(request: Request, credit_note_id: str, autoprint: int = 1)
         return HTMLResponse(
             print_credit_note_html(credit_note_id, autoprint=bool(autoprint))
         )
+    except Exception as exc:
+        if isinstance(exc, HqReceiveError):
+            return HTMLResponse(f"<h1>{exc.message}</h1>", status_code=400)
+        return HTMLResponse(f"<h1>{exc}</h1>", status_code=500)
+
+
+@router.get("/print/claim/{claim_id}", response_class=HTMLResponse)
+def print_claim(request: Request, claim_id: str, autoprint: int = 1):
+    """Print KCWN/7KCWN claim HTML. Does not touch stock, AP, or claim status.
+
+    Pass ``autoprint=0`` for modal preview (same sheet, no print dialog).
+    """
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return HTMLResponse(print_claim_html(claim_id, autoprint=bool(autoprint)))
     except Exception as exc:
         if isinstance(exc, HqReceiveError):
             return HTMLResponse(f"<h1>{exc.message}</h1>", status_code=400)

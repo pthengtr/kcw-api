@@ -856,25 +856,43 @@ function cnPrintUrl(id, autoprint){
   const base = '/hq-receive/print/credit-note/' + encodeURIComponent(id);
   return autoprint === false ? (base + '?autoprint=0') : base;
 }
-let cnDocState = { id: null };
+function claimPrintUrl(id, autoprint){
+  const base = '/hq-receive/print/claim/' + encodeURIComponent(id);
+  return autoprint === false ? (base + '?autoprint=0') : base;
+}
+let cnDocState = { id: null, kind: 'credit_note' };
 function openCnDocModal(creditNoteId){
-  cnDocState.id = creditNoteId;
+  cnDocState = { id: creditNoteId, kind: 'credit_note' };
   const frame = el('cnDocFrame');
   el('cnDocTitle').textContent = 'เอกสารใบลดหนี้';
   frame.src = 'about:blank';
   frame.src = cnPrintUrl(creditNoteId, false);
   el('cnDocDlg').showModal();
 }
+function openClaimDocModal(claimId){
+  cnDocState = { id: claimId, kind: 'claim' };
+  const frame = el('cnDocFrame');
+  el('cnDocTitle').textContent = 'เอกสารใบส่งเคลมสินค้า';
+  frame.src = 'about:blank';
+  frame.src = claimPrintUrl(claimId, false);
+  el('cnDocDlg').showModal();
+}
 function closeCnDocModal(){
   el('cnDocDlg').close();
   el('cnDocFrame').src = 'about:blank';
-  cnDocState.id = null;
+  cnDocState = { id: null, kind: 'credit_note' };
 }
 function wireCnViewPrint(row, creditNoteId){
   const viewBtn = row.querySelector('[data-cn-view]');
   const printBtn = row.querySelector('[data-cn-print]');
   if(viewBtn) viewBtn.onclick = ()=> openCnDocModal(creditNoteId);
   if(printBtn) printBtn.onclick = ()=> window.open(cnPrintUrl(creditNoteId), '_blank', 'noopener');
+}
+function wireClaimViewPrint(row, claimId){
+  const viewBtn = row.querySelector('[data-claim-view]');
+  const printBtn = row.querySelector('[data-claim-print]');
+  if(viewBtn) viewBtn.onclick = ()=> openClaimDocModal(claimId);
+  if(printBtn) printBtn.onclick = ()=> window.open(claimPrintUrl(claimId), '_blank', 'noopener');
 }
 function queueBits(parts){
   return parts.filter(Boolean).join(' · ');
@@ -897,8 +915,9 @@ function queueActionButtonsHtml(it){
   }
   if(kind === 'claim_open'){
     const openQty = Number((it.payload||{}).open_qty||0);
-    if(open && openQty > 0) return `<button type="button" data-claim-recv>รับของเคลม</button>`;
-    return `<span class="meta">—</span>`;
+    const view = `<button type="button" class="ghost" data-claim-view>ดูรายละเอียด</button>`;
+    if(open && openQty > 0) return `${view}<button type="button" data-claim-recv>รับของเคลม</button>`;
+    return view;
   }
   if(kind === 'claim_dn'){
     return open
@@ -966,6 +985,7 @@ function wireQueueRowActions(tr, expandTr, it){
   const done = ()=> loadQueue();
   const fail = e=> showBanner(e.message||String(e), true);
   wireCnViewPrint(tr, it.id);
+  wireClaimViewPrint(tr, it.id);
   const claimBtn = tr.querySelector('[data-claim-recv]');
   if(claimBtn) claimBtn.onclick = ()=> openClaimRecvDlg(it.id).catch(fail);
   const manageBtn = tr.querySelector('[data-q-manage]');
@@ -3417,11 +3437,14 @@ function renderReturnHistory(returns, claims){
       row.innerHTML = `<div style="flex:1"><strong>${esc(c.wn_billno||'-')}</strong>
         <div class="meta">${esc(st)} · ค้างรับ ${histQty(openQty)} · ${c.reason ? esc(c.reason) : '-'}${dnBits ? ' · DN ' + dnBits : ''}</div>
         <div class="act"><div class="bar" style="margin-top:8px">
+          <button type="button" data-claim-view>ดูรายละเอียด</button>
+          <button type="button" data-claim-print>พิมพ์เอกสาร</button>
           ${openQty > 0 ? '<button type="button" data-claim-recv>รับของเคลม</button>' : ''}
           ${needDn.map(r => `<button type="button" data-dn-fill="${esc(r.dn_billno)}">กรอกเลข DN ${esc(r.dn_billno)}</button>`).join('')}
         </div>
         <div data-dn-panel hidden style="margin-top:8px"></div>
         </div></div>`;
+      wireClaimViewPrint(row, c.claim_id);
       const btn = row.querySelector('[data-claim-recv]');
       if(btn) btn.onclick = ()=> openClaimRecvDlg(c.claim_id).catch(e=> showBanner(e.message||String(e), true));
       row.querySelectorAll('[data-dn-fill]').forEach(b => {
@@ -3888,10 +3911,13 @@ el('retModeClaim').onchange = ()=> syncRetModeUi();
 el('claimRecvCancel').onclick = ()=> el('claimRecvDlg').close();
 el('claimRecvSubmit').onclick = ()=> submitClaimRecv().catch(e=> showBanner(e.message||String(e), true));
 el('cnDocClose').onclick = ()=> closeCnDocModal();
-el('cnDocDlg').addEventListener('close', ()=>{ el('cnDocFrame').src = 'about:blank'; cnDocState.id = null; });
+el('cnDocDlg').addEventListener('close', ()=>{ el('cnDocFrame').src = 'about:blank'; cnDocState = { id: null, kind: 'credit_note' }; });
 el('cnDocPrint').onclick = ()=>{
   if(!cnDocState.id) return;
-  window.open(cnPrintUrl(cnDocState.id), '_blank', 'noopener');
+  const url = cnDocState.kind === 'claim'
+    ? claimPrintUrl(cnDocState.id)
+    : cnPrintUrl(cnDocState.id);
+  window.open(url, '_blank', 'noopener');
 };
 document.querySelectorAll('#queueKinds button').forEach(btn=>{
   btn.addEventListener('click', ()=>{

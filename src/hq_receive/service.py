@@ -1427,6 +1427,26 @@ def _source_receipt_for_cn(cn: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
 
+def _source_receipt_summary(source: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not source:
+        return None
+    return {
+        "receipt_id": source.get("receipt_id"),
+        "short_id": source.get("short_id"),
+        "pimas_billno": source.get("pimas_billno") or source.get("kcw_billno"),
+        "vendor_billno": source.get("vendor_billno"),
+        "vendor_bill_date": source.get("vendor_bill_date"),
+        "receive_date": source.get("receive_date"),
+        "vendor_acctno": source.get("vendor_acctno"),
+        "vendor_name": source.get("vendor_name"),
+        "subtotal": source.get("subtotal"),
+        "vat": source.get("vat"),
+        "tax": source.get("tax"),
+        "beforetax": source.get("beforetax"),
+        "net": source.get("net"),
+    }
+
+
 def credit_note_detail_payload(credit_note_id: str) -> dict[str, Any]:
     """Lazy-load CN detail for รอจัดการ (read-only; no PARTS9 / stock / AP writes)."""
     from src.hq_receive.sheets.credit_note import (
@@ -1439,25 +1459,7 @@ def credit_note_detail_payload(credit_note_id: str) -> dict[str, Any]:
     source = _source_receipt_for_cn(cn)
     return {
         "credit_note": cn,
-        "source_receipt": (
-            {
-                "receipt_id": source.get("receipt_id"),
-                "short_id": source.get("short_id"),
-                "pimas_billno": source.get("pimas_billno") or source.get("kcw_billno"),
-                "vendor_billno": source.get("vendor_billno"),
-                "vendor_bill_date": source.get("vendor_bill_date"),
-                "receive_date": source.get("receive_date"),
-                "vendor_acctno": source.get("vendor_acctno"),
-                "vendor_name": source.get("vendor_name"),
-                "subtotal": source.get("subtotal"),
-                "vat": source.get("vat"),
-                "tax": source.get("tax"),
-                "beforetax": source.get("beforetax"),
-                "net": source.get("net"),
-            }
-            if source
-            else None
-        ),
+        "source_receipt": _source_receipt_summary(source),
         "document_title": document_title(cn),
         "internal_document": is_internal_document(cn),
         "reason": reason_text(cn),
@@ -1487,6 +1489,44 @@ def print_credit_note_html(credit_note_id: str, *, autoprint: bool = True) -> st
             cn["sale"] = sale
     return render_credit_note_sheet(
         cn, source_receipt=_source_receipt_for_cn(cn), autoprint=autoprint
+    )
+
+
+def claim_detail_payload(claim_id: str) -> dict[str, Any]:
+    """Lazy-load claim detail for รอจัดการ / ประวัติ (read-only; no stock / AP writes)."""
+    from src.hq_receive.sheets.claim import document_title, reason_text
+
+    claim = db.get_claim(claim_id)
+    source = _source_receipt_for_cn(claim)
+    return {
+        "claim": claim,
+        "source_receipt": _source_receipt_summary(source),
+        "document_title": document_title(claim),
+        "reason": reason_text(claim),
+        "print_path": f"/hq-receive/print/claim/{claim.get('claim_id')}",
+    }
+
+
+def print_claim_html(claim_id: str, *, autoprint: bool = True) -> str:
+    """Render KCWN/7KCWN claim print HTML. Read-only — no stock / AP / status changes."""
+    from src.hq_receive.sheets.claim import (
+        document_issuer_name,
+        is_system_document_actor,
+        render_claim_sheet,
+    )
+    from src.hq_receive.writers.credit_note_pimas import fetch_pimas_sale
+
+    claim = dict(db.get_claim(claim_id))
+    if str(claim.get("status") or "") == "canceled":
+        raise HqReceiveError("claim_canceled", "รายการเคลมนี้ยกเลิกแล้ว พิมพ์ไม่ได้")
+    if is_system_document_actor(str(claim.get("created_by") or "")) and not document_issuer_name(
+        claim
+    ):
+        sale = fetch_pimas_sale(str(claim.get("wn_billno") or ""))
+        if sale and not is_system_document_actor(sale):
+            claim["sale"] = sale
+    return render_claim_sheet(
+        claim, source_receipt=_source_receipt_for_cn(claim), autoprint=autoprint
     )
 
 

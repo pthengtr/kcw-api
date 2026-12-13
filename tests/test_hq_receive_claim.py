@@ -404,3 +404,7 @@ def test_ui_mentions_claim_controls():
     assert 'data-qkind="claim_dn"' in html
     assert "รอเลข DN" in html
     assert "vendor-dn" in html
+    assert "data-claim-view" in html
+    assert "data-claim-print" in html
+    assert "/print/claim/" in html
+    assert "openClaimDocModal" in html
