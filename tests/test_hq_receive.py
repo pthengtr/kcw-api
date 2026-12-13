@@ -264,6 +264,19 @@ def test_ui_po_first_and_typed_cost():
     assert "PUT" in html and "/products/" in html
 
 
+def test_ui_shows_hq_on_hand_after_open_qty():
+    """Draft shows BCODE · ค้าง N · เหลือ HQ N (blue); PO preview same bit after ค้าง."""
+    html = page(user_name="tester", write_enabled=False)
+    assert "function hqOhBit(" in html
+    assert "เหลือ HQ" in html
+    assert ".hq-oh{color:#1d4ed8" in html
+    assert "<strong>${esc(ln.bcode||'')}</strong>${ln.open_qty!=null?' · ค้าง '+ln.open_qty:''}${hqOhBit(ln)}" in html
+    assert "ค้าง ${qty.toLocaleString('th-TH')}${ln.ui ? ' ' + esc(ln.ui) : ''}${hqOhBit(ln)}" in html
+    # Stored on the line at pull/add time — cost/discount edits only re-render.
+    assert "qtyoh2: ln.qtyoh2 != null && ln.qtyoh2 !== '' ? Number(ln.qtyoh2) : null" in html
+    assert "qtyoh2: p.qtyoh2 != null && p.qtyoh2 !== '' ? Number(p.qtyoh2) : null" in html
+
+
 def test_ui_add_product_uses_shared_parts9_form():
     html = page(user_name="tester", write_enabled=True)
     # "+ เพิ่มสินค้า" replaces the old create button on both the PO page and the keying page.

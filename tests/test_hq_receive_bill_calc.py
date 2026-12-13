@@ -120,8 +120,8 @@ def test_enrich_lines_keeps_parts9_unit_name(monkeypatch):
     monkeypatch.setattr(
         "src.hq_po.iclow_read.fetch_sheet_products",
         lambda _codes: {
-            "A1": {"ui": "หน่วย", "ui2": "ลัง", "mtp2": 10},
-            "B2": {"ui": "ชุด", "ui2": "", "mtp2": 1},
+            "A1": {"ui": "หน่วย", "ui2": "ลัง", "mtp2": 10, "qtyoh2": 38},
+            "B2": {"ui": "ชุด", "ui2": "", "mtp2": 1, "qtyoh2": 0},
         },
     )
     rows = svc._enrich_lines_with_packs([
@@ -131,8 +131,11 @@ def test_enrich_lines_keeps_parts9_unit_name(monkeypatch):
     ])
     assert rows[0]["ui1"] == "หน่วย" and rows[0]["ui2"] == "ลัง" and rows[0]["mtp2"] == 10
     assert rows[0]["ui"] == "ลัง"  # chosen pack kept
+    assert rows[0]["qtyoh2"] == 38
     assert rows[1]["ui1"] == "ชุด" and rows[1]["ui"] == "ชุด"
+    assert rows[1]["qtyoh2"] == 0  # real zero on-hand, not missing
     assert rows[2]["ui"] == "กล่อง" and "ui1" not in rows[2]
+    assert "qtyoh2" not in rows[2]  # unknown product — no invented 0
 
 
 def test_pack_unit_inclusive_free_blends_over_primary_stock():

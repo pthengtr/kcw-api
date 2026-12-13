@@ -56,6 +56,7 @@ button:disabled{opacity:.55;cursor:default}
 .list .row{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:12px;padding:10px;margin-top:8px;background:#fff}
 .list .row.on{border-color:var(--bronze);background:var(--bg)}
 .meta{color:var(--muted);font-size:12px;margin-top:3px}
+.hq-oh{color:#1d4ed8;font-weight:600}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .field{display:grid;gap:4px;font-size:13px}
 .field > span{color:#475467;font-size:12px}
@@ -1355,6 +1356,16 @@ function vatModeValue(){
   return el('docType').value === 'non_vat' ? 'non_vat' : el('priceBasis').value;
 }
 
+function hqOhText(v){
+  /* Missing ICMAS row → em dash. Zero on-hand stays "0" (data exists). */
+  if(v == null || v === '') return '—';
+  const n = Number(v);
+  if(!Number.isFinite(n)) return '—';
+  return n.toLocaleString('th-TH');
+}
+function hqOhBit(ln){
+  return ` · <span class="hq-oh">เหลือ HQ ${hqOhText(ln && ln.qtyoh2)}</span>`;
+}
 function renderPoLines(po){
   const lines = po.lines || [];
   if(!lines.length) return '<div class="meta" style="margin:6px 0 0 28px">ไม่มีรายการใน PO นี้</div>';
@@ -1365,7 +1376,7 @@ function renderPoLines(po){
       <div class="grow">
         <div><strong>${esc(ln.bcode||'')}</strong> ${esc(ln.descr||'')}</div>
         ${bits ? `<div class="bits">${esc(bits)}</div>` : ''}
-        <div class="bits">ค้าง ${qty.toLocaleString('th-TH')}${ln.ui ? ' ' + esc(ln.ui) : ''}</div>
+        <div class="bits">ค้าง ${qty.toLocaleString('th-TH')}${ln.ui ? ' ' + esc(ln.ui) : ''}${hqOhBit(ln)}</div>
       </div>
     </div>`;
   }).join('')}</div>`;
@@ -1430,6 +1441,7 @@ function lineFromOpen(ln){
     pcode: ln.pcode || '', mcode: ln.mcode || '',
     photo: ln.photo || '', location1: ln.location1 || '', code1: ln.code1 || '',
     price1: ln.price1 != null ? Number(ln.price1) : null,
+    qtyoh2: ln.qtyoh2 != null && ln.qtyoh2 !== '' ? Number(ln.qtyoh2) : null,
     qty: q, bill_qty: q, received_qty: q, open_qty: q, variance_action: null,
     ui, ui1: pack.ui1, ui2: pack.ui2, mtp2: pack.mtp2, mtp: mtpForUi({...pack, ui}, ui),
     cost: cost, po_cost: cost,
@@ -1559,6 +1571,7 @@ function lineFromProduct(p, flags){
     brand: p.brand || '', model: p.model || '', pcode: p.pcode || '', mcode: p.mcode || '',
     photo: p.photo || '', location1: p.location1 || '', code1: p.code1 || '',
     price1: p.price1 != null && p.price1 !== '' ? Number(p.price1) : null,
+    qtyoh2: p.qtyoh2 != null && p.qtyoh2 !== '' ? Number(p.qtyoh2) : null,
     qty: 1, bill_qty: 1, received_qty: 1, open_qty: null, variance_action: null,
     ui, ui1: pack.ui1, ui2: pack.ui2, mtp2: pack.mtp2, mtp: mtpForUi(pack, ui),
     cost: cost, po_cost: cost,
@@ -2018,8 +2031,8 @@ function renderDraft(){
       <td>
         <div style="display:flex;gap:8px;align-items:flex-start">
           ${thumbHtml(ln)}
-          <div><strong>${esc(ln.bcode||'')}</strong>
-            <div class="meta">${esc(ln.po_docno||'')}${ln.po_vendor && state.vendor && String(ln.po_vendor).toUpperCase() !== String(state.vendor.acctno||'').toUpperCase() ? ' · PO จาก ' + esc(ln.po_vendor) : ''}${ln.flags&&ln.flags.includes('new_product')?' · สินค้าใหม่':''}${ln.open_qty!=null?' · ค้าง '+ln.open_qty:''}</div>
+          <div><strong>${esc(ln.bcode||'')}</strong>${ln.open_qty!=null?' · ค้าง '+ln.open_qty:''}${hqOhBit(ln)}
+            <div class="meta">${esc(ln.po_docno||'')}${ln.po_vendor && state.vendor && String(ln.po_vendor).toUpperCase() !== String(state.vendor.acctno||'').toUpperCase() ? ' · PO จาก ' + esc(ln.po_vendor) : ''}${ln.flags&&ln.flags.includes('new_product')?' · สินค้าใหม่':''}</div>
           </div>
         </div>
       </td>
@@ -2547,6 +2560,7 @@ function lineFromReceipt(r, ln){
   return {
     line_no: ln.line_no, iclow_id: ln.iclow_id || null, bcode: ln.bcode, descr: ln.descr || '',
     ui, ui1: pack.ui1, ui2: pack.ui2, mtp2: pack.mtp2, mtp,
+    qtyoh2: ln.qtyoh2 != null && ln.qtyoh2 !== '' ? Number(ln.qtyoh2) : null,
     qty: billQty, bill_qty: billQty,
     received_qty: ln.received_qty != null ? Number(ln.received_qty) : billQty,
     free_qty: Number(ln.free_qty||0), quarantine_qty: Number(ln.quarantine_qty||0),

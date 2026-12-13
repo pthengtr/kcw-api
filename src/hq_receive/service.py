@@ -484,6 +484,9 @@ def _enrich_lines_with_packs(lines: list[dict[str, Any]]) -> list[dict[str, Any]
         # Blank chosen ui → show primary from PARTS9 (not a guessed ชิ้น/unit).
         if not str(row.get("ui") or "").strip() and ui1:
             row["ui"] = ui1
+        # HQ on-hand from the same ICMAS fetch (no extra query). Missing → leave null.
+        if "qtyoh2" in product:
+            row["qtyoh2"] = product.get("qtyoh2")
         out.append(row)
     return out
 
