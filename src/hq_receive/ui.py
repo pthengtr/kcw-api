@@ -2803,12 +2803,14 @@ function renderAmendLog(list){
   if(!list || !list.length){ box.innerHTML = ''; return; }
   box.className = 'amend-log';
   box.innerHTML = '<strong>ประวัติการแก้ไข</strong>' + list.map(a => {
-    const changes = a.changes || [];
+    /* API normalizes to a list; still guard so legacy object-shaped changes never crash detail. */
+    const changes = Array.isArray(a.changes) ? a.changes : [];
     const preview = changes.slice(0, 2).map(c => amendChangeText(c));
     if(changes.length > 2) preview.push('+' + (changes.length - 2) + ' รายการ');
     const ch = changes.map(c => `<li>${esc(amendChangeText(c))}</li>`).join('');
-    const stock = ((a.parts9||{}).stock_changes||[]).map(s => `${esc(s.bcode)} ${Number(s.delta)>0?'+':''}${histQty(s.delta)}`).join(', ');
-    const po = ((a.parts9||{}).po_changes||[]).map(p => `${esc(p.po_docno||'')} ${esc(p.bcode)} ${histQty(p.old_qty)} → ${histQty(p.new_qty)}`).join(', ');
+    const parts9 = (a.parts9 && typeof a.parts9 === 'object') ? a.parts9 : {};
+    const stock = (Array.isArray(parts9.stock_changes) ? parts9.stock_changes : []).map(s => `${esc(s.bcode)} ${Number(s.delta)>0?'+':''}${histQty(s.delta)}`).join(', ');
+    const po = (Array.isArray(parts9.po_changes) ? parts9.po_changes : []).map(p => `${esc(p.po_docno||'')} ${esc(p.bcode)} ${histQty(p.old_qty)} → ${histQty(p.new_qty)}`).join(', ');
     const head = `${esc(fmtDt(a.amended_at))} · ผู้แก้ไข ${esc(a.amended_by||'-')}${a.reason ? ' · เหตุผล: ' + esc(a.reason) : ''}`;
     return `<details>
       <summary><div class="amend-sum"><div>

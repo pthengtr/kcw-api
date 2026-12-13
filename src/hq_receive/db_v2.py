@@ -1415,7 +1415,7 @@ def amend_receipt(
         "amended_by": (actor or "")[:80],
         "amended_at": audit.get("amended_at") or _now(),
         "reason": audit.get("reason"),
-        "changes": audit.get("changes") or [],
+        "changes": normalize_amendment_changes(audit.get("changes")),
         "before": audit.get("before") or {},
         "after": audit.get("after") or {},
         "parts9": audit.get("parts9") or {},
@@ -1481,21 +1481,111 @@ def amend_receipt(
     return updated
 
 
+def normalize_amendment_changes(raw: Any) -> list[dict[str, Any]]:
+    """Ensure amendment ``changes`` is always a list of diff dicts for the history UI.
+
+    Normal amends store a list. Support overlays sometimes stored a single JSON object
+    (e.g. ``{"kind":"overlay_only_reconcile","net_before":…}``); the detail page calls
+    ``changes.slice``, so a non-list crashes bill detail.
+    """
+    if isinstance(raw, list):
+        return [c for c in raw if isinstance(c, dict)]
+    if not isinstance(raw, dict) or not raw:
+        return []
+
+    out: list[dict[str, Any]] = []
+    used: set[str] = set()
+
+    if "net_before" in raw or "net_after" in raw:
+        out.append(
+            {
+                "scope": "header",
+                "field": "net",
+                "label": "ยอดสุทธิ",
+                "old": raw.get("net_before"),
+                "new": raw.get("net_after"),
+            }
+        )
+        used.update({"net_before", "net_after"})
+
+    for key, value in list(raw.items()):
+        m = re.match(r"^(line_(\d+))_amount_before$", str(key))
+        if not m:
+            continue
+        prefix, line_no = m.group(1), int(m.group(2))
+        after_key = f"{prefix}_amount_after"
+        bcode_key = f"{prefix}_bcode"
+        out.append(
+            {
+                "scope": "line",
+                "action": "changed",
+                "line_no": line_no,
+                "bcode": str(raw.get(bcode_key) or ""),
+                "field": "line_total",
+                "label": "มูลค่ารายการ",
+                "old": value,
+                "new": raw.get(after_key),
+            }
+        )
+        used.update({key, after_key, bcode_key})
+
+    for key, value in raw.items():
+        k = str(key)
+        if k in used or k == "kind":
+            continue
+        if k.endswith("_before") or k.endswith("_after") or k.endswith("_bcode"):
+            continue
+        out.append(
+            {
+                "scope": "header",
+                "field": k,
+                "label": k,
+                "old": None,
+                "new": value,
+            }
+        )
+
+    if not out and raw.get("kind") is not None:
+        out.append(
+            {
+                "scope": "header",
+                "field": "kind",
+                "label": "ประเภท",
+                "old": None,
+                "new": raw.get("kind"),
+            }
+        )
+    return out
+
+
+def _amendment_row_for_api(row: dict[str, Any]) -> dict[str, Any]:
+    out = dict(row)
+    out["changes"] = normalize_amendment_changes(out.get("changes"))
+    return out
+
+
 def list_amendments(receipt_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
     rid = str(receipt_id or "").strip()
-    mem = [dict(r) for r in _MEMORY_AMENDMENTS if str(r.get("receipt_id") or "") == rid]
+    mem = [
+        _amendment_row_for_api(r)
+        for r in _MEMORY_AMENDMENTS
+        if str(r.get("receipt_id") or "") == rid
+    ]
     if _use_memory():
         return mem[:limit]
     try:
         client = get_hq_receive_supabase_client()
-        return _rows(
-            _table(client, "receipt_amendments")
-            .select("*")
-            .eq("receipt_id", rid)
-            .order("amended_at", desc=True)
-            .limit(limit)
-            .execute()
-        )
+        return [
+            _amendment_row_for_api(r)
+            for r in _rows(
+                _table(client, "receipt_amendments")
+                .select("*")
+                .eq("receipt_id", rid)
+                .order("amended_at", desc=True)
+                .limit(limit)
+                .execute()
+            )
+        ]
     except Exception:  # noqa: BLE001 - history display only
         return mem[:limit]
 
