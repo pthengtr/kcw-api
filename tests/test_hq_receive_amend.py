@@ -875,6 +875,7 @@ def test_ui_has_edit_bill_flow():
     for needle in (
         'id="hdUnlock"', 'id="btnAmend"', 'id="amendReason"', "/amend", "resumeEditing",
         "unlockThenEdit", 'id="hdAmendLog"', "amendSaving", "amend-log", "<details>",
+        "Array.isArray(a.changes)",
         'id="legacyAdoptPanel"', "/legacy-bills",
         'id="historySubtabs"', "setHistorySub", 'id="legacyPager"',
     ):
@@ -1235,3 +1236,72 @@ def test_amend_receipt_reuses_amendment_id_from_audit(memory):
     audits = [a for a in db_v2._MEMORY_AMENDMENTS if a.get("receipt_id") == rid]
     assert len(audits) == 1
     assert audits[0]["amendment_id"] == aid
+
+
+def test_normalize_amendment_changes_accepts_list_and_overlay_object():
+    listed = [{"scope": "header", "field": "net", "label": "ยอดสุทธิ", "old": 1, "new": 2}]
+    assert db_v2.normalize_amendment_changes(listed) == listed
+    assert db_v2.normalize_amendment_changes(None) == []
+    assert db_v2.normalize_amendment_changes({}) == []
+
+    # Support overlay rows stored a single object (not the normal amend diff list).
+    out = db_v2.normalize_amendment_changes(
+        {
+            "kind": "overlay_only_reconcile",
+            "net_before": 1128.84,
+            "net_after": 3624.08,
+            "line_10_bcode": "22050286",
+            "line_10_amount_before": 212,
+            "line_10_amount_after": 2544,
+            "parts9_aftertax": 3624.08,
+        }
+    )
+    assert isinstance(out, list) and out
+    by_field = {c["field"]: c for c in out}
+    assert by_field["net"]["old"] == 1128.84 and by_field["net"]["new"] == 3624.08
+    assert by_field["line_total"]["bcode"] == "22050286"
+    assert by_field["line_total"]["old"] == 212 and by_field["line_total"]["new"] == 2544
+    assert by_field["parts9_aftertax"]["new"] == 3624.08
+
+
+def test_history_detail_amendments_always_expose_changes_as_list(memory):
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    db_v2._MEMORY_AMENDMENTS.insert(
+        0,
+        {
+            "amendment_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "receipt_id": rid,
+            "pimas_billno": BILLNO,
+            "amended_by": "support",
+            "amended_at": "2026-12-12T10:09:08+00:00",
+            "reason": "overlay reconcile",
+            "changes": {
+                "kind": "overlay_only_reconcile",
+                "net_before": 1128.84,
+                "net_after": 3624.08,
+                "line_10_bcode": "22050286",
+                "line_10_amount_before": 212,
+                "line_10_amount_after": 2544,
+            },
+            "before": {},
+            "after": {},
+            "parts9": {},
+            "sticker_increase": False,
+        },
+    )
+    detail = service.history_detail_payload(rid)
+    (amend,) = detail["amendments"]
+    assert isinstance(amend["changes"], list)
+    assert {c.get("field") for c in amend["changes"]} >= {"net", "line_total"}
+
+    # Unamended bills still open with an empty amendments list.
+    plain_rid = service.create_draft(
+        {**_payload(), "vendor_billno": "INV-plain"}, actor="tester"
+    )["receipt_id"]
+    memory.mark_confirmed(
+        plain_rid, kcw_billno="BN691200099", pimas_billno="BN691200099",
+        actor="tester", dry_run=False,
+    )
+    plain = service.history_detail_payload(plain_rid)
+    assert plain["amendments"] == []
