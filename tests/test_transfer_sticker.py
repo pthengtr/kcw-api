@@ -4,7 +4,6 @@ from fastapi.testclient import TestClient
 
 from src.transfer.sticker import (
     BARCODE_HEIGHT_MM,
-    FOOT_H_MM,
     LABEL_HEIGHT_MM,
     LABEL_PAD_MM,
     LABEL_WIDTH_MM,
@@ -19,6 +18,8 @@ from src.transfer.sticker import (
     format_header_line,
     format_identity_line,
     format_meta_line,
+    format_meta_price_line,
+    format_parts_line,
     format_price_code,
     format_unit_line,
     is_lan_printer_host,
@@ -195,8 +196,16 @@ def test_layout_line_helpers():
     assert format_identity_line("13010754", "19P-1-3", "") == "13010754 | 19P-1-3"
     assert format_identity_line("70010300", "", "HQ") == "70010300 | HQ"
     assert format_identity_line("70010300", "", "") == "70010300"
-    assert format_meta_line("นอกแท้", "ชุด", "7MCP") == "นอกแท้ • ชุด • 7MCP"
+    assert format_meta_line("นอกแท้", "ชุด", "7MCP") == "นอกแท้ · ชุด · 7MCP"
     assert format_meta_line("นอกแท้", "", "") == "นอกแท้"
+    assert format_parts_line("EDPN500B", "SK0013") == "EDPN500B | SK0013"
+    assert format_parts_line("EDPN500B", "") == "EDPN500B"
+    assert format_parts_line("", "SK0013") == "SK0013"
+    assert format_meta_price_line("นอกแท้", "ชุด", "7MCP", "OTSMXLTM") == (
+        "นอกแท้ · ชุด · 7MCP | OTSMXLTM"
+    )
+    assert format_meta_price_line("", "", "", "ONMMMMMM") == "ONMMMMMM"
+    assert format_meta_price_line("นอกแท้", "", "", "") == "นอกแท้"
     assert format_footer_line("SK0013", "EDPN500B", "OTSMXLTM") == "SK0013 | EDPN500B | OTSMXLTM"
     assert format_footer_line("", "", "ONMMMMMM") == "ONMMMMMM"
     assert SAMPLE.as_preview_dict()["site"] == "HQ"
@@ -225,42 +234,38 @@ def test_name_uses_full_width():
 def test_shop_reference_label_renders():
     img = render_label_image(SHOP_REF, printer_model="te310")
     assert img.size == (600, 420)
-    # Full-width barcode band near the top; footer ink near the bottom-left.
+    # Header ink near the top; barcode band near the bottom.
     px = img.load()
     pad = int(round(LABEL_PAD_MM * 12))
-    barcode_bottom = pad + int(round(BARCODE_HEIGHT_MM * 12))
-    assert any(px[x, y] == 0 for x in range(pad, 580) for y in range(pad, barcode_bottom))
-    assert any(px[x, y] == 0 for x in range(10, 140) for y in range(330, 415))
+    barcode_top = img.height - pad - int(round(BARCODE_HEIGHT_MM * 12))
+    assert any(px[x, y] == 0 for x in range(pad, 200) for y in range(pad, pad + 60))
+    assert any(px[x, y] == 0 for x in range(pad, 580) for y in range(barcode_top, img.height - pad))
 
 
-def test_barcode_is_full_width_and_taller():
-    assert BARCODE_HEIGHT_MM == 10.0
+def test_barcode_is_full_width_at_bottom():
+    assert BARCODE_HEIGHT_MM == 8.0
     img = render_label_image(SAMPLE, printer_model="te310")
     dots_mm = 12
     pad = int(round(LABEL_PAD_MM * dots_mm))
-    barcode_bottom = pad + int(round(BARCODE_HEIGHT_MM * dots_mm))
+    barcode_top = img.height - pad - int(round(BARCODE_HEIGHT_MM * dots_mm))
+    barcode_bottom = img.height - pad
     px = img.load()
     # Quiet zones sit at the edges; ink should still span most of the die width.
     left_ink = any(
-        px[x, y] == 0 for x in range(pad, pad + 120) for y in range(pad, barcode_bottom)
+        px[x, y] == 0 for x in range(pad, pad + 120) for y in range(barcode_top, barcode_bottom)
     )
     right_ink = any(
         px[x, y] == 0
         for x in range(img.width - pad - 120, img.width - pad)
-        for y in range(pad, barcode_bottom)
+        for y in range(barcode_top, barcode_bottom)
     )
     assert left_ink and right_ink
-    # BCODE | location | site is one row directly under the barcode, not beside it.
-    identity = _first_ink_run(
-        img,
-        pad,
-        barcode_bottom + 1,
-        img.width - pad,
-        barcode_bottom + int(round(6 * dots_mm)),
-    )
-    assert identity is not None
-    identity_height = identity[1] - identity[0] + 1
-    assert int(round(2.0 * dots_mm)) <= identity_height <= int(round(4.2 * dots_mm))
+    # No repeated BCODE / qty text under the barcode.
+    below = _ink_rows(img, pad, barcode_bottom + 1, img.width - pad, img.height)
+    assert below == []
+    # Header row (BCODE left) lives above the barcode, not under it.
+    header = _first_ink_run(img, pad, pad, pad + 180, pad + int(round(6 * dots_mm)))
+    assert header is not None
 
 
 def test_tspl_job_uses_received_qty_and_label_size():
@@ -316,8 +321,8 @@ def test_244_pro_two_up_and_inverted_bitmap():
     assert b"PRINT 1,1" in te
 
 
-def test_identity_and_price_code_are_larger():
-    """BCODE | location | site is one large row; the price cipher is taller."""
+def test_new_layout_helpers_and_site_badge_row():
+    """Top row is BCODE + site badge + location; parts/meta use new separators."""
     label = StickerLabel(
         bcode="07051647",
         descr="ไส้กรองเครื่อง กระดาษ",
@@ -335,43 +340,31 @@ def test_identity_and_price_code_are_larger():
     assert format_identity_line(label.bcode, label.location, label.site) == (
         "07051647 | E6-3-9 | SYP"
     )
-    assert format_footer_line(label.factory_no, label.genuine_no, label.price_code) == (
-        "FL-2137 | JU2Z6-731B | OTMTXTCM"
-    )
+    assert format_parts_line(label.genuine_no, label.factory_no) == "JU2Z6-731B | FL-2137"
+    assert format_meta_price_line(
+        label.brand, label.unit, label.company, label.price_code
+    ) == "แท้ · หน่วย · 7SSY1 | OTMTXTCM"
     img = render_label_image(label, printer_model="te310")
     dots = 12
     pad = int(round(LABEL_PAD_MM * dots))
-    barcode_bottom = pad + int(round(BARCODE_HEIGHT_MM * dots))
-    identity = _first_ink_run(
-        img,
-        pad,
-        barcode_bottom + 1,
-        img.width - pad,
-        barcode_bottom + int(round(6 * dots)),
-    )
-    assert identity is not None
-    # One row, larger than the old 2.2 mm code / location lines.
-    assert identity[1] - identity[0] + 1 >= int(round(2.4 * dots))
-
-    footer_top = img.height - int(round(FOOT_H_MM * dots))
+    # Black HQ/SYP badge near the top-right.
     px = img.load()
-    xs = [
-        x
-        for y in range(footer_top + 2, img.height - 1)
-        for x in range(4, img.width - 4)
-        if px[x, y] == 0
-    ]
-    assert xs
-    x0, x1 = min(xs), max(xs)
-    span = x1 - x0 + 1
-    # Factory digits sit at the left; J descends, so compare cap tops, not full boxes.
-    part_top = _ink_rows(img, x0, footer_top + 2, x0 + max(8, span // 6), img.height - 1)
-    price_top = _ink_rows(img, x1 - max(8, span // 4), footer_top + 2, x1 + 1, img.height - 1)
-    assert part_top and price_top
-    assert price_top[0] < part_top[0] - 2
+    badge_ink = any(
+        px[x, y] == 0
+        for y in range(pad, pad + int(round(4 * dots)))
+        for x in range(img.width // 2, img.width - pad)
+    )
+    assert badge_ink
+    # Barcode stays at the bottom.
+    barcode_top = img.height - pad - int(round(BARCODE_HEIGHT_MM * dots))
+    assert any(
+        px[x, y] == 0
+        for y in range(barcode_top, img.height - pad)
+        for x in range(pad, img.width - pad)
+    )
 
 
-def test_price_lives_in_footer_not_on_barcode():
+def test_price_lives_above_barcode_not_under_it():
     short = StickerLabel(
         bcode="70010300",
         descr="เทิร์นแบตเก่า (300.-)",
@@ -384,19 +377,19 @@ def test_price_lives_in_footer_not_on_barcode():
     )
     img = render_label_image(short, printer_model="ttp244pro")
     dots_mm = 8
-    barcode_top = int(round(LABEL_PAD_MM * dots_mm))
-    barcode_bottom = barcode_top + int(round(BARCODE_HEIGHT_MM * dots_mm))
-    barcode_left = int(round(LABEL_PAD_MM * dots_mm))
-    footer_top = img.height - int(round(FOOT_H_MM * dots_mm))
+    pad = int(round(LABEL_PAD_MM * dots_mm))
+    barcode_top = img.height - pad - int(round(BARCODE_HEIGHT_MM * dots_mm))
+    barcode_bottom = img.height - pad
     px = img.load()
     assert any(
         px[x, y] == 0
         for y in range(barcode_top, barcode_bottom)
-        for x in range(barcode_left, img.width - 6)
+        for x in range(pad, img.width - 6)
     )
+    # Meta / price text sits above the barcode band.
     assert any(
         px[x, y] == 0
-        for y in range(footer_top + 4, img.height - 2)
+        for y in range(pad, barcode_top - 2)
         for x in range(6, img.width - 6)
     )
 
