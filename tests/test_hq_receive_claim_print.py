@@ -92,7 +92,7 @@ def test_render_sheet_claim_fields():
     assert "7KCWN6912-001" in html
     assert "BN691200001" in html
     assert "ABC" in html
-    assert "tester" in html
+    assert "tester" not in html
     assert "window.print" in html
     assert "ผู้ออกเอกสาร" in html
     assert "ผู้ส่งเคลม" in html
@@ -101,8 +101,16 @@ def test_render_sheet_claim_fields():
     assert "ผู้รับคืนสินค้า" not in html
     assert "วิธีส่งคืนสินค้า" not in html
     assert "ยอดเจ้าหนี้ (ไม่กระทบ)" in html
-    assert '<span>ชื่อ</span><span class="line">tester</span>' in html
+    # Unmapped created_by → blank for handwriting (not LINE profile).
+    assert '<span>ชื่อ</span><span class="line"></span>' in html
     assert "8 ธ.ค. 2569" in html
+
+
+def test_render_sheet_uses_legal_name_not_line_profile():
+    html = render_claim_sheet(_claim(created_by="อุ๋มอิ๋ม💕"))
+    assert "อุ๋มอิ๋ม" not in html
+    assert "💕" not in html
+    assert '<span>ชื่อ</span><span class="line">ญดาพร นิมวรรณ์</span>' in html
 
 
 def test_render_sheet_autoprint_optional():
@@ -148,7 +156,8 @@ def test_print_uses_pimas_sale_when_created_by_is_support_backfill(memory, monke
     )
     html = service.print_claim_html(saved["claim_id"])
     assert "support-backfill" not in html
-    assert "เมย์" in html
+    assert "เมย์" not in html
+    assert "ปิยะนุช นันตาบุตร" in html
     again = db.get_claim(saved["claim_id"])
     assert again["created_by"] == "support-backfill"
 

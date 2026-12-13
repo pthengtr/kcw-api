@@ -1,3 +1,3 @@
-improve(hq-receive): 3-step receive UI with typeahead vendor search
+support: ใบส่งเคลม/คืนใช้ชื่อ–นามสกุลจริงของผู้ออกเอกสาร
 
-Collapse vendor/PO pickers after selection to cut scrolling; keep keyed lines when stepping back. Match pay-notes dropdown search; UI-only.
+ดึงชื่อจริงจากข้อมูลพนักงานแทนชื่อโปรไฟล์ LINE (ไม่โชว์ชื่อเล่น/emoji) และเว้นว่างถ้าไม่พบ — พิมพ์ย้อนหลังยังใช้ผู้ออกเอกสารเดิมจากตัวเอกสาร
