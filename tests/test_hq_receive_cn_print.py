@@ -80,10 +80,18 @@ def test_document_issuer_hides_system_actors_prefers_sale():
     assert is_system_document_actor("support-remediate")
     assert not is_system_document_actor("เมย์")
     assert document_issuer_name({"created_by": "support-backfill"}) == ""
-    assert document_issuer_name({"created_by": "support-backfill", "sale": "เมย์"}) == "เมย์"
-    assert document_issuer_name({"created_by": "อุ๋มอิ๋ม💕"}) == "อุ๋มอิ๋ม💕"
-    # Real overlay actor wins over SALE (SALE is backfill fallback only).
-    assert document_issuer_name({"created_by": "tester", "sale": "เมย์"}) == "tester"
+    # Nick / SALE / LINE display → employee first–last only (no nick, no emoji).
+    assert document_issuer_name({"created_by": "support-backfill", "sale": "เมย์"}) == (
+        "ปิยะนุช นันตาบุตร"
+    )
+    assert document_issuer_name({"created_by": "อุ๋มอิ๋ม💕"}) == "ญดาพร นิมวรรณ์"
+    # Unmapped overlay actor blanks — do not attribute SALE of someone else.
+    assert document_issuer_name({"created_by": "tester", "sale": "เมย์"}) == ""
+    assert document_issuer_name({"created_by": "tester"}) == ""
+    # Snapshotted issuer_label with nick still prints legal name only.
+    assert document_issuer_name({"issuer_label": "ปิยะนุช นันตาบุตร (เมย์)"}) == (
+        "ปิยะนุช นันตาบุตร"
+    )
 
 
 def test_internal_document_only_for_awaiting_7kccn():
@@ -130,7 +138,8 @@ def test_render_sheet_return_internal_and_creditor_fields():
     assert "BN691200001" in html
     assert "สินค้าชำรุด" in html
     assert "ABC" in html
-    assert "tester" in html  # ผู้ออกเอกสาร from created_by
+    # Unmapped created_by → blank name line (handwrite), not LINE profile text.
+    assert "tester" not in html
     assert "window.print" in html
     # Return footer: method + cert + three wet-sign roles.
     assert "วิธีส่งคืนสินค้า" in html
@@ -143,8 +152,8 @@ def test_render_sheet_return_internal_and_creditor_fields():
     assert "ผู้รับคืนสินค้า" in html
     assert "ผู้อนุมัติเอกสาร" not in html
     assert "ผู้รับเอกสาร" not in html
-    # Issuer name + document date auto-filled on first signature.
-    assert '<span>ชื่อ</span><span class="line">tester</span>' in html
+    # Issuer name blank when unmapped; document date still auto-filled.
+    assert '<span>ชื่อ</span><span class="line"></span>' in html
     assert "8 ธ.ค. 2569" in html  # created_at → thai date on ผู้ออกเอกสาร
 
 
@@ -172,7 +181,15 @@ def test_render_sheet_blanks_support_backfill_unless_sale():
         _cn(created_by="support-backfill", sale="เมย์")
     )
     assert "support-backfill" not in with_sale
-    assert '<span>ชื่อ</span><span class="line">เมย์</span>' in with_sale
+    assert "เมย์" not in with_sale
+    assert '<span>ชื่อ</span><span class="line">ปิยะนุช นันตาบุตร</span>' in with_sale
+
+
+def test_render_sheet_uses_legal_name_from_line_display():
+    html = render_credit_note_sheet(_cn(created_by="อุ๋มอิ๋ม💕"))
+    assert "อุ๋มอิ๋ม" not in html
+    assert "💕" not in html
+    assert '<span>ชื่อ</span><span class="line">ญดาพร นิมวรรณ์</span>' in html
 
 
 def test_render_sheet_shortfall_title_no_internal_when_completed():
@@ -230,7 +247,8 @@ def test_print_uses_pimas_sale_when_created_by_is_support_backfill(memory, monke
     )
     html = service.print_credit_note_html(saved["credit_note_id"])
     assert "support-backfill" not in html
-    assert "เมย์" in html
+    assert "เมย์" not in html
+    assert "ปิยะนุช นันตาบุตร" in html
     # Audit history on the overlay row stays unchanged.
     again = db.get_credit_note(saved["credit_note_id"])
     assert again["created_by"] == "support-backfill"

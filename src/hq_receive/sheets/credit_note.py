@@ -43,24 +43,79 @@ def is_system_document_actor(name: str) -> bool:
     return key.startswith("support-")
 
 
-def document_issuer_name(cn: dict[str, Any]) -> str:
-    """Printable ผู้ออกเอกสาร: real person only; blank when unknown/system.
+def _strip_display_noise(value: str) -> str:
+    """Drop emoji/symbols from LINE display names; keep Thai + ASCII letters/digits."""
+    kept: list[str] = []
+    for ch in value:
+        o = ord(ch)
+        if ch.isspace():
+            kept.append(" ")
+        elif (
+            (0x30 <= o <= 0x39)
+            or (0x41 <= o <= 0x5A)
+            or (0x61 <= o <= 0x7A)
+            or (0x0E01 <= o <= 0x0E5B)
+        ):
+            kept.append(ch)
+    return " ".join("".join(kept).split())
 
-    Order: explicit issuer label → non-system overlay ``created_by`` →
-    PARTS9 ``sale``/operator. System history actors like ``support-backfill``
-    stay in the DB but are never shown on the sheet.
+
+def _legal_full_name(actor: str) -> str:
+    """Map LINE/SALE/nick text to employee first–last name only (no nick, no emoji).
+
+    Uses ``ops.staff_profiles`` when ``actor`` is a LINE user id, otherwise the
+    legacy display-name roster. Returns ``""`` when unmapped so the print sheet
+    leaves the name line blank for handwriting.
     """
-    for key in ("issuer_label", "issuer"):
+    raw = str(actor or "").strip()
+    if not raw or is_system_document_actor(raw):
+        return ""
+    try:
+        from src.staff.profiles import get_staff_profile, match_legacy_by_display_name
+    except Exception:  # noqa: BLE001 - roster is best-effort for print only
+        return ""
+
+    profile = get_staff_profile(raw)
+    if profile and profile.get("is_active"):
+        full = str(profile.get("full_name") or "").strip()
+        if full:
+            return full
+
+    candidates = [raw]
+    cleaned = _strip_display_noise(raw)
+    if cleaned and cleaned != raw:
+        candidates.append(cleaned)
+    for cand in candidates:
+        hit = match_legacy_by_display_name(cand)
+        if hit:
+            full = str(hit.get("full_name") or "").strip()
+            if full:
+                return full
+    return ""
+
+
+def document_issuer_name(cn: dict[str, Any]) -> str:
+    """Printable ผู้ออกเอกสาร: employee legal name only; blank when unknown.
+
+    Resolves from document fields only (never the live reprint session):
+    ``issuer_label`` / ``issuer`` → overlay ``created_by`` → PARTS9 ``sale`` /
+    ``operator`` (SALE only when overlay actor is missing/system). LINE
+    nicknames and emoji are never printed — only the roster first–last name.
+    Unmapped overlay actors leave the signature name blank for handwriting.
+    """
+    for key in ("issuer_label", "issuer", "created_by"):
         candidate = str(cn.get(key) or "").strip()
-        if candidate and not is_system_document_actor(candidate):
-            return candidate
-    created = str(cn.get("created_by") or "").strip()
-    if created and not is_system_document_actor(created):
-        return created
+        if not candidate or is_system_document_actor(candidate):
+            continue
+        # Known person on the document — do not fall through to SALE.
+        return _legal_full_name(candidate)
     for key in ("sale", "operator"):
         candidate = str(cn.get(key) or "").strip()
-        if candidate and not is_system_document_actor(candidate):
-            return candidate
+        if not candidate or is_system_document_actor(candidate):
+            continue
+        legal = _legal_full_name(candidate)
+        if legal:
+            return legal
     return ""
 
 
