@@ -29,6 +29,7 @@ def _line_preview(row: dict[str, Any]) -> dict[str, Any]:
         "photo": str(row.get("photo") or "").strip(),
         "qty": float(row.get("qty") or 0),
         "ui": str(row.get("ui") or "").strip(),
+        "qtyoh2": row.get("qtyoh2"),
     }
 
 
@@ -52,6 +53,7 @@ def _enrich_costs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             mtp2 = float(product.get("mtp2") or 0) or None
         except (TypeError, ValueError):
             mtp2 = None
+        qtyoh2 = product.get("qtyoh2") if bcode and product else None
         # Keep the ICLOW stamp unit when present so pack POs stay in ลัง/กล่อง.
         stamped_ui = str(row.get("ui") or "").strip()
         out.append(
@@ -73,6 +75,7 @@ def _enrich_costs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "costnet": costnet if costnet > 0 else None,
                 "cost": cost,
                 "price1": product.get("price1"),
+                "qtyoh2": qtyoh2,
             }
         )
     return out

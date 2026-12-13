@@ -481,7 +481,8 @@ def fetch_sheet_products(bcodes: list[str]) -> dict[str, dict[str, Any]]:
                   LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(LOCATION1,'')))) AS LOCATION1,
                   LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CODE1,'')))) AS CODE1,
                   MTP2,
-                  PRICE1, COSTLAST, COSTNET
+                  PRICE1, COSTLAST, COSTNET,
+                  QTYOH2
                 FROM dbo.ICMAS
                 WHERE BCODE IN ({placeholders})
                 """
@@ -504,6 +505,7 @@ def fetch_sheet_products(bcodes: list[str]) -> dict[str, dict[str, Any]]:
                     "price1": row.get("PRICE1"),
                     "costlast": row.get("COSTLAST"),
                     "costnet": row.get("COSTNET"),
+                    "qtyoh2": row.get("QTYOH2"),
                 }
     return out
 
