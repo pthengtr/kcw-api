@@ -217,8 +217,8 @@ def test_pimas_amendable_allows_empty_noteno_when_vendor_invoice_in_supabase():
     assert_pimas_amendable(row, old_noteno="INV-1", acctno="V1")
 
 
-def test_amend_refuses_changing_truncated_vendor_billno_identity(memory, monkeypatch):
-    """When PARTS9 BILLNO is the trunc vendor, that identity cannot be renamed."""
+def test_amend_renames_truncated_vendor_billno_identity(memory, monkeypatch):
+    """New-shape: PARTS9 BILLNO is the trunc vendor — rename in place (no cancel)."""
     _enabled(monkeypatch)
     old = _confirmed(memory)
     old = {
@@ -229,14 +229,24 @@ def test_amend_refuses_changing_truncated_vendor_billno_identity(memory, monkeyp
     }
     memory._MEMORY[old["receipt_id"]] = old
     conn = _conn_for(old, BILLNO="INV-1", NOTENO="")
+    conn.iclow[55]["RCVDNO"] = "INV-1"
     _wire_writer(monkeypatch, conn)
-    new = {**_amended(old, lambda ls: ls), "vendor_billno": "INV-OTHER-99"}
-    with pytest.raises(HqReceiveError) as e:
-        receive_amend.amend_vendor_receive(old, new, operator="t")
-    assert e.value.code == "vendor_billno_locked"
+    new = {**_amended(old, lambda ls: ls), "vendor_billno": "IV261200066"}
+    out = receive_amend.amend_vendor_receive(old, new, operator="t")
+    assert out["status"] == "amended"
+    assert out["vendor_billno_renamed"] is True
+    assert out["old_pimas_billno"] == "INV-1"
+    assert out["pimas_billno"] == "IV261200066"
+    assert conn.pimas["BILLNO"] == "IV261200066"
+    assert conn.iclow[55]["RCVDNO"] == "IV261200066"
+    assert conn.pidet_renames == [("INV-1", "IV261200066")]
+    # Billno-only edit: no stock / PO consumption churn.
+    assert out["stock_changes"] == []
+    assert out["po_changes"] == []
+    assert not conn.sql("UPDATE dbo.ICMAS SET")
 
 
-def test_amend_refuses_renaming_when_vendor_invoice_starts_with_bn(memory, monkeypatch):
+def test_amend_renames_when_vendor_invoice_starts_with_bn(memory, monkeypatch):
     """Real supplier invoices that start with BN are still new-shape (KBN ≠ PARTS9)."""
     _enabled(monkeypatch)
     old = _confirmed(memory)
@@ -248,11 +258,109 @@ def test_amend_refuses_renaming_when_vendor_invoice_starts_with_bn(memory, monke
     }
     memory._MEMORY[old["receipt_id"]] = old
     conn = _conn_for(old, BILLNO="BN691299999", NOTENO="")
+    conn.iclow[55]["RCVDNO"] = "BN691299999"
     _wire_writer(monkeypatch, conn)
     new = {**_amended(old, lambda ls: ls), "vendor_billno": "BN691288888"}
+    out = receive_amend.amend_vendor_receive(old, new, operator="t")
+    assert out["pimas_billno"] == "BN691288888"
+    assert out["vendor_billno_renamed"] is True
+    assert conn.pimas["BILLNO"] == "BN691288888"
+    assert conn.iclow[55]["RCVDNO"] == "BN691288888"
+    assert out["kcw_billno"] == "KBN691200001"
+
+
+def test_amend_refuses_duplicate_vendor_billno_on_rename(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    old = {
+        **old,
+        "pimas_billno": "INV-1",
+        "kcw_billno": BILLNO,
+        "vendor_billno": "INV-1",
+    }
+    memory._MEMORY[old["receipt_id"]] = old
+    conn = _conn_for(old, BILLNO="INV-1", NOTENO="")
+    _wire_writer(monkeypatch, conn)
+
+    def clash_execute(stmt, params=None):
+        sql = " ".join(str(stmt).split())
+        params = dict(params or {})
+        conn.log.append((sql, params))
+        if (
+            "FROM dbo.PIMAS" in sql
+            and "AS BILLNO" in sql
+            and "<> :bn" not in sql
+            and "AS PAID" not in sql
+            and params.get("b") == "IV261200066"
+        ):
+            return _Res([{"BILLNO": "IV261200066"}])
+        if "FROM dbo.PIMAS" in sql and "AS PAID" in sql:
+            return _Res([conn.pimas])
+        if "FROM dbo.PIDET" in sql:
+            return _Res(conn.pidet)
+        if "FROM dbo.PIMAS" in sql and "<> :bn" in sql:
+            return _Res([])
+        if "FROM dbo.ICMAS" in sql:
+            return _Res([dict(conn.icmas[params["bcode"]])])
+        return _Res([], rowcount=1)
+
+    conn.execute = clash_execute
+    new = {**_amended(old, lambda ls: ls), "vendor_billno": "IV261200066"}
     with pytest.raises(HqReceiveError) as e:
         receive_amend.amend_vendor_receive(old, new, operator="t")
-    assert e.value.code == "vendor_billno_locked"
+    assert e.value.code == "duplicate_vendor_bill"
+
+
+def test_service_amend_vendor_billno_only_persists_and_audits(memory, monkeypatch):
+    from src.hq_receive.legacy_text import clean_vendor_billno
+
+    _enabled(monkeypatch)
+    old = _unlocked(memory)
+    rid = old["receipt_id"]
+    # Simulate new-shape overlay (PARTS9 key = trunc vendor; KBN separate).
+    memory._MEMORY[rid].update(
+        pimas_billno="INV-1", kcw_billno=BILLNO, vendor_billno="INV-1"
+    )
+    old = memory.get_receipt(rid)
+    payload = _edit_payload(old, vendor_billno="IV261200066", reason="แก้เลขบิลเจ้าหนี้")
+
+    def fake_amend(o, n, *, operator):
+        assert clean_vendor_billno(n.get("vendor_billno")) == "IV261200066"
+        return {
+            "dry_run": False,
+            "status": "amended",
+            "pimas_billno": "IV261200066",
+            "old_pimas_billno": "INV-1",
+            "vendor_billno_renamed": True,
+            "aftertax": float(o["net"]),
+            "old_aftertax": float(o["net"]),
+            "beforetax": float(o.get("subtotal") or 0),
+            "tax": float(o.get("vat") or 0),
+            "warnings": [],
+            "stock_changes": [],
+            "cost_changes": [],
+            "po_changes": [],
+        }
+
+    monkeypatch.setattr(service, "amend_vendor_receive", fake_amend)
+    retargeted = []
+    monkeypatch.setattr(
+        db, "retarget_source_pimas_billno",
+        lambda a, b: retargeted.append((a, b)) or {"claims": 0, "credit_notes": 0},
+    )
+    out = service.amend_receipt(rid, payload, actor="สมชาย")
+    saved = memory.get_receipt(rid)
+    assert saved["vendor_billno"] == "IV261200066"
+    assert saved["pimas_billno"] == "IV261200066"
+    assert saved["kcw_billno"] == BILLNO
+    assert saved["status"] == "confirmed"
+    (audit,) = db_v2.list_amendments(rid)
+    assert any(c.get("field") == "vendor_billno" for c in audit["changes"])
+    assert audit["before"]["header"]["vendor_billno"] == "INV-1"
+    assert audit["after"]["header"]["vendor_billno"] == "IV261200066"
+    assert audit["parts9"]["vendor_billno_renamed"] is True
+    assert retargeted == [("INV-1", "IV261200066")]
+    assert out["dry_run"] is False
 
 
 def test_period_lock_setting(monkeypatch):
@@ -364,16 +472,56 @@ class FakeConn:
         self.log.append((sql, params))
         if "dbo.ICLOW" in sql and "iclow_id" in params:
             return self._iclow(sql, params)
+        if "UPDATE dbo.ICLOW" in sql and "SET RCVDNO" in sql:
+            old_rcvd = params.get("old_rcvd")
+            new_rcvd = params.get("new_rcvd")
+            n = 0
+            for row in self.iclow.values():
+                if row.get("RECEIVED") == "Y" and row.get("RCVDNO") == old_rcvd:
+                    row["RCVDNO"] = new_rcvd
+                    n += 1
+            return _Res([], rowcount=n)
         if "FROM dbo.PIMAS" in sql and "AS PAID" in sql:
             return _Res([self.pimas] if self.pimas else [])
         if "FROM dbo.PIDET" in sql:
             return _Res(self.pidet)
         if "FROM dbo.PIMAS" in sql and "<> :bn" in sql:
             return _Res([])
+        # Global BILLNO clash check used by purchase rename (no <> :bn).
+        if (
+            "FROM dbo.PIMAS" in sql
+            and "AS BILLNO" in sql
+            and "<> :bn" not in sql
+            and "AS PAID" not in sql
+            and params.get("b")
+        ):
+            want = str(params.get("b") or "").strip()
+            if want and str(self.pimas.get("BILLNO") or "").strip() == want:
+                if str(self.pimas.get("CANCELED") or "N").upper() != "Y":
+                    return _Res([{"BILLNO": want}])
+            return _Res([])
         if "FROM dbo.ICMAS" in sql:
             return _Res([dict(self.icmas[params["bcode"]])])
+        if sql.startswith("UPDATE dbo.PIDET") and "SET BILLNO" in sql:
+            old_bn = params.get("old_bn")
+            new_bn = params.get("new_bn")
+            n = 0
+            for row in self.pidet:
+                # FakeConn PIDET rows do not store BILLNO; treat all as this bill.
+                _ = old_bn
+                n += 1
+            self.pidet_renames = getattr(self, "pidet_renames", [])
+            self.pidet_renames.append((old_bn, new_bn))
+            return _Res([], rowcount=n)
         if sql.startswith(("UPDATE dbo.PIDET", "INSERT INTO dbo.PIDET")):
             return self._pidet_write(sql, params)
+        if sql.startswith("UPDATE dbo.PIMAS") and "SET PO =" in sql:
+            self.po_retargets = getattr(self, "po_retargets", [])
+            self.po_retargets.append((params.get("old_bn"), params.get("new_bn")))
+            return _Res([], rowcount=0)
+        if sql.startswith("UPDATE dbo.PIMAS") and "SET BILLNO" in sql and "JOURMODE" not in sql:
+            self.pimas["BILLNO"] = params.get("new_bn")
+            return _Res([], rowcount=1)
         if sql.startswith("UPDATE dbo.ICMAS SET QTYOH2") and params.get("bcode") in self.icmas:
             self.icmas[params["bcode"]]["QTYOH2"] = params["qty"]
             if "cost" in params:
