@@ -2220,6 +2220,137 @@ def fill_vendor_credit_note(
     }
 
 
+def ensure_claim_receive_barcode_receipt(
+    claim_id: str,
+    *,
+    dn_billno: str,
+    actor: str,
+) -> dict[str, Any]:
+    """Return (creating if needed) the overlay receipt for one past claim-receive round.
+
+    Lets staff print barcodes / enter putaway for receives that predate the
+    claim-receive overlay feature. Never re-posts stock or changes claim outstanding.
+    """
+    claim = db.get_claim(claim_id)
+    internal = str(dn_billno or "").strip()
+    if not internal:
+        raise HqReceiveError("missing_dn", "ไม่พบเลข KCDN")
+    hit: dict[str, Any] | None = None
+    for rec in claim.get("receives") or []:
+        if not isinstance(rec, dict):
+            continue
+        if str(rec.get("dn_billno") or "").strip() == internal:
+            hit = rec
+            break
+    if hit is None:
+        raise HqReceiveError("dn_not_on_claim", f"เคลมนี้ไม่มีใบรับ {internal}")
+
+    linked_rid = str(hit.get("receipt_id") or "").strip()
+    if linked_rid:
+        try:
+            existing = db.get_receipt(linked_rid)
+        except HqReceiveError:
+            existing = None
+        if existing and db.is_claim_receive_receipt(existing):
+            sticker_lines = [
+                {
+                    "bcode": ln.get("bcode"),
+                    "qty": int(round(line_sticker_qty(ln))),
+                    "descr": ln.get("descr") or "",
+                }
+                for ln in existing.get("lines") or []
+                if str(ln.get("bcode") or "").strip() and line_sticker_qty(ln) > 0
+            ]
+            sticker_lines = [ln for ln in sticker_lines if ln["qty"] > 0]
+            return {
+                "claim": claim,
+                "dn_billno": internal,
+                "receipt_id": linked_rid,
+                "receipt": existing,
+                "sticker_lines": sticker_lines,
+                "created": False,
+            }
+
+    by_no: dict[int, dict[str, Any]] = {}
+    for ln in claim.get("lines") or []:
+        try:
+            by_no[int(ln.get("line_no") or 0)] = ln
+        except (TypeError, ValueError):
+            continue
+    receive_lines: list[dict[str, Any]] = []
+    for raw in list(hit.get("lines") or []):
+        if not isinstance(raw, dict):
+            continue
+        try:
+            line_no = int(raw.get("line_no") or 0)
+        except (TypeError, ValueError):
+            line_no = 0
+        try:
+            qty = float(raw.get("qty") or 0)
+        except (TypeError, ValueError):
+            qty = 0.0
+        if line_no <= 0 or qty <= qty_tolerance():
+            continue
+        src = by_no.get(line_no)
+        if not src:
+            raise HqReceiveError("claim_line", f"ไม่พบรายการเคลมที่ {line_no}")
+        cost = float(src.get("unit_cost") or src.get("cost") or 0)
+        receive_lines.append(
+            {
+                **dict(src),
+                "line_no": line_no,
+                "bcode": str(src.get("bcode") or "").strip(),
+                "qty": round(qty, 4),
+                "cost": cost,
+                "unit_cost": cost,
+                "amount": 0.0,
+            }
+        )
+    if not receive_lines:
+        raise HqReceiveError("claim_receive_empty", "รอบรับนี้ไม่มีรายการสำหรับพิมพ์บาร์โค้ด")
+
+    putaway_receipt = _create_claim_receive_receipt(
+        claim,
+        receive_lines=receive_lines,
+        dn_billno=internal,
+        actor=actor,
+    )
+    vendor_dn = str(hit.get("vendor_dn_no") or "").strip()
+    if vendor_dn:
+        db.sync_claim_receive_vendor_labels(
+            str(putaway_receipt.get("receipt_id") or ""),
+            vendor_dn_no=vendor_dn,
+            vendor_dn_date=hit.get("vendor_dn_date"),
+            pimas_billno=vendor_dn,
+            actor=actor,
+        )
+        putaway_receipt = db.get_receipt(str(putaway_receipt.get("receipt_id") or ""))
+    updated = db.link_claim_receive_receipt(
+        claim_id,
+        dn_billno=internal,
+        receipt_id=str(putaway_receipt.get("receipt_id") or ""),
+        actor=actor,
+    )
+    sticker_lines = [
+        {
+            "bcode": ln.get("bcode"),
+            "qty": int(round(line_sticker_qty(ln))),
+            "descr": ln.get("descr") or "",
+        }
+        for ln in putaway_receipt.get("lines") or []
+        if str(ln.get("bcode") or "").strip() and line_sticker_qty(ln) > 0
+    ]
+    sticker_lines = [ln for ln in sticker_lines if ln["qty"] > 0]
+    return {
+        "claim": updated,
+        "dn_billno": internal,
+        "receipt_id": putaway_receipt.get("receipt_id"),
+        "receipt": putaway_receipt,
+        "sticker_lines": sticker_lines,
+        "created": True,
+    }
+
+
 def fill_vendor_claim_dn(
     claim_id: str,
     *,

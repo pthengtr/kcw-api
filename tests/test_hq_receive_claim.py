@@ -489,12 +489,70 @@ def test_claim_receive_partial_creates_putaway_receipt_per_round(memory, monkeyp
     assert e.value.code == "claim_receive_locked"
 
 
+def test_ensure_barcode_for_legacy_claim_receive_without_receipt(memory, monkeypatch):
+    """Pre-deploy claim receives (no receipt_id) can still open barcode/putaway via ensure."""
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    line_no = next(ln["line_no"] for ln in old["lines"] if ln["bcode"] == "21024441")
+    monkeypatch.setattr(
+        service,
+        "post_goods_claim",
+        lambda receipt, lines, reason, operator: {
+            "status": "claimed",
+            "dry_run": False,
+            "wn_billno": "7KCWN6912-020",
+            "claim": {"kind": "claim", "is_vat": True, "lines": lines},
+            "source_pimas_billno": BILLNO,
+            "write_enabled": True,
+        },
+    )
+    claimed = service.claim_goods(
+        rid,
+        {"lines": [{"line_no": line_no, "qty": 1}], "reason": "ชำรุด"},
+        actor="tester",
+    )
+    cid = claimed["claim"]["claim_id"]
+    # Simulate legacy receive: qty already applied, no overlay receipt_id.
+    legacy = memory.apply_claim_receive(
+        cid,
+        line_qtys={line_no: 1.0},
+        dn_billno="7KCDN6912-020",
+        actor="tester",
+        receipt_id=None,
+    )
+    assert legacy["status"] == "closed"
+    assert not (legacy["receives"][0] or {}).get("receipt_id")
+    qty_before = float(legacy["lines"][0]["qty_received"])
+
+    out = service.ensure_claim_receive_barcode_receipt(
+        cid, dn_billno="7KCDN6912-020", actor="tester"
+    )
+    assert out["created"] is True
+    assert out["receipt_id"]
+    assert out["sticker_lines"] == [
+        {"bcode": "21024441", "qty": 1, "descr": "แบตเตอรี่"}
+    ]
+    assert out["claim"]["receives"][0]["receipt_id"] == out["receipt_id"]
+    assert float(out["claim"]["lines"][0]["qty_received"]) == qty_before
+    putaway_rcpt = memory.get_receipt(out["receipt_id"])
+    assert putaway_rcpt["doc_type"] == "claim_receive"
+    assert putaway_rcpt["status"] == "confirmed"
+
+    again = service.ensure_claim_receive_barcode_receipt(
+        cid, dn_billno="7KCDN6912-020", actor="tester"
+    )
+    assert again["created"] is False
+    assert again["receipt_id"] == out["receipt_id"]
+
+
 def test_ui_mentions_claim_controls():
     html = page(user_name="tester", write_enabled=False, can_unlock=False)
     assert "retModeClaim" in html
     assert "claimRecvDlg" in html
     assert "claimRecvPrintBc" in html
     assert "openClaimReceiveStickers" in html
+    assert "ensure-barcode" in html
+    assert "พิมพ์บาร์โค้ด" in html
     assert "คืน / เคลม" in html
     assert 'data-qkind="credit_note"' in html
     assert 'data-qkind="claim_open"' in html
@@ -504,5 +562,6 @@ def test_ui_mentions_claim_controls():
     assert "data-claim-view" in html
     assert "data-claim-print" in html
     assert "data-claim-bc" in html
+    assert "data-claim-dn" in html
     assert "/print/claim/" in html
     assert "openClaimDocModal" in html
