@@ -1,7 +1,8 @@
-"""Adopt legacy Kacc9 PARTS9 purchase bills into hq_receive overlay."""
+"""Adopt legacy Kacc9 PARTS9 purchase / claim / return bills into hq_receive overlay."""
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any
 
@@ -13,13 +14,26 @@ from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.legacy_text import (
     clean_vendor_billno,
     format_pimas_remarks,
+    normalize_return_claim_docno,
+    parse_internal_docno_from_remarks,
     parse_kbn_from_remarks,
 )
 from src.transfer.writers._engine import writer_engine_for_branch
 
 BILLTYPE_PURCHASE = "1"
+BILLTYPE_CN_OR_CLAIM = "2"
+BOOKNO_CLAIM = "3"  # warranty claim stock-out (KCWN / legacy KWCN)
+BOOKNO_RETURN = "5"  # purchase credit note / goods return (KCCN)
 # PARTS9 runs at compatibility level 100 — OPENJSON is not available there.
 _OVERLAY_TMP = "#kcw_hq_recv_overlay"
+
+_CLAIM_BILLNO_RE = re.compile(r"^(?:7)?(?:KCWN|KWCN)\d{4}-\d{3}$", re.IGNORECASE)
+_RETURN_BILLNO_RE = re.compile(r"^(?:7)?KCCN\d{4}-\d{3}$", re.IGNORECASE)
+_KIND_LABELS = {
+    "purchase": "บิลซื้อ",
+    "claim": "บิลเคลม",
+    "return": "บิลคืนสินค้า",
+}
 
 
 def _iso_date(value: Any) -> str | None:
@@ -40,13 +54,46 @@ def _num(value: Any) -> float:
         return 0.0
 
 
+def classify_legacy_kind(row: dict[str, Any]) -> str | None:
+    """Map a PARTS9 PIMAS row to ``purchase`` / ``claim`` / ``return`` (or None)."""
+    bt = str(row.get("BILLTYPE") or "").strip()
+    book = str(row.get("BOOKNO") or "").strip()
+    bn = str(row.get("BILLNO") or "").strip().upper()
+    if bt == BILLTYPE_PURCHASE:
+        return "purchase"
+    if bt != BILLTYPE_CN_OR_CLAIM:
+        return None
+    if book == BOOKNO_CLAIM or _CLAIM_BILLNO_RE.match(bn):
+        return "claim"
+    if book == BOOKNO_RETURN or _RETURN_BILLNO_RE.match(bn):
+        return "return"
+    # Ambiguous BILLTYPE=2: zero-money → claim, else money CN/return.
+    if abs(_num(row.get("AFTERTAX"))) < 0.005 and abs(_num(row.get("BEFORETAX"))) < 0.005:
+        return "claim"
+    return "return"
+
+
+def resolve_search_kind(q: str = "", kind: str | None = None) -> str:
+    """Resolve search kind; infer claim/return from bill-number shaped queries."""
+    k = str(kind or "").strip().lower()
+    if k in {"purchase", "claim", "return", "all"}:
+        return k
+    raw = str(q or "").strip().upper()
+    if _CLAIM_BILLNO_RE.match(raw) or re.match(r"^(?:7)?(?:KCWN|KWCN)", raw):
+        return "claim"
+    if _RETURN_BILLNO_RE.match(raw) or re.match(r"^(?:7)?KCCN", raw):
+        return "return"
+    return "purchase"
+
+
 def _overlay_pimas_keys() -> set[str]:
     """PARTS9 BILLNOs already present on overlay receipts (any live status)."""
     keys: set[str] = set()
-    for row in db_v2._MEMORY.values():  # noqa: SLF001 - shared memory map
-        bn = str(row.get("pimas_billno") or "").strip()
-        if bn and str(row.get("status") or "") not in {"canceled"}:
-            keys.add(bn.upper())
+    for store in (db_v2._MEMORY, db._MEMORY):  # noqa: SLF001 - shared memory maps
+        for row in store.values():
+            bn = str(row.get("pimas_billno") or "").strip()
+            if bn and str(row.get("status") or "") not in {"canceled"}:
+                keys.add(bn.upper())
     if db._use_memory():  # noqa: SLF001
         return keys
     try:
@@ -78,10 +125,143 @@ def _overlay_pimas_keys() -> set[str]:
     return keys
 
 
+def _overlay_claim_wn_keys() -> set[str]:
+    keys: set[str] = set()
+    for row in db._MEMORY_CLAIMS.values():  # noqa: SLF001
+        bn = str(row.get("wn_billno") or "").strip()
+        if bn and str(row.get("status") or "") != "canceled":
+            keys.add(bn.upper())
+    if db._use_memory():  # noqa: SLF001
+        return keys
+    try:
+        client = db.get_hq_receive_supabase_client()
+        start = 0
+        page = 1000
+        while True:
+            rows = db._rows(  # noqa: SLF001
+                db._table(client, "claims")  # noqa: SLF001
+                .select("wn_billno,status")
+                .range(start, start + page - 1)
+                .execute()
+            )
+            if not rows:
+                break
+            for r in rows:
+                bn = str(r.get("wn_billno") or "").strip()
+                if bn and str(r.get("status") or "") != "canceled":
+                    keys.add(bn.upper())
+            if len(rows) < page:
+                break
+            start += page
+    except Exception:
+        pass
+    return keys
+
+
+def _overlay_cn_keys() -> set[str]:
+    keys: set[str] = set()
+    for row in db._MEMORY_CREDIT_NOTES.values():  # noqa: SLF001
+        bn = str(row.get("cn_billno") or "").strip()
+        if bn and str(row.get("status") or "") != "canceled":
+            keys.add(bn.upper())
+    if db._use_memory():  # noqa: SLF001
+        return keys
+    try:
+        client = db.get_hq_receive_supabase_client()
+        start = 0
+        page = 1000
+        while True:
+            rows = db._rows(  # noqa: SLF001
+                db._table(client, "credit_notes")  # noqa: SLF001
+                .select("cn_billno,status")
+                .range(start, start + page - 1)
+                .execute()
+            )
+            if not rows:
+                break
+            for r in rows:
+                bn = str(r.get("cn_billno") or "").strip()
+                if bn and str(r.get("status") or "") != "canceled":
+                    keys.add(bn.upper())
+            if len(rows) < page:
+                break
+            start += page
+    except Exception:
+        pass
+    return keys
+
+
+def _overlay_adopted_keys(*, kind: str) -> set[str]:
+    """BILLNOs already imported for the search kind (prevents duplicate listing)."""
+    if kind == "purchase":
+        return _overlay_pimas_keys()
+    if kind == "claim":
+        return _overlay_claim_wn_keys()
+    if kind == "return":
+        return _overlay_cn_keys()
+    # all
+    return _overlay_pimas_keys() | _overlay_claim_wn_keys() | _overlay_cn_keys()
+
+
+def _billtype_clause(kind: str, params: dict[str, Any]) -> str:
+    """SQL fragment restricting PIMAS rows by overlay kind."""
+    if kind == "purchase":
+        params["bt"] = BILLTYPE_PURCHASE
+        return "LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt"
+    if kind == "claim":
+        params["bt"] = BILLTYPE_CN_OR_CLAIM
+        params["bk"] = BOOKNO_CLAIM
+        return (
+            "LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt "
+            "AND ("
+            "LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BOOKNO,'')))) = :bk "
+            "OR UPPER(LTRIM(RTRIM(BILLNO))) LIKE 'KWCN%' "
+            "OR UPPER(LTRIM(RTRIM(BILLNO))) LIKE 'KCWN%' "
+            "OR UPPER(LTRIM(RTRIM(BILLNO))) LIKE '7KWCN%' "
+            "OR UPPER(LTRIM(RTRIM(BILLNO))) LIKE '7KCWN%'"
+            ")"
+        )
+    if kind == "return":
+        params["bt"] = BILLTYPE_CN_OR_CLAIM
+        params["bk"] = BOOKNO_RETURN
+        return (
+            "LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt "
+            "AND ("
+            "LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BOOKNO,'')))) = :bk "
+            "OR UPPER(LTRIM(RTRIM(BILLNO))) LIKE 'KCCN%' "
+            "OR UPPER(LTRIM(RTRIM(BILLNO))) LIKE '7KCCN%'"
+            ")"
+        )
+    # all — purchase + claim + return (not DN BILLTYPE=3)
+    params["bt1"] = BILLTYPE_PURCHASE
+    params["bt2"] = BILLTYPE_CN_OR_CLAIM
+    params["bk_claim"] = BOOKNO_CLAIM
+    params["bk_return"] = BOOKNO_RETURN
+    return (
+        "("
+        "LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt1 "
+        "OR ("
+        "LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt2 "
+        "AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BOOKNO,'')))) "
+        "IN (:bk_claim, :bk_return)"
+        ") "
+        "OR UPPER(LTRIM(RTRIM(BILLNO))) LIKE 'KWCN%' "
+        "OR UPPER(LTRIM(RTRIM(BILLNO))) LIKE 'KCWN%' "
+        "OR UPPER(LTRIM(RTRIM(BILLNO))) LIKE '7KWCN%' "
+        "OR UPPER(LTRIM(RTRIM(BILLNO))) LIKE '7KCWN%' "
+        "OR UPPER(LTRIM(RTRIM(BILLNO))) LIKE 'KCCN%' "
+        "OR UPPER(LTRIM(RTRIM(BILLNO))) LIKE '7KCCN%'"
+        ")"
+    )
+
+
 def _row_to_legacy_bill(row: dict[str, Any]) -> dict[str, Any]:
     billno = str(row.get("BILLNO") or "").strip()
     vendor_doc = clean_vendor_billno(row.get("NOTENO")) or billno
+    kind = classify_legacy_kind(row) or "purchase"
     return {
+        "kind": kind,
+        "kind_label": _KIND_LABELS.get(kind, kind),
         "pimas_billno": billno,
         "vendor_acctno": str(row.get("ACCTNO") or "").strip(),
         "vendor_name": str(row.get("ACCTNAME") or "").strip() or None,
@@ -100,8 +280,11 @@ def _row_to_legacy_bill(row: dict[str, Any]) -> dict[str, Any]:
         if str(row.get("JOURMODE") or "").strip() == "2"
         else "inclusive",
         "po_docnos": [p for p in [str(row.get("PO") or "").strip()] if p],
+        "source_pimas_billno": str(row.get("PO") or "").strip() or None,
         "paid": str(row.get("PAID") or "").strip().upper() == "Y",
         "receiver": str(row.get("RE") or row.get("SALE") or "").strip() or None,
+        "bookno": str(row.get("BOOKNO") or "").strip() or None,
+        "billtype": str(row.get("BILLTYPE") or "").strip() or None,
     }
 
 
@@ -109,35 +292,39 @@ def search_legacy_pimas(
     *,
     q: str = "",
     acctno: str = "",
+    kind: str | None = None,
     page: int = 1,
     page_size: int = 30,
     limit: int | None = None,
 ) -> dict[str, Any]:
-    """Paginated HQ purchase PIMAS rows that have no hq_receive overlay yet.
+    """Paginated HQ PIMAS rows that have no hq_receive overlay yet.
 
-    Searches the full PARTS9 purchase book (not a recent TOP window). Overlay keys
-    are excluded in SQL so pages stay filled and totals stay accurate. ``limit`` is
-    kept as a page_size alias for older callers.
+    ``kind``: ``purchase`` (default when q is generic), ``claim``, ``return``,
+    or ``all``. Claim/return-shaped queries auto-select the matching kind.
+    Overlay keys are excluded in SQL so pages stay filled. ``limit`` is kept as
+    a page_size alias for older callers.
     """
     needle = (q or "").strip()
     acct = (acctno or "").strip()
+    resolved = resolve_search_kind(needle, kind)
     page = max(1, int(page or 1))
     size = max(1, min(int(page_size if limit is None else limit or 30), 50))
     offset = (page - 1) * size
-    overlaid = _overlay_pimas_keys()
+    overlaid = _overlay_adopted_keys(kind=resolved)
     engine = writer_engine_for_branch("hq")
+    params: dict[str, Any] = {"off": offset, "lim": size}
     clauses = [
         "LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'",
-        "LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt",
+        _billtype_clause(resolved, params),
     ]
-    params: dict[str, Any] = {"bt": BILLTYPE_PURCHASE, "off": offset, "lim": size}
     if acct:
         clauses.append("LTRIM(RTRIM(ACCTNO)) = :acct")
         params["acct"] = acct
     if needle:
         clauses.append(
             "(LTRIM(RTRIM(BILLNO)) LIKE :q OR LTRIM(RTRIM(COALESCE(NOTENO,''))) LIKE :q "
-            "OR LTRIM(RTRIM(ACCTNO)) LIKE :q OR LTRIM(RTRIM(COALESCE(ACCTNAME,''))) LIKE :q)"
+            "OR LTRIM(RTRIM(ACCTNO)) LIKE :q OR LTRIM(RTRIM(COALESCE(ACCTNAME,''))) LIKE :q "
+            "OR LTRIM(RTRIM(COALESCE(PO,''))) LIKE :q)"
         )
         params["q"] = f"%{needle}%"
     where = " AND ".join(clauses)
@@ -160,6 +347,7 @@ def search_legacy_pimas(
                LTRIM(RTRIM(COALESCE(JOURMODE,''))) AS JOURMODE,
                LTRIM(RTRIM(COALESCE(CASHED,''))) AS CASHED,
                LTRIM(RTRIM(COALESCE(PAID,''))) AS PAID,
+               LTRIM(RTRIM(COALESCE(BILLTYPE,''))) AS BILLTYPE,
                BILLDATE, BEFORETAX, TAX, AFTERTAX, DISCOUNT,
                LTRIM(RTRIM(COALESCE(PO,''))) AS PO,
                LTRIM(RTRIM(COALESCE(RE,''))) AS RE,
@@ -209,7 +397,13 @@ def search_legacy_pimas(
         with engine.connect() as conn:
             total, rows = _page(conn)
     bills = [_row_to_legacy_bill(dict(row)) for row in rows if str(row.get("BILLNO") or "").strip()]
-    return {"bills": bills, "total": total, "page": page, "page_size": size}
+    return {
+        "bills": bills,
+        "total": total,
+        "page": page,
+        "page_size": size,
+        "kind": resolved,
+    }
 
 
 def _fetch_pimas_header(conn, billno: str) -> dict[str, Any]:
@@ -241,8 +435,6 @@ def _fetch_pimas_header(conn, billno: str) -> dict[str, Any]:
         raise HqReceiveError("pimas_missing", f"ไม่พบบิล {billno} ในระบบเก่า")
     if str(row.get("CANCELED") or "").strip().upper() == "Y":
         raise HqReceiveError("pimas_canceled", f"บิล {billno} ถูกยกเลิกในระบบเก่าแล้ว")
-    if str(row.get("BILLTYPE") or "").strip() != BILLTYPE_PURCHASE:
-        raise HqReceiveError("not_purchase", f"บิล {billno} ไม่ใช่บิลซื้อ (BILLTYPE≠1)")
     return dict(row)
 
 
@@ -312,7 +504,8 @@ def _stamp_pimas_remarks(conn, *, billno: str, kcw_billno: str, receive_date: ob
         )
 
 
-def _fetch_pidet_lines(conn, billno: str) -> list[dict[str, Any]]:
+def _fetch_pidet_rows(conn, billno: str) -> tuple[list[dict[str, Any]], str | None]:
+    """Return product PIDET rows + optional reason text from remark lines."""
     rows = conn.execute(
         text(
             """
@@ -333,8 +526,15 @@ def _fetch_pidet_lines(conn, billno: str) -> list[dict[str, Any]]:
         {"bn": billno},
     ).mappings().all()
     lines: list[dict[str, Any]] = []
+    reason: str | None = None
     for row in rows:
         if str(row.get("CANCELED") or "").strip().upper() == "Y":
+            continue
+        bcode = str(row.get("BCODE") or "").strip()
+        detail = str(row.get("DETAIL") or "").strip()
+        if not bcode:
+            if detail and not reason:
+                reason = detail
             continue
         qty = _num(row.get("QTY"))
         price = _num(row.get("PRICE"))
@@ -343,13 +543,38 @@ def _fetch_pidet_lines(conn, billno: str) -> list[dict[str, Any]]:
         line_no = int(row.get("LINE") or 0) or ((len(lines) + 1) * 10)
         ln: dict[str, Any] = {
             "line_no": line_no,
-            "bcode": str(row.get("BCODE") or "").strip(),
-            "descr": str(row.get("DETAIL") or "").strip() or None,
+            "bcode": bcode,
+            "descr": detail or None,
+            "qty": qty,
+            "ui": str(row.get("UI") or "").strip() or None,
+            "cost": price,
+            "amount": amount,
+            "unit_cost": price,
+        }
+        if mtp > 1:
+            ln["mtp"] = mtp
+        lines.append(ln)
+    return lines, reason
+
+
+def _fetch_pidet_lines(conn, billno: str) -> list[dict[str, Any]]:
+    """Purchase PIDET → overlay receipt lines (positive qty / amount)."""
+    raw, _reason = _fetch_pidet_rows(conn, billno)
+    lines: list[dict[str, Any]] = []
+    for row in raw:
+        qty = abs(_num(row.get("qty")))
+        price = _num(row.get("cost"))
+        amount = abs(_num(row.get("amount")))
+        mtp = _num(row.get("mtp")) or 1.0
+        ln: dict[str, Any] = {
+            "line_no": int(row.get("line_no") or 0),
+            "bcode": row.get("bcode"),
+            "descr": row.get("descr"),
             "qty": qty,
             "bill_qty": qty,
             "received_qty": qty,
             "free_qty": 0.0,
-            "ui": str(row.get("UI") or "").strip() or None,
+            "ui": row.get("ui"),
             "cost": price,
             "discount": 0.0,
             "amount": amount,
@@ -369,8 +594,11 @@ def _find_overlay_by_pimas(billno: str) -> dict[str, Any] | None:
     bn = (billno or "").strip()
     if not bn:
         return None
-    for row in db_v2._MEMORY.values():  # noqa: SLF001
-        if str(row.get("pimas_billno") or "").strip().upper() == bn.upper():
+    want = bn.upper()
+    for store in (db_v2._MEMORY, db._MEMORY):  # noqa: SLF001
+        for row in store.values():
+            if str(row.get("pimas_billno") or "").strip().upper() != want:
+                continue
             if str(row.get("status") or "") != "canceled":
                 return dict(row)
     if db._use_memory():  # noqa: SLF001
@@ -379,7 +607,10 @@ def _find_overlay_by_pimas(billno: str) -> dict[str, Any] | None:
         client = db.get_hq_receive_supabase_client()
         rows = db._rows(  # noqa: SLF001
             db._table(client, "receipts")  # noqa: SLF001
-            .select("receipt_id,short_id,status,pimas_billno,kcw_billno")
+            .select(
+                "receipt_id,short_id,status,pimas_billno,kcw_billno,"
+                "vendor_acctno,vendor_name,vat,tax,doc_type,vat_mode"
+            )
             .eq("pimas_billno", bn)
             .limit(5)
             .execute()
@@ -392,11 +623,95 @@ def _find_overlay_by_pimas(billno: str) -> dict[str, Any] | None:
     return None
 
 
-def adopt_legacy_pimas(pimas_billno: str, *, actor: str) -> dict[str, Any]:
-    """Import one PARTS9 purchase bill into hq_receive as confirmed overlay."""
-    billno = str(pimas_billno or "").strip()
-    if not billno:
-        raise HqReceiveError("missing_billno", "ระบุเลขที่บิลในระบบเก่า")
+def _require_source_receipt(source_billno: str, *, child_billno: str) -> dict[str, Any]:
+    source = str(source_billno or "").strip()
+    if not source:
+        raise HqReceiveError(
+            "missing_source",
+            f"บิล {child_billno} ไม่มีเลขบิลซื้ออ้างอิง (PIMAS.PO) — นำเข้าไม่ได้",
+        )
+    receipt = _find_overlay_by_pimas(source)
+    if not receipt:
+        # Full receipt (with lines) may only live in db.get_receipt path.
+        raise HqReceiveError(
+            "source_not_adopted",
+            f"ยังไม่มีบิลซื้อ {source} ในระบบรับเข้า — นำเข้าบิลซื้อก่อน แล้วค่อยดึง {child_billno}",
+        )
+    rid = str(receipt.get("receipt_id") or "").strip()
+    if rid:
+        try:
+            return db.get_receipt(rid)
+        except HqReceiveError:
+            pass
+    return receipt
+
+
+def _align_lines_to_receipt(
+    receipt: dict[str, Any],
+    product_lines: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Prefer matching overlay receipt line_no by bcode for claim/return tracking."""
+    receipt_lines = list(receipt.get("lines") or [])
+    used: set[int] = set()
+    out: list[dict[str, Any]] = []
+    for pl in product_lines:
+        bcode = str(pl.get("bcode") or "").strip()
+        line_no = None
+        for rl in receipt_lines:
+            try:
+                rln = int(rl.get("line_no") or 0)
+            except (TypeError, ValueError):
+                rln = 0
+            if rln <= 0 or rln in used:
+                continue
+            if str(rl.get("bcode") or "").strip() == bcode:
+                line_no = rln
+                used.add(rln)
+                break
+        if line_no is None:
+            try:
+                line_no = int(pl.get("line_no") or 0)
+            except (TypeError, ValueError):
+                line_no = 0
+            if line_no <= 0:
+                line_no = (len(out) + 1) * 10
+        qty = abs(_num(pl.get("qty")))
+        cost = abs(_num(pl.get("unit_cost") if pl.get("unit_cost") is not None else pl.get("cost")))
+        amount = abs(_num(pl.get("amount"))) or round(qty * cost, 2)
+        ln: dict[str, Any] = {
+            "line_no": line_no,
+            "bcode": bcode,
+            "descr": pl.get("descr"),
+            "ui": pl.get("ui"),
+            "qty": qty,
+            "qty_claimed": qty,
+            "qty_received": 0.0,
+            "cost": cost,
+            "unit_cost": cost,
+            "discount": 0.0,
+            "amount": amount,
+        }
+        if pl.get("mtp") is not None and _num(pl.get("mtp")) > 1:
+            ln["mtp"] = _num(pl.get("mtp"))
+        out.append(ln)
+    return out
+
+
+def _header_is_vat(header: dict[str, Any]) -> bool:
+    bn = str(header.get("BILLNO") or "").strip().upper()
+    if bn.startswith("7"):
+        return True
+    if str(header.get("JOURMODE") or "").strip() == "1":
+        return True
+    if _num(header.get("VAT")) > 0 or _num(header.get("TAX")) != 0:
+        return True
+    return False
+
+
+def _adopt_purchase(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
+    billno = str(header.get("BILLNO") or "").strip()
+    if str(header.get("BILLTYPE") or "").strip() != BILLTYPE_PURCHASE:
+        raise HqReceiveError("not_purchase", f"บิล {billno} ไม่ใช่บิลซื้อ (BILLTYPE≠1)")
     existing = _find_overlay_by_pimas(billno)
     if existing:
         raise HqReceiveError(
@@ -406,7 +721,6 @@ def adopt_legacy_pimas(pimas_billno: str, *, actor: str) -> dict[str, Any]:
 
     engine = writer_engine_for_branch("hq")
     with engine.connect() as conn:
-        header = _fetch_pimas_header(conn, billno)
         lines = _fetch_pidet_lines(conn, billno)
 
     when = datetime.now()
@@ -464,9 +778,7 @@ def adopt_legacy_pimas(pimas_billno: str, *, actor: str) -> dict[str, Any]:
         "updated_by": actor,
         "confirmed_at": datetime.utcnow().replace(tzinfo=None).isoformat() + "Z",
     }
-    # Prefer timezone-aware now from db helper via create path.
     receipt = db.create_receipt(payload)
-    # Stamp (or refresh) KBN into PARTS9 REMARKS so Kacc9 can reverse-link.
     with engine.begin() as conn:
         _stamp_pimas_remarks(
             conn,
@@ -475,9 +787,190 @@ def adopt_legacy_pimas(pimas_billno: str, *, actor: str) -> dict[str, Any]:
             receive_date=bill_date or when,
         )
     return {
+        "kind": "purchase",
         "receipt": receipt,
         "adopted": True,
         "pimas_billno": billno,
         "kcw_billno": kcw_billno,
         "reused_kcw_from_remarks": reused_kcw,
     }
+
+
+def _adopt_claim(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
+    """Import PARTS9 claim (KCWN/KWCN) into overlay only — no stock/AP rewrite."""
+    billno = str(header.get("BILLNO") or "").strip()
+    existing = db.find_claim_by_wn_billno(billno)
+    if existing:
+        raise HqReceiveError(
+            "already_adopted",
+            f"บิลเคลม {billno} มีในระบบแล้ว ({existing.get('claim_id')})",
+        )
+    source = str(header.get("PO") or "").strip()
+    receipt = _require_source_receipt(source, child_billno=billno)
+    if str(receipt.get("status") or "") not in {"confirmed", "editing"}:
+        raise HqReceiveError(
+            "source_not_confirmed",
+            f"บิลซื้ออ้างอิง {source} ยังไม่ยืนยันรับเข้า — นำเข้าเคลมไม่ได้",
+        )
+
+    engine = writer_engine_for_branch("hq")
+    with engine.connect() as conn:
+        raw_lines, remark_reason = _fetch_pidet_rows(conn, billno)
+    if not raw_lines:
+        raise HqReceiveError("empty_lines", f"บิลเคลม {billno} ไม่มีรายการสินค้าในระบบเก่า")
+    lines = _align_lines_to_receipt(receipt, raw_lines)
+    is_vat = _header_is_vat(header)
+    reason = (remark_reason or "").strip() or f"นำเข้าจาก PARTS9 {billno}"
+    claim = db.save_claim(
+        {
+            "receipt_id": receipt.get("receipt_id"),
+            "source_pimas_billno": source,
+            "wn_billno": billno,
+            "vendor_acctno": str(header.get("ACCTNO") or "").strip()
+            or receipt.get("vendor_acctno"),
+            "vendor_name": str(header.get("ACCTNAME") or "").strip()
+            or receipt.get("vendor_name"),
+            "is_vat": is_vat,
+            "status": "open",
+            "reason": reason[:200],
+            "lines": lines,
+            "created_by": actor,
+            "updated_by": actor,
+        }
+    )
+    return {
+        "kind": "claim",
+        "claim": claim,
+        "receipt_id": receipt.get("receipt_id"),
+        "adopted": True,
+        "pimas_billno": billno,
+        "wn_billno": billno,
+        "source_pimas_billno": source,
+        "stock_touched": False,
+        "ap_touched": False,
+    }
+
+
+def _adopt_return(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
+    """Import PARTS9 goods-return CN into overlay only — no stock/AP rewrite."""
+    billno = str(header.get("BILLNO") or "").strip()
+    internal = (
+        normalize_return_claim_docno(billno)
+        or parse_internal_docno_from_remarks(header.get("REMARKS"))
+        or billno
+    )
+    existing = db.find_credit_note_by_cn_billno(internal)
+    if existing is None and internal != billno:
+        existing = db.find_credit_note_by_cn_billno(billno)
+    if existing:
+        raise HqReceiveError(
+            "already_adopted",
+            f"บิลคืน {existing.get('cn_billno')} มีในระบบแล้ว ({existing.get('credit_note_id')})",
+        )
+
+    source = str(header.get("PO") or "").strip()
+    receipt = _require_source_receipt(source, child_billno=billno)
+    if str(receipt.get("status") or "") not in {"confirmed", "editing"}:
+        raise HqReceiveError(
+            "source_not_confirmed",
+            f"บิลซื้ออ้างอิง {source} ยังไม่ยืนยันรับเข้า — นำเข้าบิลคืนไม่ได้",
+        )
+
+    engine = writer_engine_for_branch("hq")
+    with engine.connect() as conn:
+        raw_lines, remark_reason = _fetch_pidet_rows(conn, billno)
+    if not raw_lines:
+        raise HqReceiveError("empty_lines", f"บิลคืน {billno} ไม่มีรายการสินค้าในระบบเก่า")
+    lines = _align_lines_to_receipt(receipt, raw_lines)
+    # Overlay CN lines keep positive qty/amount; header keeps PARTS9 signed totals.
+    for ln in lines:
+        ln["qty"] = abs(_num(ln.get("qty")))
+        ln["amount"] = abs(_num(ln.get("amount")))
+
+    is_vat = _header_is_vat(header)
+    still_internal = bool(normalize_return_claim_docno(billno))
+    if still_internal:
+        cn_billno = billno
+        vendor_cn_no = None
+        vendor_cn_date = None
+        status = "awaiting_vendor_doc" if is_vat else "completed"
+    else:
+        cn_billno = internal
+        vendor_cn_no = billno
+        vendor_cn_date = _iso_date(header.get("BILLDATE"))
+        status = "completed"
+
+    reason = (remark_reason or "").strip() or f"นำเข้าจาก PARTS9 {billno}"
+    beforetax = _num(header.get("BEFORETAX"))
+    tax = _num(header.get("TAX"))
+    aftertax = _num(header.get("AFTERTAX"))
+    # PARTS9 stores CN totals as negative; keep that shape for overlay.
+    if beforetax > 0:
+        beforetax = -beforetax
+    if tax > 0:
+        tax = -tax
+    if aftertax > 0:
+        aftertax = -aftertax
+
+    credit_note = db.save_credit_note(
+        {
+            "receipt_id": receipt.get("receipt_id"),
+            "source_pimas_billno": source,
+            "cn_billno": cn_billno,
+            "vendor_acctno": str(header.get("ACCTNO") or "").strip()
+            or receipt.get("vendor_acctno"),
+            "vendor_name": str(header.get("ACCTNAME") or "").strip()
+            or receipt.get("vendor_name"),
+            "is_vat": is_vat,
+            "status": status,
+            "vendor_cn_no": vendor_cn_no,
+            "vendor_cn_date": vendor_cn_date,
+            "beforetax": beforetax,
+            "tax": tax,
+            "aftertax": aftertax,
+            "lines": lines,
+            "kind": "return",
+            "reason": reason[:200],
+            "created_by": actor,
+            "updated_by": actor,
+        }
+    )
+    return {
+        "kind": "return",
+        "credit_note": credit_note,
+        "receipt_id": receipt.get("receipt_id"),
+        "adopted": True,
+        "pimas_billno": billno,
+        "cn_billno": cn_billno,
+        "source_pimas_billno": source,
+        "stock_touched": False,
+        "ap_touched": False,
+    }
+
+
+def adopt_legacy_pimas(pimas_billno: str, *, actor: str) -> dict[str, Any]:
+    """Import one PARTS9 purchase / claim / return bill into hq_receive overlay.
+
+    Purchase → confirmed receipt (stamps KBN into REMARKS).
+    Claim / return → overlay claim or credit_note only (keeps PARTS9 bill nos;
+    does **not** re-cut stock or recreate AP/tax).
+    """
+    billno = str(pimas_billno or "").strip()
+    if not billno:
+        raise HqReceiveError("missing_billno", "ระบุเลขที่บิลในระบบเก่า")
+
+    engine = writer_engine_for_branch("hq")
+    with engine.connect() as conn:
+        header = _fetch_pimas_header(conn, billno)
+
+    kind = classify_legacy_kind(header)
+    if kind == "purchase":
+        return _adopt_purchase(header, actor=actor)
+    if kind == "claim":
+        return _adopt_claim(header, actor=actor)
+    if kind == "return":
+        return _adopt_return(header, actor=actor)
+    raise HqReceiveError(
+        "unsupported_bill",
+        f"บิล {billno} ไม่ใช่บิลซื้อ / เคลม / คืนสินค้าที่รองรับนำเข้า",
+    )

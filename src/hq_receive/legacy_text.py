@@ -33,12 +33,13 @@ REMARKS_LEN = 30
 _KCW_BILLNO_RE = re.compile(r"^(KBN|BN)(\d{9})$", re.IGNORECASE)
 _KCW_IN_REMARKS_RE = re.compile(r"^(KBN|BN)(\d{9})\b", re.IGNORECASE)
 # Return/claim internal docnos: KCCN6912-001 / 7KCWN6912-003 / KCDN6912-010 …
+# Legacy PARTS9 also used KWCN… for warranty claims (same shape as KCWN).
 _RETURN_CLAIM_DOC_RE = re.compile(
-    r"^((?:7)?KC(?:CN|WN|DN)\d{4}-\d{3})$",
+    r"^((?:7)?(?:KC(?:CN|WN|DN)|KWCN)\d{4}-\d{3})$",
     re.IGNORECASE,
 )
 _RETURN_CLAIM_IN_REMARKS_RE = re.compile(
-    r"^((?:7)?KC(?:CN|WN|DN)\d{4}-\d{3})\b",
+    r"^((?:7)?(?:KC(?:CN|WN|DN)|KWCN)\d{4}-\d{3})\b",
     re.IGNORECASE,
 )
 
@@ -62,7 +63,7 @@ def normalize_kcw_billno(value: object) -> str | None:
 
 
 def normalize_return_claim_docno(value: object) -> str | None:
-    """Return ``KCCN…`` / ``KCWN…`` / ``KCDN…`` (optional ``7`` prefix), or None."""
+    """Return ``KCCN…`` / ``KCWN…`` / ``KCDN…`` / legacy ``KWCN…`` (optional ``7``), or None."""
     raw = str(value or "").strip()
     m = _RETURN_CLAIM_DOC_RE.match(raw)
     if not m:

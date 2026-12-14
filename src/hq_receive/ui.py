@@ -553,13 +553,19 @@ dialog h3{margin:0 0 10px;font-size:16px}
       <div id="histSubLegacy" hidden>
         <div id="legacyAdoptPanel">
           <div class="bar">
-            <input id="legacyQ" placeholder="ค้นหา เลขบิล / เจ้าหนี้ / ชื่อ (ฐานข้อมูลทั้งหมด)" style="flex:1;min-width:10rem"/>
+            <select id="legacyKind" style="min-width:8rem">
+              <option value="purchase">บิลซื้อ</option>
+              <option value="claim">บิลเคลม</option>
+              <option value="return">บิลคืนสินค้า</option>
+              <option value="all">ทั้งหมด</option>
+            </select>
+            <input id="legacyQ" placeholder="ค้นหา เลขบิล / KWCN·KCWN / KCCN / เจ้าหนี้ / บิลซื้ออ้างอิง" style="flex:1;min-width:10rem"/>
             <button type="button" class="ghost" id="btnLegacySearch">ค้นหา</button>
           </div>
-          <div class="meta" style="margin-bottom:8px">เฉพาะ admin/exec — บิลที่ยังไม่มีในระบบรับเข้า จะถูกนำเข้าเป็นบิลรับเข้าแล้ว แล้วปลดล็อกแก้ไขได้</div>
+          <div class="meta" style="margin-bottom:8px">เฉพาะ admin/exec — นำเข้าเฉพาะบิลที่เลือก (ไม่ดึงย้อนหลังทั้งก้อน) · บิลซื้อ = ประวัติรับเข้า · เคลม/คืน = ติดตามต่อในระบบใหม่โดยไม่ตัดสต็อกหรือสร้างเจ้าหนี้/ภาษีซ้ำ</div>
           <div class="hist-wrap"><table>
             <thead><tr>
-              <th>วันที่</th><th>เลขบิล PARTS9</th><th>เจ้าหนี้</th><th>เลขที่บิลเจ้าหนี้</th>
+              <th>วันที่</th><th>ประเภท</th><th>เลขบิล PARTS9</th><th>เจ้าหนี้</th><th>เลขที่บิลเจ้าหนี้ / อ้างอิง</th>
               <th class="num">ยอดสุทธิ</th><th></th>
             </tr></thead>
             <tbody id="legacyList"></tbody>
@@ -2760,10 +2766,12 @@ function renderLegacyPager(){
 async function loadLegacyBills({page} = {}){
   if(!CAN_UNLOCK) return;
   const q = (el('legacyQ').value || '').trim();
+  const kind = (el('legacyKind') && el('legacyKind').value) || 'purchase';
   if(page != null) legacyState.page = Math.max(1, Number(page) || 1);
   const params = new URLSearchParams({
     page: String(legacyState.page),
     page_size: String(LEGACY_PAGE_SIZE),
+    kind,
   });
   if(q) params.set('q', q);
   const data = await api('/legacy-bills?' + params.toString());
@@ -2781,17 +2789,37 @@ async function loadLegacyBills({page} = {}){
   renderLegacyPager();
   rows.forEach(b=>{
     const tr = document.createElement('tr');
+    const kindLabel = b.kind_label || ({purchase:'บิลซื้อ', claim:'บิลเคลม', return:'บิลคืนสินค้า'}[b.kind] || b.kind || '-');
+    const ref = b.kind === 'purchase'
+      ? (b.vendor_billno || '-')
+      : ((b.source_pimas_billno ? ('อ้างอิง ' + b.source_pimas_billno) : '') || b.vendor_billno || '-');
     tr.innerHTML = `<td class="nowrap">${esc(isoToDmy(b.vendor_bill_date)||'-')}</td>
+      <td class="nowrap">${esc(kindLabel)}</td>
       <td class="nowrap"><strong>${esc(b.pimas_billno||'')}</strong></td>
       <td>${esc((b.vendor_acctno||'') + (b.vendor_name ? ' · ' + b.vendor_name : ''))}</td>
-      <td class="nowrap">${esc(b.vendor_billno||'-')}</td>
+      <td class="nowrap">${esc(ref)}</td>
       <td class="num">${money(b.net)}</td>
       <td><button type="button" data-adopt>นำเข้า</button></td>`;
     tr.querySelector('[data-adopt]').onclick = async ()=>{
-      if(!window.confirm('นำเข้าบิล ' + (b.pimas_billno||'') + ' จาก PARTS9 เข้าสู่ระบบรับเข้า?\n(ไม่แก้สต็อก — แค่สร้างประวัติเพื่อปลดล็อกแก้ไขได้)')) return;
+      const bn = b.pimas_billno || '';
+      let msg = 'นำเข้าบิล ' + bn + ' จาก PARTS9?\n(เฉพาะบิลนี้ — ไม่ดึงย้อนหลังทั้งก้อน)';
+      if(b.kind === 'claim'){
+        msg = 'นำเข้าบิลเคลม ' + bn + '?\nคงเลขบิลเดิมและบิลซื้ออ้างอิง · ไม่ตัดสต็อกซ้ำ · ติดตามรับของเคลมต่อในระบบใหม่';
+      }else if(b.kind === 'return'){
+        msg = 'นำเข้าบิลคืนสินค้า ' + bn + '?\nคงเลขบิลเดิมและบิลซื้ออ้างอิง · ไม่ตัดสต็อก/เจ้าหนี้/ภาษีซ้ำ';
+      }else{
+        msg = 'นำเข้าบิลซื้อ ' + bn + ' จาก PARTS9 เข้าสู่ระบบรับเข้า?\n(ไม่แก้สต็อก — แค่สร้างประวัติเพื่อปลดล็อกแก้ไขได้)';
+      }
+      if(!window.confirm(msg)) return;
       try{
         const res = await api('/legacy-bills/adopt', {method:'POST', body: JSON.stringify({pimas_billno: b.pimas_billno})});
-        showBanner('นำเข้าแล้ว · KBN ' + ((res.kcw_billno)||'') + ' · ปลดล็อกแก้ไขได้จากประวัติ');
+        if(res.kind === 'claim'){
+          showBanner('นำเข้าบิลเคลมแล้ว · ' + (res.wn_billno || bn) + ' · ดูที่รอจัดการ → เคลมสินค้า');
+        }else if(res.kind === 'return'){
+          showBanner('นำเข้าบิลคืนแล้ว · ' + (res.cn_billno || bn) + ' · ดูที่ใบลดหนี้ / รอจัดการ');
+        }else{
+          showBanner('นำเข้าแล้ว · KBN ' + ((res.kcw_billno)||'') + ' · ปลดล็อกแก้ไขได้จากประวัติ');
+        }
         await loadLegacyBills().catch(()=>{});
       }catch(err){ showBanner(err.message||String(err), true); }
     };
@@ -3955,6 +3983,12 @@ if(CAN_UNLOCK){
     legacyState.page = 1;
     loadLegacyBills({page: 1}).catch(e=> showBanner(e.message, true));
   };
+  if(el('legacyKind')){
+    el('legacyKind').onchange = ()=>{
+      legacyState.page = 1;
+      loadLegacyBills({page: 1}).catch(e=> showBanner(e.message, true));
+    };
+  }
   el('legacyQ').addEventListener('keydown', e=>{
     if(e.key==='Enter'){ e.preventDefault(); el('btnLegacySearch').click(); }
   });

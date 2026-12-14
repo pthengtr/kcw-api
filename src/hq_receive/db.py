@@ -1421,6 +1421,74 @@ def get_claim(claim_id: str) -> dict[str, Any]:
     return full
 
 
+def find_claim_by_wn_billno(wn_billno: str) -> dict[str, Any] | None:
+    """Non-canceled claim that already owns this PARTS9 WN billno (if any)."""
+    want = str(wn_billno or "").strip()
+    if not want:
+        return None
+    want_u = want.upper()
+    for row in _MEMORY_CLAIMS.values():
+        if str(row.get("wn_billno") or "").strip().upper() != want_u:
+            continue
+        if str(row.get("status") or "") != "canceled":
+            return dict(row)
+    if _use_memory():
+        return None
+    try:
+        client = get_hq_receive_supabase_client()
+        row = _first(
+            _table(client, "claims")
+            .select("*")
+            .eq("wn_billno", want)
+            .neq("status", "canceled")
+            .limit(1)
+            .execute()
+        )
+        if not row:
+            return None
+        cid = str(row.get("claim_id") or "")
+        lines = _rows(
+            _table(client, "claim_lines")
+            .select("*")
+            .eq("claim_id", cid)
+            .order("line_no")
+            .execute()
+        )
+        full = {**row, "lines": lines, "_storage": "supabase"}
+        _MEMORY_CLAIMS[cid] = full
+        return full
+    except Exception:
+        return None
+
+
+def find_credit_note_by_cn_billno(cn_billno: str) -> dict[str, Any] | None:
+    """Credit note that already owns this PARTS9 CN billno (if any)."""
+    want = str(cn_billno or "").strip()
+    if not want:
+        return None
+    want_u = want.upper()
+    for row in _MEMORY_CREDIT_NOTES.values():
+        if str(row.get("cn_billno") or "").strip().upper() != want_u:
+            continue
+        if str(row.get("status") or "") != "canceled":
+            return dict(row)
+    if _use_memory():
+        return None
+    try:
+        client = get_hq_receive_supabase_client()
+        row = _first(
+            _table(client, "credit_notes")
+            .select("*")
+            .eq("cn_billno", want)
+            .neq("status", "canceled")
+            .limit(1)
+            .execute()
+        )
+        return row or None
+    except Exception:
+        return None
+
+
 def list_claims(
     *,
     status: str = "",
