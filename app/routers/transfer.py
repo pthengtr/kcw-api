@@ -95,12 +95,11 @@ from src.substitutes.ship_as import (
 from src.substitutes import db as substitutes_db
 from src.substitutes.models import BcodeConflictError, SubstituteError
 from src.transfer.sticker import (
-    PRINTER_PORT,
     build_batch_tspl,
     count_copies,
     is_lan_printer_host,
-    normalize_printer_model,
     render_label_png,
+    resolve_printer,
     resolve_sticker_labels,
     send_tspl,
     sticker_config_payload,
@@ -182,7 +181,7 @@ class ReceiveRequest(BaseModel):
 
 class StickerPrintRequest(BaseModel):
     lines: list[dict[str, Any]] = Field(default_factory=list)
-    printer_model: str = "te310"
+    printer_model: str = ""
     printer_host: str = ""
     action: str = "preview"
     all_previews: bool = False
@@ -381,6 +380,7 @@ def home(request: Request, t: str | None = None):
     if err:
         return err
     settings = _settings()
+    sticker_model, sticker_host, _sticker_port = resolve_printer()
     html = shell_page(
         page(
             user_name=ident.display_name,
@@ -389,8 +389,8 @@ def home(request: Request, t: str | None = None):
             syp_ship_enabled=settings.syp_ship_write_enabled,
             hq_receive_enabled=settings.hq_receive_write_enabled,
             syp_receive_enabled=settings.syp_receive_write_enabled,
-            sticker_printer_model=settings.transfer_sticker_printer_model,
-            sticker_printer_host=settings.transfer_sticker_printer_host,
+            sticker_printer_model=sticker_model,
+            sticker_printer_host=sticker_host,
         ),
         service_id="transfer",
         api_base="/transfer/_shell",
@@ -1628,11 +1628,8 @@ def api_sticker_config(request: Request):
     _, err = _require_api(request)
     if err:
         return err
-    settings = _settings()
-    return sticker_config_payload(
-        model=settings.transfer_sticker_printer_model,
-        host=settings.transfer_sticker_printer_host,
-    )
+    model, host, _port = resolve_printer()
+    return sticker_config_payload(model=model, host=host)
 
 
 @router.post("/api/stickers/preview")
@@ -1644,7 +1641,7 @@ def api_sticker_preview(body: StickerPrintRequest, request: Request):
     problem = validate_batch(labels)
     if problem and not labels:
         return JSONResponse({"error": problem}, status_code=400)
-    model = normalize_printer_model(body.printer_model)
+    model, _host, _port = resolve_printer(body.printer_model)
     # Composer only needs the first PNG; all_previews keeps multi-label payloads available.
     want_all = bool(body.all_previews)
     label_payloads = []
@@ -1676,8 +1673,7 @@ def api_sticker_print(body: StickerPrintRequest, request: Request):
     problem = validate_batch(labels)
     if problem:
         return JSONResponse({"error": problem}, status_code=400)
-    settings = _settings()
-    model = normalize_printer_model(body.printer_model)
+    model, host, port = resolve_printer(body.printer_model, body.printer_host)
     payload = build_batch_tspl(labels, printer_model=model)
     action = (body.action or "print").strip().lower()
     if action == "download":
@@ -1688,18 +1684,16 @@ def api_sticker_print(body: StickerPrintRequest, request: Request):
                 "Content-Disposition": 'attachment; filename="kcw-stickers.prn"',
             },
         )
-    host = (body.printer_host or settings.transfer_sticker_printer_host or "").strip()
     if not host:
         return JSONResponse(
             {
-                "error": "ยังไม่ได้ตั้งค่า IP เครื่องพิมพ์ — กรอกที่อยู่ LAN หรือดาวน์โหลดไฟล์ .prn",
+                "error": "ยังไม่ได้ตั้งค่าเครื่องพิมพ์ประจำสาขา — ตั้งค่า STOCK_CHECK_STICKER_PRINTER_HOST หรือดาวน์โหลดไฟล์ .prn",
                 "need_host": True,
             },
             status_code=400,
         )
     if not is_lan_printer_host(host):
         return JSONResponse({"error": "IP เครื่องพิมพ์ต้องอยู่ในวง LAN / Tailscale"}, status_code=400)
-    port = int(settings.transfer_sticker_printer_port or PRINTER_PORT)
     try:
         send_tspl(payload, host=host, port=port)
     except OSError as exc:

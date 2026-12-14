@@ -214,6 +214,46 @@ def printer_profile(model: str | None) -> dict[str, Any]:
     return PRINTER_MODELS[normalize_printer_model(model)]
 
 
+def _stock_check_printer() -> tuple[str, str, int | None]:
+    """LAN printer configured for the stock-check service (model, host, port)."""
+    try:
+        from src.stock_check.config import get_stock_check_settings
+
+        sc = get_stock_check_settings()
+        return (
+            (sc.stock_check_sticker_printer_model or "").strip(),
+            (sc.stock_check_sticker_printer_host or "").strip(),
+            int(sc.stock_check_sticker_printer_port or 0) or None,
+        )
+    except Exception:
+        return "", "", None
+
+
+def resolve_printer(model: str = "", host: str = "") -> tuple[str, str, int]:
+    """Effective (model, host, port): request > TRANSFER_* > STOCK_CHECK_STICKER_* > defaults.
+
+    Reuses the stock-check branch printer so mobile staff need not enter IP or model.
+    """
+    try:
+        from src.transfer.config import get_transfer_settings
+
+        settings = get_transfer_settings()
+        xfer_model = (settings.transfer_sticker_printer_model or "").strip()
+        xfer_host = (settings.transfer_sticker_printer_host or "").strip()
+        xfer_port = int(settings.transfer_sticker_printer_port or 0) or None
+    except Exception:
+        xfer_model, xfer_host, xfer_port = "", "", None
+
+    sc_model, sc_host, sc_port = _stock_check_printer()
+    eff_host = (host or xfer_host or sc_host).strip()
+    eff_model = normalize_printer_model(model or xfer_model or sc_model or "te310")
+    if eff_host and not xfer_host and eff_host == sc_host and sc_port:
+        port = sc_port
+    else:
+        port = xfer_port or sc_port or PRINTER_PORT
+    return eff_model, eff_host, int(port)
+
+
 def encode_price_digits(value: Any) -> str:
     """Map a baht amount to the shop letter cipher (270 → TSM)."""
     if value is None or value == "":
