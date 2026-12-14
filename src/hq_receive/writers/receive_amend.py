@@ -5,11 +5,14 @@ invoice for new posts, or legacy ``BNyymmnnnnn``) that ICLOW (``RCVDNO``), pay n
 (``PIMAS.NOTENO``/``VOUCNO2``) and credit notes (``PO`` = that BILLNO) all point at.
 The KCW ``KBN…`` / legacy ``BN…`` id lives in Supabase ``kcw_billno`` and is also
 stamped at the start of ``PIMAS.REMARKS``. Editing keeps the same KBN and applies
-only the **difference** to everything the first post already touched. When the
-truncated supplier invoice changes on a new-shape bill, ``PIMAS``/``PIDET``
-``BILLNO`` is renamed in place (same pattern as vendor CN/DN stamp); ``ICLOW.RCVDNO``
-and child ``PIMAS.PO`` references follow. Stock / cost / PO consumption are untouched
-when only the vendor bill number changes:
+only the **difference** to everything the first post already touched. When overlay
+``pimas_billno`` is still a legacy ``BN*`` after PARTS9 ``BILLNO`` was renamed to
+the vendor invoice, amend resolves the live row via vendor ``BILLNO`` / ``REMARKS``
+(same fallback as CN/DN stamp) and heals the overlay key — it does not insert a
+second bill. When the truncated supplier invoice changes on a new-shape bill,
+``PIMAS``/``PIDET`` ``BILLNO`` is renamed in place (same pattern as vendor CN/DN
+stamp); ``ICLOW.RCVDNO`` and child ``PIMAS.PO`` references follow. Stock / cost /
+PO consumption are untouched when only the vendor bill number changes:
 
 - ``PIMAS`` header + ``PIDET`` rows are rewritten by LINE (surplus rows are
   soft-canceled, never deleted — the writer has no DELETE grant).
@@ -314,6 +317,110 @@ def _is_legacy_parts9_bn(billno: str, kcw_billno: str) -> bool:
     return bn.upper().startswith("BN") and not separate_kcw
 
 
+_AMEND_PIMAS_HEAD_SQL = """
+    SELECT TOP 1
+      LTRIM(RTRIM(BILLNO)) AS BILLNO, BILLDATE,
+      LTRIM(RTRIM(COALESCE(ACCTNO,''))) AS ACCTNO,
+      LTRIM(RTRIM(COALESCE(NOTENO,''))) AS NOTENO,
+      CONVERT(float, COALESCE(AFTERTAX,0)) AS AFTERTAX,
+      LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(PAID,'')))) AS PAID,
+      LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(VOUCNO2,'')))) AS VOUCNO2,
+      CONVERT(float, COALESCE(CASHAMT,0)) AS CASHAMT,
+      CONVERT(float, COALESCE(CHKAMT,0)) AS CHKAMT,
+      LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) AS CANCELED,
+      LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(POSTED1,'')))) AS POSTED1,
+      LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(POSTED2,'')))) AS POSTED2,
+      LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(DONE,'')))) AS DONE
+    FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
+"""
+
+
+def _lock_amend_pimas_header(
+    conn,
+    *,
+    overlay_billno: str,
+    vendor_billno: str,
+    kcw_billno: str,
+    acctno: str,
+) -> dict[str, Any] | None:
+    """Lock the purchase PIMAS row for amend.
+
+    Overlay ``pimas_billno`` may still be a legacy ``BN*`` after PARTS9 ``BILLNO``
+    was renamed to the truncated vendor invoice (same shape as CN/DN stamp). Try
+    current ``BILLNO``, then vendor invoice, then leading ``REMARKS`` KBN/BN stamp.
+    """
+    wanted = str(overlay_billno or "").strip()
+    vendor = clean_vendor_billno(vendor_billno) or str(vendor_billno or "").strip()
+    kcw = normalize_kcw_billno(kcw_billno) or str(kcw_billno or "").strip()
+    acct = str(acctno or "").strip()
+
+    def _by_billno(bn: str, *, require_acct: bool = False) -> dict[str, Any] | None:
+        bn = str(bn or "").strip()
+        if not bn:
+            return None
+        params: dict[str, Any] = {"bn": bn, "bt": BILLTYPE}
+        acct_sql = ""
+        if require_acct:
+            if not acct:
+                return None
+            acct_sql = " AND LTRIM(RTRIM(ACCTNO)) = :a"
+            params["a"] = acct
+        row = conn.execute(
+            text(
+                f"""
+                {_AMEND_PIMAS_HEAD_SQL}
+                WHERE LTRIM(RTRIM(BILLNO)) = :bn
+                  AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
+                  {acct_sql}
+                """
+            ),
+            params,
+        ).mappings().first()
+        return dict(row) if row else None
+
+    def _by_remarks(stamp: str) -> dict[str, Any] | None:
+        stamp = str(stamp or "").strip()
+        if not stamp:
+            return None
+        params: dict[str, Any] = {"pfx": stamp + "%", "bt": BILLTYPE}
+        acct_sql = ""
+        if acct:
+            acct_sql = " AND LTRIM(RTRIM(ACCTNO)) = :a"
+            params["a"] = acct
+        row = conn.execute(
+            text(
+                f"""
+                {_AMEND_PIMAS_HEAD_SQL}
+                WHERE LTRIM(RTRIM(COALESCE(REMARKS,''))) LIKE :pfx
+                  AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
+                  {acct_sql}
+                ORDER BY BILLDATE DESC, BILLNO DESC
+                """
+            ),
+            params,
+        ).mappings().first()
+        return dict(row) if row else None
+
+    head = _by_billno(wanted)
+    if head:
+        return head
+    # PARTS9 already renamed to vendor invoice; overlay still points at BN*.
+    if vendor and vendor.upper() != wanted.upper():
+        head = _by_billno(vendor, require_acct=True)
+        if head:
+            return head
+    seen: set[str] = set()
+    for stamp in (kcw, wanted):
+        key = stamp.upper()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        head = _by_remarks(stamp)
+        if head:
+            return head
+    return None
+
+
 def _rename_purchase_billno(
     conn,
     *,
@@ -499,8 +606,8 @@ def amend_vendor_receive(
     """Rewrite the posted PIMAS/PIDET of ``old_receipt`` to ``new_receipt`` (one transaction)."""
     plan = plan_amend(old_receipt, new_receipt)
     settings = get_hq_receive_settings()
-    billno = str(old_receipt.get("pimas_billno") or "").strip()
-    if not billno or billno == "(preview)":
+    overlay_billno = str(old_receipt.get("pimas_billno") or "").strip()
+    if not overlay_billno or overlay_billno == "(preview)":
         raise HqReceiveError("missing_billno", "บิลนี้ไม่มีเลขที่บิลในระบบเก่า — แก้ไขไม่ได้")
 
     acctno = str(old_receipt.get("vendor_acctno") or "").strip()
@@ -510,6 +617,9 @@ def amend_vendor_receive(
     old_noteno = clean_text(old_receipt.get("vendor_billno"), NOTENO_COL_LEN)
     new_vendor_doc = clean_vendor_billno(new_receipt.get("vendor_billno"))
     kcw_id = str(old_receipt.get("kcw_billno") or "").strip()
+    # Provisional (dry-run / before PARTS9 resolve). Live path recomputes after
+    # resolving a possible BILLNO rename that left overlay pimas_billno stale.
+    billno = overlay_billno
     legacy_parts9_bn = _is_legacy_parts9_bn(billno, kcw_id)
     # New-shape: PARTS9 BILLNO is the trunc vendor — rename in place when it changes.
     # Legacy BN*: BILLNO stays; vendor invoice lives in NOTENO / overlay only.
@@ -524,8 +634,9 @@ def amend_vendor_receive(
             **plan,
             "status": "dry_run",
             "pimas_billno": effective_billno,
-            "old_pimas_billno": billno if rename_billno else None,
+            "old_pimas_billno": overlay_billno if rename_billno else None,
             "vendor_billno_renamed": rename_billno,
+            "pimas_billno_healed": False,
             "message": "HQ_RECEIVE_PIMAS_WRITE_ENABLED ยังปิด — ยังไม่เขียน PARTS9",
         }
 
@@ -559,37 +670,33 @@ def amend_vendor_receive(
     warnings: list[str] = []
     applied_stock: list[dict[str, Any]] = []
     applied_cost: list[dict[str, Any]] = []
+    healed_pimas = False
     engine = writer_engine_for_branch("hq")
     try:
         with engine.begin() as conn:
-            head = conn.execute(
-                text(
-                    """
-                    SELECT TOP 1
-                      LTRIM(RTRIM(BILLNO)) AS BILLNO, BILLDATE,
-                      LTRIM(RTRIM(COALESCE(ACCTNO,''))) AS ACCTNO,
-                      LTRIM(RTRIM(COALESCE(NOTENO,''))) AS NOTENO,
-                      CONVERT(float, COALESCE(AFTERTAX,0)) AS AFTERTAX,
-                      LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(PAID,'')))) AS PAID,
-                      LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(VOUCNO2,'')))) AS VOUCNO2,
-                      CONVERT(float, COALESCE(CASHAMT,0)) AS CASHAMT,
-                      CONVERT(float, COALESCE(CHKAMT,0)) AS CHKAMT,
-                      LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) AS CANCELED,
-                      LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(POSTED1,'')))) AS POSTED1,
-                      LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(POSTED2,'')))) AS POSTED2,
-                      LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(DONE,'')))) AS DONE
-                    FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
-                    WHERE LTRIM(RTRIM(BILLNO)) = :bn
-                      AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
-                    """
-                ),
-                {"bn": billno, "bt": BILLTYPE},
-            ).mappings().first()
+            head = _lock_amend_pimas_header(
+                conn,
+                overlay_billno=overlay_billno,
+                vendor_billno=str(old_receipt.get("vendor_billno") or ""),
+                kcw_billno=kcw_id,
+                acctno=acctno,
+            )
             if not head:
                 raise HqReceiveError(
-                    "pimas_missing", f"ไม่พบบิล {billno} ในระบบเก่า — แก้ไขไม่ได้ กรุณาแจ้งทีมไอที"
+                    "pimas_missing",
+                    f"ไม่พบบิล {overlay_billno} ในระบบเก่า — แก้ไขไม่ได้ กรุณาแจ้งทีมไอที",
                 )
-            head = dict(head)
+            # PARTS9 identity may already be the vendor invoice while overlay still
+            # stores legacy BN* — heal before rename / line sync checks.
+            billno = str(head.get("BILLNO") or "").strip()
+            healed_pimas = bool(billno) and billno.upper() != overlay_billno.upper()
+            legacy_parts9_bn = _is_legacy_parts9_bn(billno, kcw_id)
+            rename_billno = bool(
+                new_vendor_doc
+                and new_vendor_doc.upper() != billno.upper()
+                and not legacy_parts9_bn
+            )
+            effective_billno = new_vendor_doc if rename_billno else billno
             assert_pimas_amendable(head, old_noteno=old_noteno, acctno=acctno)
             head_day = head.get("BILLDATE")
             assert_not_period_locked(
@@ -955,12 +1062,14 @@ def amend_vendor_receive(
         )
         raise HqReceiveError("sql_error", msg) from exc
 
+    identity_changed = rename_billno or healed_pimas
     return {
         "status": "amended",
         "dry_run": False,
         "pimas_billno": effective_billno,
-        "old_pimas_billno": billno if rename_billno else None,
+        "old_pimas_billno": overlay_billno if identity_changed else None,
         "vendor_billno_renamed": rename_billno,
+        "pimas_billno_healed": healed_pimas,
         "kcw_billno": kcw_id or billno,
         "vendor_acctno": acctno,
         "line_count": len(new_lines),
