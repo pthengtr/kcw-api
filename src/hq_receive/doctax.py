@@ -486,6 +486,7 @@ def _append_claim_dns_awaiting_vendor(items: list[dict[str, Any]]) -> None:
                             "vendor_acctno": claim.get("vendor_acctno"),
                             "vendor_name": claim.get("vendor_name"),
                             "vendor_dn_no": rec.get("vendor_dn_no"),
+                            "receipt_id": rec.get("receipt_id"),
                             "received_at": rec.get("received_at"),
                         },
                         "created_at": rec.get("received_at")

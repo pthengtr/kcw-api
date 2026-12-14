@@ -639,19 +639,29 @@ dialog h3{margin:0 0 10px;font-size:16px}
   </dialog>
   <dialog id="claimRecvDlg" class="hist-dlg">
     <h3 id="claimRecvTitle">รับของเคลม</h3>
-    <div class="note" id="claimRecvNote">สต็อกเข้า KCDN/7KCDN · ทุนจากบิลซื้อเดิม · ไม่กระทบเจ้าหนี้</div>
-    <div id="claimRecvHead" class="meta" style="margin:8px 0"></div>
-    <div class="hist-wrap"><table>
-      <thead><tr>
-        <th></th><th>สินค้า</th><th class="num">เคลม</th><th class="num">รับแล้ว</th>
-        <th class="num">ค้าง</th><th class="num">จำนวนรับ</th><th class="num">ทุน/หน่วย</th>
-      </tr></thead>
-      <tbody id="claimRecvLines"></tbody>
-    </table></div>
-    <div id="claimRecvErr" class="err" hidden></div>
-    <div class="bar" style="margin-top:12px;justify-content:flex-end">
-      <button type="button" class="ghost" id="claimRecvCancel">ยกเลิก</button>
-      <button type="button" id="claimRecvSubmit">ยืนยันรับของเคลม</button>
+    <div id="claimRecvForm">
+      <div class="note" id="claimRecvNote">สต็อกเข้า KCDN/7KCDN · ทุนจากบิลซื้อเดิม · ไม่กระทบเจ้าหนี้</div>
+      <div id="claimRecvHead" class="meta" style="margin:8px 0"></div>
+      <div class="hist-wrap"><table>
+        <thead><tr>
+          <th></th><th>สินค้า</th><th class="num">เคลม</th><th class="num">รับแล้ว</th>
+          <th class="num">ค้าง</th><th class="num">จำนวนรับ</th><th class="num">ทุน/หน่วย</th>
+        </tr></thead>
+        <tbody id="claimRecvLines"></tbody>
+      </table></div>
+      <div id="claimRecvErr" class="err" hidden></div>
+      <div class="bar" style="margin-top:12px;justify-content:flex-end">
+        <button type="button" class="ghost" id="claimRecvCancel">ยกเลิก</button>
+        <button type="button" id="claimRecvSubmit">ยืนยันรับของเคลม</button>
+      </div>
+    </div>
+    <div id="claimRecvSuccess" hidden>
+      <div class="note" id="claimRecvSuccessMsg">รับของเคลมสำเร็จ</div>
+      <p class="meta" style="margin:8px 0">พิมพ์บาร์โค้ดและจัดเก็บใช้คิวเดียวกับการรับสินค้าปกติ · พิมพ์/พิมพ์ซ้ำไม่เพิ่มสต็อกและไม่ตัดยอดค้างเคลมซ้ำ</p>
+      <div class="bar" style="margin-top:12px;justify-content:flex-end">
+        <button type="button" class="ghost" id="claimRecvDone">ปิด</button>
+        <button type="button" id="claimRecvPrintBc" hidden>พิมพ์บาร์โค้ด</button>
+      </div>
     </div>
   </dialog>
 </main>
@@ -929,9 +939,11 @@ function queueActionButtonsHtml(it){
     return view;
   }
   if(kind === 'claim_dn'){
+    const rid = (it.payload||{}).receipt_id;
+    const bc = rid ? `<button type="button" class="ghost" data-claim-bc="${esc(rid)}">บาร์โค้ด</button>` : '';
     return open
-      ? `<button type="button" data-q-manage>กรอกเลข DN</button>`
-      : `<span class="meta">—</span>`;
+      ? `${bc}<button type="button" data-q-manage>กรอกเลข DN</button>`
+      : (bc || `<span class="meta">—</span>`);
   }
   if(kind === 'pending_tax_inv'){
     return open ? `<button type="button" data-q-manage>จัดการ</button>` : `<span class="meta">—</span>`;
@@ -988,6 +1000,37 @@ function queueExpandPanelHtml(it){
     <div class="bar"><button type="button" class="ghost" data-resolve>${label}</button></div>
   </div>`;
 }
+async function openClaimReceiveStickers(receiptId, billno, lines){
+  const rid = String(receiptId || '').trim();
+  if(!rid) throw new Error('ไม่พบรายการรับของเคลมสำหรับพิมพ์บาร์โค้ด');
+  let src = (lines || []).filter(ln => Number(ln.qty) > 0).map(ln => ({
+    bcode: ln.bcode,
+    qty: Math.max(0, Math.round(Number(ln.qty)||0)),
+    descr: ln.descr || '',
+    selected: true,
+  }));
+  if(!src.length){
+    const full = await api('/receipts/' + encodeURIComponent(rid));
+    src = (full.lines||[]).filter(ln => ln.status !== 'hold' && Number(ln.received_qty != null ? ln.received_qty : ln.qty || 0) > 0)
+      .map(ln => {
+        const q = Number(ln.received_qty != null ? ln.received_qty : ln.qty || 0);
+        return {bcode: ln.bcode, qty: Math.max(0, Math.round(q)), descr: ln.descr||'', selected:true};
+      })
+      .filter(ln => Number(ln.qty) > 0);
+  }
+  state.stickerPendingSel = [];
+  setStickerSource(src, rid, billno || null);
+  setTab('stickers');
+  showBanner('เลือกรายการรับของเคลมแล้ว — ปรับจำนวนแล้วกดพิมพ์ได้ (หรือพิมพ์ภายหลังที่รอพิมพ์)');
+}
+function wireClaimBarcodeBtns(root){
+  root.querySelectorAll('[data-claim-bc]').forEach(btn => {
+    btn.onclick = (e)=>{
+      e.stopPropagation();
+      openClaimReceiveStickers(btn.getAttribute('data-claim-bc')).catch(err => showBanner(err.message||String(err), true));
+    };
+  });
+}
 function wireQueueRowActions(tr, expandTr, it){
   const kind = it.kind || 'other';
   const p = it.payload || {};
@@ -995,6 +1038,7 @@ function wireQueueRowActions(tr, expandTr, it){
   const fail = e=> showBanner(e.message||String(e), true);
   wireCnViewPrint(tr, it.id);
   wireClaimViewPrint(tr, it.id);
+  wireClaimBarcodeBtns(tr);
   const claimBtn = tr.querySelector('[data-claim-recv]');
   if(claimBtn) claimBtn.onclick = ()=> openClaimRecvDlg(it.id).catch(fail);
   const manageBtn = tr.querySelector('[data-q-manage]');
@@ -3217,7 +3261,7 @@ function renderStickerJobs(){
 }
 
 const HIST_STATUS = {draft:'ร่าง', dry_run:'ร่าง (ทดสอบ)', editing:'ปลดล็อกแก้ไข', confirming:'กำลังยืนยัน', confirmed:'รับเข้าแล้ว', canceled:'ยกเลิก'};
-const HIST_DOC_TYPE = {tax_invoice:'บิล VAT', delivery_note:'บิลรอใบกำกับภาษี', non_vat:'บิลไม่มี VAT'};
+const HIST_DOC_TYPE = {tax_invoice:'บิล VAT', delivery_note:'บิลรอใบกำกับภาษี', non_vat:'บิลไม่มี VAT', claim_receive:'รับของเคลม'};
 const STORE_STATUS = {none:'ไม่ต้องจัดเก็บ', waiting:'รอจัดเก็บ', partial:'จัดเก็บบางส่วน', done:'จัดเก็บแล้ว'};
 const HIST_PAGE_SIZE = 30;
 const histState = {
@@ -3434,7 +3478,16 @@ function histLineDiscount(ln){
   return String(ln.line_discount_type||'').toLowerCase().startsWith('p') ? histQty(v) + '%' : money(v);
 }
 let returnState = { receiptId: null, lines: [], isVat: false, mode: 'return' };
-let claimRecvState = { claimId: null, lines: [] };
+let claimRecvState = { claimId: null, lines: [], stickerReceiptId: null, stickerBillno: null, stickerLines: [] };
+
+function resetClaimRecvDlg(){
+  claimRecvState = { claimId: null, lines: [], stickerReceiptId: null, stickerBillno: null, stickerLines: [] };
+  el('claimRecvForm').hidden = false;
+  el('claimRecvSuccess').hidden = true;
+  el('claimRecvErr').hidden = true;
+  el('claimRecvPrintBc').hidden = true;
+  el('claimRecvSubmit').disabled = false;
+}
 
 function openClaimDnFill(row, claimId, dnBillno){
   const panel = row.querySelector('[data-dn-panel]');
@@ -3509,17 +3562,22 @@ function renderReturnHistory(returns, claims){
       const row = document.createElement('div');
       row.className = 'row';
       row.style.marginTop = '4px';
+      const bcBtns = recs.filter(r => r.receipt_id).map(r =>
+        `<button type="button" class="ghost" data-claim-bc="${esc(r.receipt_id)}">บาร์โค้ด ${esc(r.dn_billno||'')}</button>`
+      ).join('');
       row.innerHTML = `<div style="flex:1"><strong>${esc(c.wn_billno||'-')}</strong>
         <div class="meta">${esc(st)} · ค้างรับ ${histQty(openQty)} · ${c.reason ? esc(c.reason) : '-'}${dnBits ? ' · DN ' + dnBits : ''}</div>
         <div class="act"><div class="bar" style="margin-top:8px">
           <button type="button" data-claim-view>ดูรายละเอียด</button>
           <button type="button" data-claim-print>พิมพ์เอกสาร</button>
           ${openQty > 0 ? '<button type="button" data-claim-recv>รับของเคลม</button>' : ''}
+          ${bcBtns}
           ${needDn.map(r => `<button type="button" data-dn-fill="${esc(r.dn_billno)}">กรอกเลข DN ${esc(r.dn_billno)}</button>`).join('')}
         </div>
         <div data-dn-panel hidden style="margin-top:8px"></div>
         </div></div>`;
       wireClaimViewPrint(row, c.claim_id);
+      wireClaimBarcodeBtns(row);
       const btn = row.querySelector('[data-claim-recv]');
       if(btn) btn.onclick = ()=> openClaimRecvDlg(c.claim_id).catch(e=> showBanner(e.message||String(e), true));
       row.querySelectorAll('[data-dn-fill]').forEach(b => {
@@ -3677,6 +3735,7 @@ async function submitReturn(){
 async function openClaimRecvDlg(claimId){
   const data = await api('/claims/' + encodeURIComponent(claimId));
   const c = data.claim || {};
+  resetClaimRecvDlg();
   claimRecvState.claimId = c.claim_id;
   claimRecvState.lines = (c.lines||[]).map(ln => {
     const openQ = Math.max(0, Number(ln.qty_claimed||0) - Number(ln.qty_received||0));
@@ -3688,7 +3747,6 @@ async function openClaimRecvDlg(claimId){
     c.vendor_name || c.vendor_acctno || '',
     c.reason || '',
   ]);
-  el('claimRecvErr').hidden = true;
   const body = el('claimRecvLines');
   body.innerHTML = '';
   claimRecvState.lines.forEach((ln, idx)=>{
@@ -3721,6 +3779,21 @@ async function openClaimRecvDlg(claimId){
   if(!claimRecvState.lines.length) body.innerHTML = '<tr><td colspan="7" class="meta">ไม่มีจำนวนค้างรับ</td></tr>';
   el('claimRecvDlg').showModal();
 }
+function showClaimRecvSuccess(data){
+  const dn = data.dn_billno || '';
+  const stickers = (data.sticker_lines || []).filter(ln => Number(ln.qty) > 0);
+  claimRecvState.stickerReceiptId = data.receipt_id || null;
+  claimRecvState.stickerBillno = dn || null;
+  claimRecvState.stickerLines = stickers;
+  el('claimRecvForm').hidden = true;
+  el('claimRecvSuccess').hidden = false;
+  el('claimRecvTitle').textContent = 'รับของเคลมสำเร็จ' + (dn ? (' · ' + dn) : '');
+  const copies = stickers.reduce((s, ln) => s + Math.max(0, Math.round(Number(ln.qty)||0)), 0);
+  el('claimRecvSuccessMsg').textContent = dn
+    ? ('รับของเคลมแล้ว · ' + dn + (copies ? (' · พิมพ์ได้ ' + copies + ' ดวงตามจำนวนที่รับรอบนี้') : '') + ' — กรอกเลข DN เจ้าหนี้ได้ที่ รอจัดการ → รอเลข DN')
+    : 'บันทึกรับของเคลมแล้ว';
+  el('claimRecvPrintBc').hidden = !(claimRecvState.stickerReceiptId && stickers.length);
+}
 async function submitClaimRecv(){
   const err = el('claimRecvErr');
   err.hidden = true;
@@ -3739,14 +3812,14 @@ async function submitClaimRecv(){
       ? ('รับของเคลมแล้ว · ' + data.dn_billno + ' — กรอกเลข DN เจ้าหนี้ได้ที่ รอจัดการ → รอเลข DN')
       : 'บันทึกรับของเคลมแล้ว';
     showBanner(dnMsg + (warn ? ' · ' + warn : ''));
-    el('claimRecvDlg').close();
     if(el('historyDlg').open) el('historyDlg').close();
     await loadQueue().catch(()=>{});
     await loadHistory().catch(()=>{});
+    await loadStatusBar().catch(()=>{});
+    showClaimRecvSuccess(data);
   }catch(e){
     err.textContent = e.message || String(e);
     err.hidden = false;
-  }finally{
     el('claimRecvSubmit').disabled = false;
   }
 }
@@ -4021,7 +4094,16 @@ el('retSubmit').onclick = ()=> submitReturn().catch(e=> showBanner(e.message||St
 el('retModeReturn').onchange = ()=> syncRetModeUi();
 el('retModeClaim').onchange = ()=> syncRetModeUi();
 el('claimRecvCancel').onclick = ()=> el('claimRecvDlg').close();
+el('claimRecvDone').onclick = ()=> el('claimRecvDlg').close();
+el('claimRecvPrintBc').onclick = ()=>{
+  const rid = claimRecvState.stickerReceiptId;
+  const bill = claimRecvState.stickerBillno;
+  const lines = claimRecvState.stickerLines || [];
+  el('claimRecvDlg').close();
+  openClaimReceiveStickers(rid, bill, lines).catch(e=> showBanner(e.message||String(e), true));
+};
 el('claimRecvSubmit').onclick = ()=> submitClaimRecv().catch(e=> showBanner(e.message||String(e), true));
+el('claimRecvDlg').addEventListener('close', ()=> resetClaimRecvDlg());
 el('cnDocClose').onclick = ()=> closeCnDocModal();
 el('cnDocDlg').addEventListener('close', ()=>{ el('cnDocFrame').src = 'about:blank'; cnDocState = { id: null, kind: 'credit_note' }; });
 el('cnDocPrint').onclick = ()=>{

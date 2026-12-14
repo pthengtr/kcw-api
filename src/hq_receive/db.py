@@ -560,7 +560,85 @@ _HISTORY_DOC_TYPE_LABELS = {
     "delivery_note": "รอใบกำกับภาษี",
     "tax_invoice": "บิล VAT",
     "non_vat": "บิลไม่มี VAT",
+    "claim_receive": "รับของเคลม",
 }
+
+CLAIM_RECEIVE_DOC_TYPE = "claim_receive"
+
+
+def is_claim_receive_receipt(row: dict[str, Any] | None) -> bool:
+    """Overlay receipt created only for barcode/putaway after KCDN claim receive."""
+    if not row:
+        return False
+    return str(row.get("doc_type") or "").strip().lower() == CLAIM_RECEIVE_DOC_TYPE
+
+
+def sync_claim_receive_vendor_labels(
+    receipt_id: str,
+    *,
+    vendor_dn_no: str,
+    vendor_dn_date: str | None = None,
+    pimas_billno: str | None = None,
+    actor: str = "",
+) -> dict[str, Any] | None:
+    """Update display labels on a claim-receive overlay receipt after vendor DN fill.
+
+    Never touches lines, stock, or claim outstanding — barcode/putaway linkage only.
+    """
+    rid = str(receipt_id or "").strip()
+    note = str(vendor_dn_no or "").strip()
+    if not rid or not note:
+        return None
+    row = None
+    if rid in _MEMORY or _use_memory():
+        row = _MEMORY.get(rid)
+    else:
+        try:
+            client = get_hq_receive_supabase_client()
+            row = _first(
+                _table(client, "receipts").select("*").eq("receipt_id", rid).limit(1).execute()
+            )
+        except Exception:
+            logger.exception("sync_claim_receive_vendor_labels load failed %s", rid)
+            return None
+    if not row or not is_claim_receive_receipt(row):
+        return None
+    if str(row.get("status") or "") != "confirmed":
+        return None
+    patch: dict[str, Any] = {
+        "vendor_billno": note,
+        "doc_no": note,
+        "updated_by": actor or row.get("updated_by"),
+        "updated_at": _now(),
+    }
+    new_pimas = str(pimas_billno or note).strip()
+    if new_pimas:
+        patch["pimas_billno"] = new_pimas
+    if vendor_dn_date:
+        patch["vendor_bill_date"] = vendor_dn_date
+        patch["doc_date"] = vendor_dn_date
+    row.update(patch)
+    if rid in _MEMORY or _use_memory() or row.get("_storage") == "memory":
+        _MEMORY[rid] = row
+        out = dict(row)
+        out["_storage"] = "memory"
+        return out
+    try:
+        client = get_hq_receive_supabase_client()
+        updated = _first(
+            _table(client, "receipts").update(patch).eq("receipt_id", rid).execute()
+        )
+        full = {**(updated or row), "_storage": "supabase"}
+        if "lines" not in full:
+            lines = _rows(
+                _table(client, "lines").select("*").eq("receipt_id", rid).order("line_no").execute()
+            )
+            full["lines"] = lines
+        return full
+    except Exception:
+        logger.exception("sync_claim_receive_vendor_labels write failed %s", rid)
+        return None
+
 
 _HISTORY_LIST_COLS = (
     "receipt_id,short_id,status,vendor_acctno,vendor_name,vendor_billno,"
@@ -574,6 +652,8 @@ def history_display_status(row: dict[str, Any]) -> str:
     doc_type = str(row.get("doc_type") or "tax_invoice")
     if status in {"confirmed", "editing"} and doc_type == "delivery_note":
         return "รอใบกำกับภาษี"
+    if status in {"confirmed", "editing"} and doc_type == CLAIM_RECEIVE_DOC_TYPE:
+        return "รับของเคลม"
     return _HISTORY_STATUS_LABELS.get(status, status or "-")
 
 
@@ -1676,8 +1756,13 @@ def apply_claim_receive(
     line_qtys: dict[int, float],
     dn_billno: str,
     actor: str,
+    receipt_id: str | None = None,
 ) -> dict[str, Any]:
-    """Increase qty_received on claim lines and append a receive audit entry."""
+    """Increase qty_received on claim lines and append a receive audit entry.
+
+    ``receipt_id`` (optional) links this round to the overlay receipt used for
+    barcode print / putaway — print/reprint must not re-post stock or claim qty.
+    """
     claim = get_claim(claim_id)
     if str(claim.get("status") or "") in {"canceled", "closed"}:
         raise HqReceiveError("claim_closed", "รายการเคลมนี้ปิดหรือยกเลิกแล้ว")
@@ -1708,18 +1793,20 @@ def apply_claim_receive(
 
     status = _claim_status_from_lines(lines)
     receives = list(claim.get("receives") or [])
-    receives.append(
-        {
-            "dn_billno": str(dn_billno or "").strip(),
-            "lines": [
-                {"line_no": int(k), "qty": float(v)}
-                for k, v in line_qtys.items()
-                if float(v or 0) > 0
-            ],
-            "received_by": actor,
-            "received_at": _now(),
-        }
-    )
+    entry: dict[str, Any] = {
+        "dn_billno": str(dn_billno or "").strip(),
+        "lines": [
+            {"line_no": int(k), "qty": float(v)}
+            for k, v in line_qtys.items()
+            if float(v or 0) > 0
+        ],
+        "received_by": actor,
+        "received_at": _now(),
+    }
+    rid = str(receipt_id or "").strip()
+    if rid:
+        entry["receipt_id"] = rid
+    receives.append(entry)
     patch = {
         "status": status,
         "receives": receives,
