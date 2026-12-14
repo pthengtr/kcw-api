@@ -2821,7 +2821,25 @@ async function loadLegacyBills({page} = {}){
           showBanner('นำเข้าแล้ว · KBN ' + ((res.kcw_billno)||'') + ' · ปลดล็อกแก้ไขได้จากประวัติ');
         }
         await loadLegacyBills().catch(()=>{});
-      }catch(err){ showBanner(err.message||String(err), true); }
+      }catch(err){
+        const data = err.data || {};
+        if((err.code === 'already_adopted' || err.code === 'duplicate_vendor_bill') && data.receipt_id){
+          const st = data.status_label || data.status || '';
+          const open = window.confirm(
+            (err.message || 'บิลนี้มีในระบบรับเข้าแล้ว') +
+            (st ? '\nสถานะ: ' + st : '') +
+            '\n\nเปิดดูบิลเดิมในประวัติ?'
+          );
+          showBanner(err.message || 'บิลนี้มีในระบบรับเข้าแล้ว', true);
+          await loadLegacyBills().catch(()=>{});
+          if(open){
+            setTab('history');
+            openHistoryDetail({receipt_id: data.receipt_id}).catch(e=> showBanner(e.message||String(e), true));
+          }
+          return;
+        }
+        showBanner(err.message||String(err), true);
+      }
     };
     box.appendChild(tr);
   });

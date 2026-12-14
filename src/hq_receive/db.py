@@ -144,6 +144,20 @@ def create_receipt(payload: dict[str, Any]) -> dict[str, Any]:
                 _table(client, "receipts").delete().eq("receipt_id", inserted_id).execute()
             except Exception:
                 pass
+        raw = str(exc)
+        low = raw.lower()
+        # Postgres 23505 / PostgREST unique on (vendor_acctno, vendor_billno).
+        if (
+            "23505" in raw
+            or "duplicate key" in low
+            or "unique" in low
+            or "hq_receive_receipts_vendor_bill_uq" in low
+        ):
+            vb = str(row.get("vendor_billno") or "").strip()
+            raise HqReceiveError(
+                "duplicate_vendor_bill",
+                f"บิลเจ้าหนี้ {vb or '-'} มีในระบบรับเข้าแล้ว",
+            ) from exc
         raise HqReceiveError(
             "supabase_write_failed",
             f"บันทึกใบรับสินค้าลงฐานข้อมูลใหม่ไม่สำเร็จ: {exc}",

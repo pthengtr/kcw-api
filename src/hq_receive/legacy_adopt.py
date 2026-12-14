@@ -97,14 +97,29 @@ def resolve_search_kind(q: str = "", kind: str | None = None) -> str:
     return "purchase"
 
 
+def _add_overlay_purchase_keys(keys: set[str], row: dict[str, Any]) -> None:
+    """Collect PARTS9 BILLNO + vendor invoice keys for one live overlay receipt.
+
+    After legacy BN* posts, PARTS9 ``BILLNO`` may later be renamed to the vendor
+    invoice while overlay still stores the old ``pimas_billno``. Excluding only
+    ``pimas_billno`` then re-lists that purchase for import and hits the vendor
+    unique index. Also index ``vendor_billno`` / ``kcw_billno`` so search and
+    adopt can match either identity.
+    """
+    if str(row.get("status") or "") == "canceled":
+        return
+    for field in ("pimas_billno", "vendor_billno", "kcw_billno"):
+        bn = str(row.get(field) or "").strip()
+        if bn:
+            keys.add(bn.upper())
+
+
 def _overlay_pimas_keys() -> set[str]:
-    """PARTS9 BILLNOs already present on overlay receipts (any live status)."""
+    """PARTS9 / vendor bill keys already present on overlay receipts (any live status)."""
     keys: set[str] = set()
     for store in (db_v2._MEMORY, db._MEMORY):  # noqa: SLF001 - shared memory maps
         for row in store.values():
-            bn = str(row.get("pimas_billno") or "").strip()
-            if bn and str(row.get("status") or "") not in {"canceled"}:
-                keys.add(bn.upper())
+            _add_overlay_purchase_keys(keys, row)
     if db._use_memory():  # noqa: SLF001
         return keys
     try:
@@ -117,17 +132,16 @@ def _overlay_pimas_keys() -> set[str]:
         while True:
             rows = db._rows(  # noqa: SLF001
                 db._table(client, "receipts")  # noqa: SLF001
-                .select("pimas_billno,status")
-                .not_.is_("pimas_billno", "null")
+                # Include vendor_billno / kcw_billno so renamed PARTS9 BILLNOs
+                # still match overlay after legacy BN* posts.
+                .select("pimas_billno,vendor_billno,kcw_billno,status")
                 .range(start, start + page - 1)
                 .execute()
             )
             if not rows:
                 break
             for r in rows:
-                bn = str(r.get("pimas_billno") or "").strip()
-                if bn and str(r.get("status") or "") != "canceled":
-                    keys.add(bn.upper())
+                _add_overlay_purchase_keys(keys, r)
             if len(rows) < page:
                 break
             start += page
@@ -344,10 +358,16 @@ def search_legacy_pimas(
     # Column must not be named billno — SQL Server resolves unqualified BILLNO to the
     # inner column (case-insensitive) and NOT EXISTS would match every outer row.
     if overlaid:
+        # Match current PARTS9 BILLNO *or* NOTENO (vendor invoice) so renamed
+        # purchases already in overlay (legacy BN* pimas + vendor_billno) stay hidden.
         where = (
             f"{where} AND NOT EXISTS ("
             f"SELECT 1 FROM {_OVERLAY_TMP} AS o "
-            "WHERE o.ov_billno = UPPER(LTRIM(RTRIM(BILLNO))))"
+            "WHERE o.ov_billno = UPPER(LTRIM(RTRIM(BILLNO))) "
+            "OR ("
+            "LTRIM(RTRIM(COALESCE(NOTENO,''))) <> '' "
+            "AND o.ov_billno = UPPER(LTRIM(RTRIM(NOTENO)))"
+            "))"
         )
     cols = """
                LTRIM(RTRIM(BILLNO)) AS BILLNO,
@@ -601,6 +621,27 @@ def _fetch_pidet_lines(conn, billno: str) -> list[dict[str, Any]]:
     return lines
 
 
+def _raise_already_adopted(existing: dict[str, Any], *, billno: str) -> None:
+    """Refuse re-import; include ids so the UI can open the existing receipt."""
+    status = str(existing.get("status") or "")
+    label = db.history_display_status(existing)
+    sid = existing.get("short_id") or existing.get("receipt_id") or ""
+    raise HqReceiveError(
+        "already_adopted",
+        f"บิล {billno} มีในระบบรับเข้าแล้ว ({sid}) · สถานะ {label}",
+        extra={
+            "receipt_id": existing.get("receipt_id"),
+            "short_id": existing.get("short_id"),
+            "status": status,
+            "status_label": label,
+            "kcw_billno": existing.get("kcw_billno"),
+            "pimas_billno": existing.get("pimas_billno"),
+            "vendor_billno": existing.get("vendor_billno"),
+            "vendor_acctno": existing.get("vendor_acctno"),
+        },
+    )
+
+
 def _find_overlay_by_pimas(billno: str) -> dict[str, Any] | None:
     bn = (billno or "").strip()
     if not bn:
@@ -646,6 +687,20 @@ def _find_overlay_by_pimas(billno: str) -> dict[str, Any] | None:
             bn,
         )
     return None
+
+
+def _find_overlay_purchase(header: dict[str, Any]) -> dict[str, Any] | None:
+    """Find an already-imported purchase by PARTS9 BILLNO or vendor invoice+acct."""
+    billno = str(header.get("BILLNO") or "").strip()
+    existing = _find_overlay_by_pimas(billno)
+    if existing:
+        return existing
+    acct = str(header.get("ACCTNO") or "").strip()
+    vendor_billno = clean_vendor_billno(header.get("NOTENO")) or clean_vendor_billno(billno)
+    if not acct or not vendor_billno:
+        return None
+    # Same vendor doc already confirmed/confirming/editing — do not re-insert.
+    return db_v2.find_duplicate_vendor_bill(acct, vendor_billno)
 
 
 def _require_source_receipt(source_billno: str, *, child_billno: str) -> dict[str, Any]:
@@ -737,12 +792,9 @@ def _adopt_purchase(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
     billno = str(header.get("BILLNO") or "").strip()
     if str(header.get("BILLTYPE") or "").strip() != BILLTYPE_PURCHASE:
         raise HqReceiveError("not_purchase", f"บิล {billno} ไม่ใช่บิลซื้อ (BILLTYPE≠1)")
-    existing = _find_overlay_by_pimas(billno)
+    existing = _find_overlay_purchase(header)
     if existing:
-        raise HqReceiveError(
-            "already_adopted",
-            f"บิล {billno} มีในระบบรับเข้าแล้ว ({existing.get('short_id') or existing.get('receipt_id')})",
-        )
+        _raise_already_adopted(existing, billno=billno)
 
     engine = writer_engine_for_branch("hq")
     with engine.connect() as conn:
@@ -765,7 +817,13 @@ def _adopt_purchase(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
     cashed = str(header.get("CASHED") or "").strip().upper() == "Y"
     bookno = str(header.get("BOOKNO") or "").strip()
     pay_method = "cash" if cashed or bookno == "2" else "credit"
-    vendor_billno = clean_vendor_billno(header.get("NOTENO")) or billno
+    vendor_billno = clean_vendor_billno(header.get("NOTENO")) or clean_vendor_billno(billno) or billno
+    # Belt-and-suspenders: unique index is (vendor_acctno, vendor_billno).
+    dup = db_v2.find_duplicate_vendor_bill(
+        str(header.get("ACCTNO") or "").strip(), vendor_billno
+    )
+    if dup:
+        _raise_already_adopted(dup, billno=billno)
     bill_date = _iso_date(header.get("BILLDATE"))
     po = str(header.get("PO") or "").strip()
     beforetax = _num(header.get("BEFORETAX"))
@@ -803,7 +861,17 @@ def _adopt_purchase(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
         "updated_by": actor,
         "confirmed_at": datetime.utcnow().replace(tzinfo=None).isoformat() + "Z",
     }
-    receipt = db.create_receipt(payload)
+    try:
+        receipt = db.create_receipt(payload)
+    except HqReceiveError as exc:
+        # Unique (vendor_acctno, vendor_billno) race / missed pre-check → friendly adopt error.
+        if exc.code in {"supabase_write_failed", "duplicate_vendor_bill"}:
+            raced = db_v2.find_duplicate_vendor_bill(
+                str(header.get("ACCTNO") or "").strip(), vendor_billno
+            ) or _find_overlay_by_pimas(billno)
+            if raced:
+                _raise_already_adopted(raced, billno=billno)
+        raise
     with engine.begin() as conn:
         _stamp_pimas_remarks(
             conn,
