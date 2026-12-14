@@ -33,7 +33,7 @@ from typing import Any
 
 VAT_RATE = 0.07
 # Largest เศษสตางค์ the operator may absorb to match the vendor's printed net.
-MAX_NET_ADJUST = 0.10
+MAX_NET_ADJUST = 1.00
 
 
 def _f(v: Any) -> float:
