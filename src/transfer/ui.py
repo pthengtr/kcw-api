@@ -430,6 +430,8 @@ const STICKER_PRINTERS = [
   {id:"te310", label:"TSC TE310 · 300 dpi · 2 คอลัมน์"},
   {id:"ttp244pro", label:"TSC 244 Pro · 203 dpi · 2 คอลัมน์"},
 ];
+const STICKER_MODEL_LABEL = (STICKER_PRINTERS.find(p=>p.id===STICKER_DEFAULT_MODEL)||{}).label
+  || STICKER_DEFAULT_MODEL || "เครื่องพิมพ์ประจำสาขา";
 
 let view = "home";
 let requestStep = 2;
@@ -974,18 +976,10 @@ function apCounterpartyLabel(writingBranch, counterpartyBranch){
   return "";
 }
 function stickerPrinterModel(){
-  try{ return localStorage.getItem("kcw_sticker_model") || STICKER_DEFAULT_MODEL || "te310"; }
-  catch(_e){ return STICKER_DEFAULT_MODEL || "te310"; }
+  return STICKER_DEFAULT_MODEL || "te310";
 }
 function stickerPrinterHost(){
-  try{ return localStorage.getItem("kcw_sticker_host") || STICKER_DEFAULT_HOST || ""; }
-  catch(_e){ return STICKER_DEFAULT_HOST || ""; }
-}
-function setStickerPrinterModel(id){
-  try{ localStorage.setItem("kcw_sticker_model", id); }catch(_e){}
-}
-function setStickerPrinterHost(host){
-  try{ localStorage.setItem("kcw_sticker_host", host || ""); }catch(_e){}
+  return STICKER_DEFAULT_HOST || "";
 }
 function stickerLinesFromDetail(detail, {selected}={}){
   const lines = detail.items || detail.lines || [];
@@ -1058,7 +1052,7 @@ async function downloadStickerPrn(job, model){
       method:"POST",
       credentials:"same-origin",
       headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({lines, printer_model:model, action:"download"}),
+      body:JSON.stringify({lines, printer_model:model||"", action:"download"}),
     });
     if(!r.ok){
       const j = await r.json().catch(()=>({}));
@@ -1075,18 +1069,18 @@ async function downloadStickerPrn(job, model){
     URL.revokeObjectURL(url);
   } finally { setBusy(false); }
 }
-async function sendStickerPrint(job, model, host){
+async function sendStickerPrint(job){
   const lines = (job.lines||[]).filter(l=>l.selected && Number(l.qty)>0).map(l=>({bcode:l.bcode, qty:Number(l.qty), descr:l.descr||""}));
   if(!lines.length) throw new Error("เลือกอย่างน้อย 1 รายการ");
+  // Empty model/host → server uses TRANSFER_* then STOCK_CHECK_STICKER_* branch printer.
   return api("/transfer/api/stickers/print",{
     method:"POST",
-    body:JSON.stringify({lines, printer_model:model, printer_host:host, action:"print"}),
+    body:JSON.stringify({lines, printer_model:"", printer_host:"", action:"print"}),
   });
 }
 function renderStickerComposer(el, job){
-  const model = stickerPrinterModel();
-  const host = stickerPrinterHost();
   const copies = stickerCopies(job);
+  const hasBranchPrinter = !!(stickerPrinterHost()||"").trim();
   const rows = (job.lines||[]).map((ln,i)=>`
     <tr class="sticker-row">
       <td><input type="checkbox" class="pick-check stk-sel" data-i="${i}" ${ln.selected?"checked":""}/></td>
@@ -1114,7 +1108,10 @@ function renderStickerComposer(el, job){
   </div>`).join("");
   el.innerHTML = `<div class="card">
       <p><strong>พิมพ์สติ๊กเกอร์บาร์โค้ด</strong>${job.bill?` · ใบรับ <code>${job.bill}</code>`:""}${job.shortId?` · <code>${job.shortId}</code>`:""}</p>
-      <p class="meta">ติ๊กสินค้า · 1 ชิ้น = 1 ดวง · 5×3.5 ซม. · ดาวน์โหลด .prn แล้วดับเบิลคลิกเพื่อพิมพ์</p>
+      <p class="meta">ติ๊กสินค้า · 1 ชิ้น = 1 ดวง · 5×3.5 ซม. · ส่งตรงเข้าเครื่องพิมพ์ประจำสาขาเหมือนเช็คสต็อก</p>
+      <p class="meta" id="stkPrinterMeta">${hasBranchPrinter
+        ? `เครื่องพิมพ์ประจำสาขา · ${STICKER_MODEL_LABEL}`
+        : "ยังไม่ได้ตั้งค่าเครื่องพิมพ์ประจำสาขา — ใช้ดาวน์โหลด .prn เป็นทางเลือกสำรอง"}</p>
       <div class="sticker-preview-wrap"><img id="stkPreview" class="sticker-preview" alt="ตัวอย่างสติ๊กเกอร์" hidden/>
         <p id="stkPreviewMeta" class="meta">กำลังโหลดตัวอย่าง…</p>
       </div>
@@ -1126,35 +1123,18 @@ function renderStickerComposer(el, job){
         `<div class="table-wrap table-wrap--tall"><table><thead><tr><th></th><th>รหัส</th><th>รายละเอียด</th><th class="num">ดวง</th></tr></thead><tbody>${rows}</tbody></table></div>`,
         itemCards(cards)
       )}
-      <div class="field" style="margin:.75rem 0 .35rem">
-        <label>รุ่นเครื่องพิมพ์ (ความละเอียดไฟล์ .prn)</label>
-        <div class="seg" id="stkModelSeg">
-          ${STICKER_PRINTERS.map(p=>`<button type="button" data-model="${p.id}" class="${p.id===model?"on":""}">${p.label}</button>`).join("")}
-        </div>
-      </div>
-      <details class="info-toggle" id="stkAdvanced">
-        <summary>พิมพ์ผ่าน LAN (ทางเลือก)</summary>
-        <div class="info-body">
-          <p class="meta" style="margin:0 0 .5rem">ส่ง TSPL ตรงเข้าเครื่องบนพอร์ต 9100 — ต้องอยู่ในวง LAN / Tailscale เดียวกับเซิร์ฟเวอร์</p>
-          <div class="field" style="margin:.35rem 0">
-            <label>IP เครื่องพิมพ์</label>
-            <input id="stkHost" class="text-input" type="text" placeholder="เช่น 192.168.1.50" value="${escapeAttr(host)}"/>
-          </div>
-          <div class="row-actions" style="margin:.5rem 0 0">
-            <button class="btn btn-ghost" id="btnStkLan" type="button" ${copies && host?"":"disabled"}>พิมพ์ผ่าน LAN</button>
-          </div>
-        </div>
-      </details>
       <div class="stk-prn-helper" id="stkPrnHelper">
-        <span class="stk-prn-helper-text">ครั้งแรกบนเครื่องนี้? ติดตั้งตัวช่วย แล้วดับเบิลคลิกไฟล์ .prn <span id="stkPrnHelperVer"></span></span>
+        <span class="stk-prn-helper-text">ทางเลือกสำรอง: ดาวน์โหลด .prn แล้วดับเบิลคลิก (ติดตั้งตัวช่วยครั้งแรก) <span id="stkPrnHelperVer"></span></span>
         <a id="btnStkPrnHelperDownload" href="/tools/prn-printer/install.cmd">ดาวน์โหลดตัวติดตั้ง</a>
       </div>
       <div class="commit-bar">
         <div class="commit-meta">จะพิมพ์ <strong id="stkCopyCount">${copies}</strong> ดวง · เลือกแล้ว <strong id="stkSelectedCount">${(job.lines||[]).filter(l=>l.selected).length}</strong> รายการ</div>
         <button class="btn btn-ghost" id="btnStkSkip">ข้าม</button>
-        <button class="btn btn-primary" id="btnStkDownload" type="button" ${copies?"":"disabled"}>ดาวน์โหลดไฟล์ .prn</button>
+        <button class="btn btn-ghost" id="btnStkDownload" type="button" ${copies?"":"disabled"}>ดาวน์โหลดไฟล์ .prn</button>
+        <button class="btn btn-primary" id="btnStkPrint" type="button" ${copies && hasBranchPrinter?"":"disabled"}>พิมพ์บาร์โค้ด</button>
       </div>
     </div>`;
+  let printing = false;
   const syncQty = ()=>{
     const pane = visibleDualPane(el);
     pane.querySelectorAll(".stk-qty").forEach(inp=>{
@@ -1176,11 +1156,13 @@ function renderStickerComposer(el, job){
     if(meta) meta.textContent = n;
     const selMeta = el.querySelector("#stkSelectedCount");
     if(selMeta) selMeta.textContent = selectedN;
-    const hostVal = ((el.querySelector("#stkHost")||{}).value || stickerPrinterHost() || "").trim();
     const downloadBtn = el.querySelector("#btnStkDownload");
-    if(downloadBtn) downloadBtn.disabled = n<=0;
-    const lanBtn = el.querySelector("#btnStkLan");
-    if(lanBtn) lanBtn.disabled = n<=0 || !hostVal;
+    if(downloadBtn) downloadBtn.disabled = printing || n<=0;
+    const printBtn = el.querySelector("#btnStkPrint");
+    if(printBtn){
+      printBtn.disabled = printing || n<=0 || !hasBranchPrinter;
+      printBtn.textContent = printing ? "กำลังพิมพ์…" : "พิมพ์บาร์โค้ด";
+    }
   };
   let previewTimer = null;
   let lastPreviewKey = "";
@@ -1231,13 +1213,6 @@ function renderStickerComposer(el, job){
     syncQty();
     refreshPreview();
   });
-  el.querySelector("#stkModelSeg").onclick = e=>{
-    const b = e.target.closest("[data-model]");
-    if(!b) return;
-    setStickerPrinterModel(b.dataset.model);
-    el.querySelectorAll("#stkModelSeg button").forEach(x=>x.classList.toggle("on", x===b));
-    refreshPreview(true);
-  };
   el.querySelector("#btnStkAll").onclick = ()=>{
     job.lines.forEach(l=>l.selected=true);
     el.querySelectorAll(".stk-sel").forEach(inp=>inp.checked=true);
@@ -1250,19 +1225,17 @@ function renderStickerComposer(el, job){
     syncQty();
     refreshPreview();
   };
-  const hostInput = el.querySelector("#stkHost");
-  if(hostInput) hostInput.oninput = hostInput.onchange = e=>{
-    setStickerPrinterHost(e.target.value.trim());
-    syncQty();
-  };
   el.querySelector("#btnStkSkip").onclick = ()=> leaveStickerPrint();
   const downloadBtn = el.querySelector("#btnStkDownload");
   if(downloadBtn) downloadBtn.onclick = async()=>{
+    if(printing) return;
     syncQty();
     try{
       await downloadStickerPrn(job, stickerPrinterModel());
-      showToast("ดาวน์โหลด .prn แล้ว — ดับเบิลคลิกเพื่อพิมพ์ (ถ้าติดตั้งตัวช่วยแล้ว)");
-    }catch(e){ alert(e.message); }
+      showToast("ดาวน์โหลด .prn สำเร็จ — ดับเบิลคลิกเพื่อพิมพ์ (ถ้าติดตั้งตัวช่วยแล้ว)");
+    }catch(e){
+      alert(e.message||"ดาวน์โหลด .prn ไม่สำเร็จ");
+    }
   };
   // PRN helper: one-click download + double-click install
   (function setupPrnHelper(){
@@ -1280,17 +1253,29 @@ function renderStickerComposer(el, job){
         .catch(()=>{});
     }
   })();
-  const lanBtn = el.querySelector("#btnStkLan");
-  if(lanBtn) lanBtn.onclick = async()=>{
+  const printBtn = el.querySelector("#btnStkPrint");
+  if(printBtn) printBtn.onclick = async()=>{
+    if(printing) return;
     syncQty();
-    const h = hostInput ? hostInput.value.trim() : stickerPrinterHost();
-    setStickerPrinterHost(h);
-    if(!h){ alert("ยังไม่ได้ตั้งค่าเครื่องบน LAN"); return; }
+    if(!hasBranchPrinter){
+      alert("ยังไม่ได้ตั้งค่าเครื่องพิมพ์ประจำสาขา");
+      return;
+    }
+    printing = true;
+    syncQty();
+    setBusy(true);
     try{
-      const result = await sendStickerPrint(job, stickerPrinterModel(), h);
-      showToast("พิมพ์แล้ว "+(result.copies||copies)+" ดวง");
+      const result = await sendStickerPrint(job);
+      showToast("ส่งคำสั่งพิมพ์สำเร็จ · "+(result.copies||copies)+" ดวง");
       leaveStickerPrint();
-    }catch(e){ alert(e.message); }
+    }catch(e){
+      alert(e.message||"ส่งคำสั่งพิมพ์ไม่สำเร็จ");
+      showToast("ส่งคำสั่งพิมพ์ไม่สำเร็จ");
+    }finally{
+      printing = false;
+      setBusy(false);
+      syncQty();
+    }
   };
   refreshPreview();
 }

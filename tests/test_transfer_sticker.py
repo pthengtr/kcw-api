@@ -30,6 +30,7 @@ from src.transfer.sticker import (
     printer_profile,
     render_label_image,
     render_label_png,
+    resolve_printer,
     resolve_sticker_labels,
     sticker_config_payload,
     sticker_name_lines,
@@ -408,11 +409,17 @@ def test_render_label_native_dpi():
 
 
 def test_transfer_page_has_sticker_print_flow():
-    html = page(user_name="ทดสอบ", site="SYP", sticker_printer_model="te310")
+    html = page(
+        user_name="ทดสอบ",
+        site="SYP",
+        sticker_printer_model="te310",
+        sticker_printer_host="192.168.1.50",
+    )
     assert "openStickerPrint" in html
     assert "openStickerPrintFromTransfer" in html
     assert "renderStickerComposer" in html
     assert "downloadStickerPrn" in html
+    assert "sendStickerPrint" in html
     assert "printStickersBrowser" not in html
     assert "fireStickerWindowPrint" not in html
     assert "busyDepth" in html
@@ -435,23 +442,30 @@ def test_transfer_page_has_sticker_print_flow():
     assert "1 ชิ้น = 1 ดวง" in html
     assert "stk-prn-helper" in html
     assert "ดาวน์โหลดไฟล์ .prn" in html
-    assert "พิมพ์ผ่าน LAN" in html
-    assert "รุ่นเครื่องพิมพ์" in html
+    assert "เครื่องพิมพ์ประจำสาขา" in html
+    assert "เหมือนเช็คสต็อก" in html
     assert "stkPrnHelper" in html
     assert "/tools/prn-printer/install.cmd" in html
     assert "ดาวน์โหลดตัวติดตั้ง" in html
     assert 'action:"download"' in html
+    assert 'action:"print"' in html
     assert "print-sticker-mode" not in html
     assert "stk-row" not in html
     assert "101.6mm" not in html
-    assert "กดพิมพ์อีกครั้ง" not in html
     assert "stickerPrintPage" not in html
     assert "btnDetailStickers" in html
     assert "เลือกทั้งหมด" in html
     assert "btnStkAll" in html
     assert "kcw-stickers-" in html
     assert 'id="btnStkDownload"' in html
-    assert "btnStkPrint" not in html
+    assert 'id="btnStkPrint"' in html
+    assert ">พิมพ์บาร์โค้ด<" in html
+    assert "กำลังพิมพ์…" in html
+    assert "ส่งคำสั่งพิมพ์สำเร็จ" in html
+    assert "ส่งคำสั่งพิมพ์ไม่สำเร็จ" in html
+    assert "stkHost" not in html
+    assert "stkModelSeg" not in html
+    assert "รุ่นเครื่องพิมพ์" not in html
     # Bill print still uses window.print; sticker flow must not.
     assert "window.print()" in html
     assert "printRequestBill" in html
@@ -521,6 +535,78 @@ def test_sticker_preview_and_download_api():
         assert prn.content.count(b"PRINT 1,") == 2
         assert b"PRINT 1,4" not in prn.content
         assert "kcw-stickers.prn" in prn.headers.get("content-disposition", "")
+
+
+def test_transfer_resolve_printer_reuses_stock_check(monkeypatch):
+    import src.stock_check.config as sc_cfg
+    import src.transfer.config as xfer_cfg
+    from types import SimpleNamespace
+
+    fake = SimpleNamespace(
+        transfer_sticker_printer_model="",
+        transfer_sticker_printer_host="",
+        transfer_sticker_printer_port=9100,
+        stock_check_sticker_printer_model="ttp244pro",
+        stock_check_sticker_printer_host="192.168.1.77",
+        stock_check_sticker_printer_port=9101,
+    )
+    monkeypatch.setattr(xfer_cfg, "get_transfer_settings", lambda: fake)
+    monkeypatch.setattr(sc_cfg, "get_stock_check_settings", lambda: fake)
+    assert resolve_printer() == ("ttp244pro", "192.168.1.77", 9101)
+
+    fake.transfer_sticker_printer_host = "10.0.0.5"
+    fake.transfer_sticker_printer_model = "te310"
+    assert resolve_printer()[:2] == ("te310", "10.0.0.5")
+
+
+def test_sticker_print_api_uses_branch_printer(monkeypatch):
+    from app.transfer_app import app
+
+    catalog = {
+        "12052328": {
+            "bcode": "12052328",
+            "descr": "ชุดยางไฮปั๊มขาว",
+            "brand": "นอกแท้",
+            "ui1": "ชุด",
+            "vendor": "7MCP",
+            "model": "F/6600",
+            "location1": "14F-5-2.2",
+            "mcode": "SK0013",
+            "pcode": "EDPN500B",
+            "costnet": 270,
+            "price1": 420,
+        }
+    }
+    calls = []
+
+    def _ok_ident(request):
+        return object(), None
+
+    monkeypatch.setattr(
+        "app.routers.transfer.resolve_printer",
+        lambda model="", host="": ("ttp244pro", "192.168.1.77", 9101),
+    )
+    monkeypatch.setattr(
+        "app.routers.transfer.send_tspl",
+        lambda payload, *, host, port=9100, timeout=5: calls.append((host, port, payload[:20])),
+    )
+
+    with (
+        patch("app.routers.transfer._require_api", side_effect=_ok_ident),
+        patch("app.routers.transfer.fetch_sticker_catalog", return_value=catalog),
+    ):
+        client = TestClient(app)
+        res = client.post(
+            "/transfer/api/stickers/print",
+            json={"lines": [{"bcode": "12052328", "qty": 2}], "action": "print"},
+        )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "sent"
+    assert body["host"] == "192.168.1.77"
+    assert body["port"] == 9101
+    assert body["copies"] == 2
+    assert calls == [("192.168.1.77", 9101, calls[0][2])]
 
 
 def test_batch_packs_two_single_skus_on_one_row():
