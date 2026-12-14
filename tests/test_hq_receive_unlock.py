@@ -679,6 +679,79 @@ def test_adopt_legacy_claim_requires_source_receipt(memory, monkeypatch):
     assert ei.value.code == "source_not_adopted"
 
 
+def test_overlay_pimas_select_uses_receipt_columns_not_tax():
+    """Regression: selecting receipts.tax made PostgREST Query Error → source_not_adopted."""
+    from src.hq_receive import legacy_adopt
+
+    cols = {c.strip() for c in legacy_adopt._OVERLAY_PIMAS_SELECT.split(",")}
+    assert "tax" not in cols
+    assert "vat" in cols
+    assert "pimas_billno" in cols
+    assert "receipt_id" in cols
+
+
+def test_find_overlay_by_pimas_supabase_path(monkeypatch):
+    """Supabase lookup must succeed for already-imported purchase (claim PO link)."""
+    from src.hq_receive import legacy_adopt
+
+    captured: list[str] = []
+    overlay = {
+        "receipt_id": "adb18c6d-09c6-4b50-92ad-7b2a2d75e36e",
+        "short_id": "ADB18C6D",
+        "status": "confirmed",
+        "pimas_billno": "IC6918701",
+        "kcw_billno": "KBN691200666",
+        "vendor_acctno": "CRRF",
+        "vendor_name": "Vendor",
+        "vat": 0.0,
+        "doc_type": "tax_invoice",
+        "vat_mode": "inclusive",
+    }
+
+    class _Query:
+        def __init__(self):
+            self._eq = None
+
+        def select(self, cols):
+            captured.append(cols)
+            return self
+
+        def eq(self, col, val):
+            self._eq = (col, val)
+            return self
+
+        def ilike(self, col, val):
+            self._eq = ("ilike", col, val)
+            return self
+
+        def limit(self, n):
+            return self
+
+        def execute(self):
+            if self._eq == ("pimas_billno", "IC6918701"):
+                return SimpleNamespace(data=[overlay])
+            return SimpleNamespace(data=[])
+
+    monkeypatch.setattr(db, "_use_memory", lambda: False)
+    monkeypatch.setattr(db_v2, "_use_memory", lambda: False)
+    db._MEMORY.clear()
+    db_v2._MEMORY.clear()
+    monkeypatch.setattr(db, "get_hq_receive_supabase_client", lambda: object())
+    monkeypatch.setattr(db, "_table", lambda client, name: _Query())
+
+    found = legacy_adopt._find_overlay_by_pimas("IC6918701")
+    assert found is not None
+    assert found["pimas_billno"] == "IC6918701"
+    assert found["status"] == "confirmed"
+    assert captured
+    assert all("tax" not in cols.split(",") for cols in captured)
+    # Require-source path used by claim adopt
+    receipt = legacy_adopt._require_source_receipt(
+        "IC6918701", child_billno="KWCN6912-001"
+    )
+    assert receipt["pimas_billno"] == "IC6918701"
+
+
 def test_adopt_legacy_return_cn(memory, monkeypatch):
     source_receipt = db.create_receipt(
         {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime
 from typing import Any
@@ -19,6 +20,16 @@ from src.hq_receive.legacy_text import (
     parse_kbn_from_remarks,
 )
 from src.transfer.writers._engine import writer_engine_for_branch
+
+logger = logging.getLogger(__name__)
+
+# Columns that exist on hq_receive.receipts (no ``tax`` — that lives on credit_notes).
+# Selecting a missing column makes PostgREST return a Query Error; a bare except
+# then looks like "source not adopted" for claim/return import.
+_OVERLAY_PIMAS_SELECT = (
+    "receipt_id,short_id,status,pimas_billno,kcw_billno,"
+    "vendor_acctno,vendor_name,vat,doc_type,vat_mode"
+)
 
 BILLTYPE_PURCHASE = "1"
 BILLTYPE_CN_OR_CLAIM = "2"
@@ -607,10 +618,7 @@ def _find_overlay_by_pimas(billno: str) -> dict[str, Any] | None:
         client = db.get_hq_receive_supabase_client()
         rows = db._rows(  # noqa: SLF001
             db._table(client, "receipts")  # noqa: SLF001
-            .select(
-                "receipt_id,short_id,status,pimas_billno,kcw_billno,"
-                "vendor_acctno,vendor_name,vat,tax,doc_type,vat_mode"
-            )
+            .select(_OVERLAY_PIMAS_SELECT)
             .eq("pimas_billno", bn)
             .limit(5)
             .execute()
@@ -618,8 +626,25 @@ def _find_overlay_by_pimas(billno: str) -> dict[str, Any] | None:
         for r in rows:
             if str(r.get("status") or "") != "canceled":
                 return r
+        # Case-insensitive fallback when PARTS9 / overlay casing differs.
+        rows = db._rows(  # noqa: SLF001
+            db._table(client, "receipts")  # noqa: SLF001
+            .select(_OVERLAY_PIMAS_SELECT)
+            .ilike("pimas_billno", want)
+            .limit(5)
+            .execute()
+        )
+        for r in rows:
+            if str(r.get("pimas_billno") or "").strip().upper() != want:
+                continue
+            if str(r.get("status") or "") != "canceled":
+                return r
     except Exception:
-        pass
+        logger.exception(
+            "hq_receive overlay lookup by pimas_billno=%r failed "
+            "(claim/return adopt will report source_not_adopted)",
+            bn,
+        )
     return None
 
 
