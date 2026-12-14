@@ -269,6 +269,31 @@ def test_amend_renames_when_vendor_invoice_starts_with_bn(memory, monkeypatch):
     assert out["kcw_billno"] == "KBN691200001"
 
 
+def test_amend_renames_vendor_billno_keeping_internal_space(memory, monkeypatch):
+    """Ticket shape: A233432 → 'A 233432' (space kept; PARTS9 BILLNO renamed in place)."""
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    old = {
+        **old,
+        "pimas_billno": "A233432",
+        "kcw_billno": "KBN691200662",
+        "vendor_billno": "A233432",
+    }
+    memory._MEMORY[old["receipt_id"]] = old
+    conn = _conn_for(old, BILLNO="A233432", NOTENO="")
+    conn.iclow[55]["RCVDNO"] = "A233432"
+    _wire_writer(monkeypatch, conn)
+    new = {**_amended(old, lambda ls: ls), "vendor_billno": "A 233432"}
+    out = receive_amend.amend_vendor_receive(old, new, operator="t")
+    assert out["vendor_billno_renamed"] is True
+    assert out["old_pimas_billno"] == "A233432"
+    assert out["pimas_billno"] == "A 233432"
+    assert conn.pimas["BILLNO"] == "A 233432"
+    assert conn.iclow[55]["RCVDNO"] == "A 233432"
+    assert out["stock_changes"] == []
+    assert out["po_changes"] == []
+
+
 def test_amend_refuses_duplicate_vendor_billno_on_rename(memory, monkeypatch):
     _enabled(monkeypatch)
     old = _confirmed(memory)
@@ -831,6 +856,24 @@ def test_amend_dry_run_does_not_touch_parts9(memory, monkeypatch):
 # ------------------------------------------------------------------ service
 
 
+def test_service_amend_keeps_space_in_vendor_billno_dry_run(memory):
+    """Unlock → amend A233432 → 'A 233432' is a real change (spaces preserved)."""
+    old = _unlocked(memory)
+    rid = old["receipt_id"]
+    memory._MEMORY[rid].update(
+        pimas_billno="A233432", kcw_billno="KBN691200662", vendor_billno="A233432"
+    )
+    old = memory.get_receipt(rid)
+    payload = _edit_payload(old, vendor_billno="A 233432", reason="แก้เลขที่")
+    out = service.amend_receipt(rid, payload, actor="t")
+    assert out["dry_run"] is True
+    assert any(
+        c.get("field") == "vendor_billno" and c.get("old") == "A233432" and c.get("new") == "A 233432"
+        for c in out["changes"]
+    )
+    assert memory.get_receipt(rid)["status"] == "editing"
+
+
 def test_service_rejects_unconfirmed_missing_reason_vendor_change_and_noop(memory):
     draft = service.create_draft(_payload(), actor="t")
     with pytest.raises(HqReceiveError) as e:
@@ -841,6 +884,7 @@ def test_service_rejects_unconfirmed_missing_reason_vendor_change_and_noop(memor
     with pytest.raises(HqReceiveError) as e:
         service.amend_receipt(confirmed["receipt_id"], _edit_payload(confirmed), actor="t")
     assert e.value.code == "not_amendable"  # must unlock first
+    assert "ปลดล็อก" in e.value.message
 
     old = _unlocked(memory)
     rid = old["receipt_id"]
@@ -1005,6 +1049,9 @@ def test_service_supabase_failure_after_parts9_keeps_claim(memory, monkeypatch):
     with pytest.raises(HqReceiveError) as e:
         service.amend_receipt(rid, payload, actor="t")
     assert e.value.code == "not_amendable"
+    # Must not pretend the bill merely needs unlock (confirming ≠ confirmed).
+    assert "ปลดล็อก" not in e.value.message or "ค้าง" in e.value.message
+    assert "กำลังบันทึกการแก้ไข" in e.value.message
 
 
 def test_barcode_queue_asks_for_reprint_after_qty_increase(monkeypatch):

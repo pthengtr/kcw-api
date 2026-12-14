@@ -1215,9 +1215,11 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
     if status == "canceled":
         raise HqReceiveError("already_canceled", "บิลนี้ถูกยกเลิกแล้ว แก้ไขไม่ได้")
     if status != "editing":
+        from src.hq_receive.db_v2 import amend_refused_message
+
         raise HqReceiveError(
             "not_amendable",
-            "แก้ไขบิลได้เมื่อปลดล็อกแล้วเท่านั้น — ให้ admin/exec ปลดล็อกก่อน (บิลร่างให้แก้ในหน้าคีย์สินค้า)",
+            amend_refused_message(status, has_confirmed_at=bool(old.get("confirmed_at"))),
         )
     reason = str(payload.get("reason") or "").strip() or str(old.get("unlock_reason") or "").strip()
     if not reason:
