@@ -24,9 +24,15 @@ def memory(monkeypatch):
     monkeypatch.setattr(service, "get_hq_receive_settings", lambda: cfg)
     monkeypatch.setattr(db_v2, "get_hq_receive_settings", lambda: cfg)
     db._MEMORY.clear()
+    db._MEMORY_CLAIMS.clear()
+    db._MEMORY_CREDIT_NOTES.clear()
+    db_v2._MEMORY.clear()
     db_v2._MEMORY_AMENDMENTS.clear()
     yield db
     db._MEMORY.clear()
+    db._MEMORY_CLAIMS.clear()
+    db._MEMORY_CREDIT_NOTES.clear()
+    db_v2._MEMORY.clear()
     db_v2._MEMORY_AMENDMENTS.clear()
 
 
@@ -478,3 +484,291 @@ def test_adopt_reuses_kbn_from_remarks(memory, monkeypatch):
     assert out["reused_kcw_from_remarks"] is True
     assert out["receipt"]["kcw_billno"] == "KBN691200777"
     assert stamped and stamped[0]["remarks"].startswith("KBN691200777")
+
+
+def test_resolve_search_kind_infers_claim_return():
+    from src.hq_receive.legacy_adopt import classify_legacy_kind, resolve_search_kind
+
+    assert resolve_search_kind("KWCN6912-001") == "claim"
+    assert resolve_search_kind("KCWN6912-001") == "claim"
+    assert resolve_search_kind("7KCCN6912-002") == "return"
+    assert resolve_search_kind("INV", "all") == "all"
+    assert resolve_search_kind("") == "purchase"
+    assert classify_legacy_kind({"BILLTYPE": "2", "BOOKNO": "3", "BILLNO": "KWCN6912-001"}) == "claim"
+    assert classify_legacy_kind({"BILLTYPE": "2", "BOOKNO": "5", "BILLNO": "KCCN6912-001"}) == "return"
+    assert classify_legacy_kind({"BILLTYPE": "1", "BOOKNO": "1", "BILLNO": "V1"}) == "purchase"
+
+
+def test_normalize_legacy_kwcn_docno():
+    from src.hq_receive.legacy_text import normalize_return_claim_docno
+
+    assert normalize_return_claim_docno("kwcn6912-001") == "KWCN6912-001"
+    assert normalize_return_claim_docno("7KWCN6912-001") == "7KWCN6912-001"
+
+
+def _engine_with_header_lines(header: dict, lines: list[dict], stamped: list | None = None):
+    stamped = stamped if stamped is not None else []
+
+    class _Conn:
+        def execute(self, *a, **k):
+            sql = str(a[0]) if a else ""
+            params = a[1] if len(a) > 1 and isinstance(a[1], dict) else {}
+            if "UPDATE dbo.PIMAS" in sql and "REMARKS" in sql:
+                stamped.append(params)
+                return SimpleNamespace(rowcount=1)
+            if "FROM dbo.PIMAS" in sql:
+                return SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: header))
+            if "FROM dbo.PIDET" in sql:
+                return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: lines))
+            raise AssertionError(sql)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class _Engine:
+        def connect(self):
+            return _Conn()
+
+        def begin(self):
+            return _Conn()
+
+    return _Engine(), stamped
+
+
+def test_adopt_legacy_claim_kwcn_no_stock_rewrite(memory, monkeypatch):
+    """KWCN claim from PARTS9 → overlay claim; keeps bill nos; no PARTS9 write."""
+    source_receipt = db.create_receipt(
+        {
+            **_payload(),
+            "status": "confirmed",
+            "pimas_billno": "V69120001",
+            "kcw_billno": "KBN691200001",
+            "lines": [
+                {
+                    "line_no": 10,
+                    "bcode": "15011657",
+                    "descr": "item",
+                    "ui": "ชิ้น",
+                    "bill_qty": 2,
+                    "received_qty": 2,
+                    "qty": 2,
+                    "cost": 50.0,
+                    "amount": 100.0,
+                    "status": "ok",
+                }
+            ],
+        }
+    )
+    header = {
+        "BILLNO": "KWCN6912-001",
+        "ACCTNO": "V1",
+        "ACCTNAME": "Vendor One",
+        "NOTENO": "",
+        "BOOKNO": "3",
+        "JOURMODE": "2",
+        "CASHED": "N",
+        "CANCELED": "N",
+        "BILLTYPE": "2",
+        "BILLDATE": "2026-12-11",
+        "BEFORETAX": 0.0,
+        "TAX": 0.0,
+        "AFTERTAX": 0.0,
+        "DISCOUNT": 0.0,
+        "VAT": 0.0,
+        "PO": "V69120001",
+        "RE": "เมย์",
+        "SALE": "เมย์",
+        "REMARKS": "",
+    }
+    lines = [
+        {
+            "LINE": 10,
+            "BCODE": "15011657",
+            "DETAIL": "item",
+            "QTY": -2.0,
+            "UI": "ชิ้น",
+            "MTP": 1.0,
+            "PRICE": 50.0,
+            "AMOUNT": 0.0,
+            "CANCELED": "N",
+        },
+        {
+            "LINE": 20,
+            "BCODE": None,
+            "DETAIL": "เคลม — ของเสีย",
+            "QTY": None,
+            "UI": None,
+            "MTP": 1.0,
+            "PRICE": None,
+            "AMOUNT": 0.0,
+            "CANCELED": "N",
+        },
+    ]
+    engine, stamped = _engine_with_header_lines(header, lines)
+    monkeypatch.setattr(
+        "src.hq_receive.legacy_adopt.writer_engine_for_branch",
+        lambda branch: engine,
+    )
+
+    out = adopt_legacy_pimas("KWCN6912-001", actor="admin")
+    assert out["kind"] == "claim"
+    assert out["wn_billno"] == "KWCN6912-001"
+    assert out["source_pimas_billno"] == "V69120001"
+    assert out["stock_touched"] is False
+    assert out["ap_touched"] is False
+    assert stamped == []  # claim adopt must not rewrite PARTS9
+    claim = out["claim"]
+    assert claim["wn_billno"] == "KWCN6912-001"
+    assert claim["receipt_id"] == source_receipt["receipt_id"]
+    assert claim["status"] == "open"
+    assert claim["reason"] == "เคลม — ของเสีย"
+    assert len(claim["lines"]) == 1
+    assert claim["lines"][0]["qty_claimed"] == pytest.approx(2.0)
+    assert claim["lines"][0]["line_no"] == 10
+
+    with pytest.raises(HqReceiveError) as ei:
+        adopt_legacy_pimas("KWCN6912-001", actor="admin")
+    assert ei.value.code == "already_adopted"
+
+
+def test_adopt_legacy_claim_requires_source_receipt(memory, monkeypatch):
+    header = {
+        "BILLNO": "KCWN6912-009",
+        "ACCTNO": "V1",
+        "ACCTNAME": "Vendor",
+        "NOTENO": "",
+        "BOOKNO": "3",
+        "JOURMODE": "2",
+        "CASHED": "N",
+        "CANCELED": "N",
+        "BILLTYPE": "2",
+        "BILLDATE": "2026-12-11",
+        "BEFORETAX": 0.0,
+        "TAX": 0.0,
+        "AFTERTAX": 0.0,
+        "DISCOUNT": 0.0,
+        "VAT": 0.0,
+        "PO": "MISSING-BN",
+        "RE": "",
+        "SALE": "",
+        "REMARKS": "",
+    }
+    lines = [
+        {
+            "LINE": 10,
+            "BCODE": "A1",
+            "DETAIL": "x",
+            "QTY": -1.0,
+            "UI": "ชิ้น",
+            "MTP": 1.0,
+            "PRICE": 10.0,
+            "AMOUNT": 0.0,
+            "CANCELED": "N",
+        }
+    ]
+    engine, _ = _engine_with_header_lines(header, lines)
+    monkeypatch.setattr(
+        "src.hq_receive.legacy_adopt.writer_engine_for_branch",
+        lambda branch: engine,
+    )
+    with pytest.raises(HqReceiveError) as ei:
+        adopt_legacy_pimas("KCWN6912-009", actor="admin")
+    assert ei.value.code == "source_not_adopted"
+
+
+def test_adopt_legacy_return_cn(memory, monkeypatch):
+    source_receipt = db.create_receipt(
+        {
+            **_payload(),
+            "status": "confirmed",
+            "pimas_billno": "V69120088",
+            "kcw_billno": "KBN691200088",
+            "lines": [
+                {
+                    "line_no": 10,
+                    "bcode": "15011657",
+                    "descr": "item",
+                    "ui": "ชิ้น",
+                    "bill_qty": 3,
+                    "received_qty": 3,
+                    "qty": 3,
+                    "cost": 100.0,
+                    "amount": 300.0,
+                    "status": "ok",
+                }
+            ],
+        }
+    )
+    header = {
+        "BILLNO": "KCCN6912-003",
+        "ACCTNO": "V1",
+        "ACCTNAME": "Vendor One",
+        "NOTENO": "",
+        "BOOKNO": "5",
+        "JOURMODE": "2",
+        "CASHED": "N",
+        "CANCELED": "N",
+        "BILLTYPE": "2",
+        "BILLDATE": "2026-12-11",
+        "BEFORETAX": -100.0,
+        "TAX": 0.0,
+        "AFTERTAX": -100.0,
+        "DISCOUNT": 0.0,
+        "VAT": 0.0,
+        "PO": "V69120088",
+        "RE": "เมย์",
+        "SALE": "เมย์",
+        "REMARKS": "KCCN6912-003 11/12/69",
+    }
+    lines = [
+        {
+            "LINE": 10,
+            "BCODE": "15011657",
+            "DETAIL": "item",
+            "QTY": -1.0,
+            "UI": "ชิ้น",
+            "MTP": 1.0,
+            "PRICE": 100.0,
+            "AMOUNT": -100.0,
+            "CANCELED": "N",
+        },
+        {
+            "LINE": 20,
+            "BCODE": None,
+            "DETAIL": "คืนสินค้า — ผิดรุ่น",
+            "QTY": None,
+            "UI": None,
+            "MTP": 1.0,
+            "PRICE": None,
+            "AMOUNT": 0.0,
+            "CANCELED": "N",
+        },
+    ]
+    engine, stamped = _engine_with_header_lines(header, lines)
+    monkeypatch.setattr(
+        "src.hq_receive.legacy_adopt.writer_engine_for_branch",
+        lambda branch: engine,
+    )
+
+    out = adopt_legacy_pimas("KCCN6912-003", actor="admin")
+    assert out["kind"] == "return"
+    assert out["cn_billno"] == "KCCN6912-003"
+    assert out["source_pimas_billno"] == "V69120088"
+    assert out["stock_touched"] is False
+    assert stamped == []
+    cn = out["credit_note"]
+    assert cn["kind"] == "return"
+    assert cn["cn_billno"] == "KCCN6912-003"
+    assert cn["receipt_id"] == source_receipt["receipt_id"]
+    assert cn["status"] == "completed"  # non-VAT
+    assert float(cn["aftertax"]) == pytest.approx(-100.0)
+    assert cn["reason"] == "คืนสินค้า — ผิดรุ่น"
+    assert len(cn["lines"]) == 1
+    assert float(cn["lines"][0]["qty"]) == pytest.approx(1.0)
+
+    with pytest.raises(HqReceiveError) as ei:
+        adopt_legacy_pimas("KCCN6912-003", actor="admin")
+    assert ei.value.code == "already_adopted"

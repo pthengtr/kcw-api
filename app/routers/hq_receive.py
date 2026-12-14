@@ -916,11 +916,12 @@ def api_legacy_bills(
     request: Request,
     q: str = "",
     acctno: str = "",
+    kind: str | None = None,
     page: int = 1,
     page_size: int = 30,
     limit: int | None = None,
 ):
-    """Admin/exec: search PARTS9 purchase bills not yet in hq_receive overlay."""
+    """Admin/exec: search PARTS9 purchase / claim / return bills not yet in overlay."""
     ident, err = _require_api(request)
     if err is not None:
         return err
@@ -935,7 +936,12 @@ def api_legacy_bills(
         )
     try:
         return search_legacy_bills_payload(
-            q=q, acctno=acctno, page=page, page_size=page_size, limit=limit
+            q=q,
+            acctno=acctno,
+            kind=kind,
+            page=page,
+            page_size=page_size,
+            limit=limit,
         )
     except Exception as exc:
         return _err(exc)
@@ -943,7 +949,10 @@ def api_legacy_bills(
 
 @router.post("/api/legacy-bills/adopt")
 def api_adopt_legacy(request: Request, body: AdoptBody):
-    """Admin/exec: import one PARTS9 purchase bill into overlay as confirmed."""
+    """Admin/exec: import one selected PARTS9 purchase / claim / return into overlay.
+
+    Claim/return adopt keeps PARTS9 bill nos and does not re-cut stock or recreate AP/tax.
+    """
     ident, err = _require_api(request)
     if err is not None:
         return err

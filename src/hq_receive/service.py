@@ -1184,6 +1184,7 @@ def search_legacy_bills_payload(
     *,
     q: str = "",
     acctno: str = "",
+    kind: str | None = None,
     page: int = 1,
     page_size: int = 30,
     limit: int | None = None,
@@ -1191,11 +1192,17 @@ def search_legacy_bills_payload(
     from src.hq_receive.legacy_adopt import search_legacy_pimas
 
     return search_legacy_pimas(
-        q=q, acctno=acctno, page=page, page_size=page_size, limit=limit
+        q=q,
+        acctno=acctno,
+        kind=kind,
+        page=page,
+        page_size=page_size,
+        limit=limit,
     )
 
 
 def adopt_legacy_bill(pimas_billno: str, *, actor: str) -> dict[str, Any]:
+    """Import one PARTS9 purchase, claim, or return bill into overlay (selected only)."""
     from src.hq_receive.legacy_adopt import adopt_legacy_pimas
 
     return adopt_legacy_pimas(pimas_billno, actor=actor)
