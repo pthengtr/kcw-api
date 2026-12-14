@@ -486,6 +486,137 @@ def test_adopt_reuses_kbn_from_remarks(memory, monkeypatch):
     assert stamped and stamped[0]["remarks"].startswith("KBN691200777")
 
 
+def test_overlay_purchase_keys_include_vendor_billno(memory):
+    """Legacy BN* overlay must still hide PARTS9 rows renamed to the vendor invoice."""
+    from src.hq_receive.legacy_adopt import _add_overlay_purchase_keys, _overlay_pimas_keys
+
+    rid = service.create_draft(
+        _payload(vendor_acctno="7SRI", vendor_billno="0IS69120103"),
+        actor="tester",
+    )["receipt_id"]
+    memory.mark_confirmed(
+        rid,
+        kcw_billno="KBN691200310",
+        pimas_billno="BN691200310",
+        actor="tester",
+        dry_run=False,
+    )
+    keys = _overlay_pimas_keys()
+    assert "BN691200310" in keys
+    assert "0IS69120103" in keys
+    assert "KBN691200310" in keys
+
+    only: set[str] = set()
+    _add_overlay_purchase_keys(
+        only,
+        {
+            "status": "confirmed",
+            "pimas_billno": "BN1",
+            "vendor_billno": "INV1",
+            "kcw_billno": "KBN1",
+        },
+    )
+    assert only == {"BN1", "INV1", "KBN1"}
+
+
+def test_adopt_refuses_when_vendor_bill_already_confirmed(memory, monkeypatch):
+    """PARTS9 BILLNO renamed to vendor invoice; overlay still has legacy BN* pimas_billno.
+
+    Re-import must not hit the vendor unique index — return already_adopted with receipt link.
+    """
+    rid = service.create_draft(
+        _payload(
+            vendor_acctno="7SRI",
+            vendor_name="ศิรเทพ",
+            vendor_billno="0IS69120103",
+        ),
+        actor="tester",
+    )["receipt_id"]
+    memory.mark_confirmed(
+        rid,
+        kcw_billno="KBN691200310",
+        pimas_billno="BN691200310",
+        actor="tester",
+        dry_run=False,
+    )
+    row = memory.get_receipt(rid)
+    short_id = row["short_id"]
+
+    header = {
+        "BILLNO": "0IS69120103",  # PARTS9 identity after rename (was BN691200310)
+        "ACCTNO": "7SRI",
+        "ACCTNAME": "ศิรเทพ",
+        "NOTENO": "",
+        "BOOKNO": "1",
+        "JOURMODE": "1",
+        "CASHED": "N",
+        "CANCELED": "N",
+        "BILLTYPE": "1",
+        "BILLDATE": "2026-12-03",
+        "BEFORETAX": 2504.67,
+        "TAX": 175.33,
+        "AFTERTAX": 2680.0,
+        "DISCOUNT": 0.0,
+        "VAT": 175.33,
+        "PO": "",
+        "RE": "อุ๋มอิ๋ม",
+        "SALE": "อุ๋มอิ๋ม",
+        "REMARKS": "KBN691200310 04/12/69",
+    }
+    lines = [
+        {
+            "LINE": 10,
+            "BCODE": "03011808",
+            "DETAIL": "ไส้กรอง",
+            "QTY": 36.0,
+            "UI": "ชิ้น",
+            "MTP": 1.0,
+            "PRICE": 62.3053,
+            "AMOUNT": 2242.99,
+            "CANCELED": "N",
+        }
+    ]
+
+    class _Conn:
+        def execute(self, *a, **k):
+            sql = str(a[0]) if a else ""
+            if "FROM dbo.PIMAS" in sql:
+                return SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: header))
+            if "FROM dbo.PIDET" in sql:
+                return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: lines))
+            raise AssertionError(sql)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class _Engine:
+        def connect(self):
+            return _Conn()
+
+        def begin(self):
+            return _Conn()
+
+    monkeypatch.setattr(
+        "src.hq_receive.legacy_adopt.writer_engine_for_branch",
+        lambda branch: _Engine(),
+    )
+
+    with pytest.raises(HqReceiveError) as ei:
+        adopt_legacy_pimas("0IS69120103", actor="admin")
+    assert ei.value.code == "already_adopted"
+    assert short_id in ei.value.message
+    assert "รับเข้าแล้ว" in ei.value.message
+    assert ei.value.extra.get("receipt_id") == rid
+    assert ei.value.extra.get("status") == "confirmed"
+    assert ei.value.extra.get("status_label") == "รับเข้าแล้ว"
+    assert ei.value.extra.get("vendor_billno") == "0IS69120103"
+    # Must not have created a second receipt.
+    assert sum(1 for r in db._MEMORY.values() if r.get("vendor_billno") == "0IS69120103") == 1
+
+
 def test_resolve_search_kind_infers_claim_return():
     from src.hq_receive.legacy_adopt import classify_legacy_kind, resolve_search_kind
 

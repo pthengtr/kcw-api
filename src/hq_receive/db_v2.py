@@ -137,7 +137,10 @@ def find_duplicate_vendor_bill(vendor_acctno: str, vendor_billno: str) -> dict[s
         client = get_hq_receive_supabase_client()
         rows = _rows(
             _table(client, "receipts")
-            .select("receipt_id,short_id,status,vendor_billno,pimas_billno")
+            .select(
+                "receipt_id,short_id,status,vendor_acctno,vendor_billno,"
+                "pimas_billno,kcw_billno,doc_type"
+            )
             .eq("vendor_acctno", acct)
             .eq("vendor_billno", doc)
             .limit(5)
