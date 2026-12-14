@@ -179,10 +179,10 @@ def test_rekey_swallows_supabase_errors(monkeypatch):
 
 def test_amend_receipt_triggers_vat_rekey(memory, monkeypatch):
     from src.hq_receive import service
-    from tests.test_hq_receive_amend import _confirmed, _edit_payload, _enabled
+    from tests.test_hq_receive_amend import _edit_payload, _enabled, _unlocked
 
     _enabled(monkeypatch)
-    confirmed = _confirmed(memory)
+    unlocked = _unlocked(memory)
     rekey_calls: list[dict] = []
 
     monkeypatch.setattr(
@@ -195,28 +195,28 @@ def test_amend_receipt_triggers_vat_rekey(memory, monkeypatch):
         lambda *_a, **_k: {
             "status": "amended",
             "dry_run": False,
-            "pimas_billno": confirmed["pimas_billno"],
-            "aftertax": float(confirmed["net"]),
-            "old_aftertax": float(confirmed["net"]),
-            "beforetax": float(confirmed["subtotal"]),
-            "tax": float(confirmed["vat"]),
+            "pimas_billno": unlocked["pimas_billno"],
+            "aftertax": float(unlocked["net"]),
+            "old_aftertax": float(unlocked["net"]),
+            "beforetax": float(unlocked["subtotal"]),
+            "tax": float(unlocked["vat"]),
             "stock_changes": [],
             "cost_changes": [],
             "po_changes": [],
             "warnings": [],
-            "lines": confirmed["lines"],
+            "lines": unlocked["lines"],
         },
     )
 
     payload = _edit_payload(
-        confirmed,
+        unlocked,
         pay_method="cash",
         receive_date="2026-12-02",
         reason="เปลี่ยนเป็นสดและแก้วันที่",
     )
-    out = service.amend_receipt(confirmed["receipt_id"], payload, actor="tester")
+    out = service.amend_receipt(unlocked["receipt_id"], payload, actor="tester")
     assert out["dry_run"] is False
     assert len(rekey_calls) == 1
-    assert rekey_calls[0]["pimas_billno"] == confirmed["pimas_billno"]
+    assert rekey_calls[0]["pimas_billno"] == unlocked["pimas_billno"]
     assert rekey_calls[0]["new_receipt"]["pay_method"] == "cash"
     assert str(rekey_calls[0]["new_receipt"]["receive_date"])[:10] == "2026-12-02"
