@@ -1266,6 +1266,17 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
     if not changes:
         raise HqReceiveError("no_changes", "ไม่มีการเปลี่ยนแปลงจากบิลเดิม")
 
+    new_vendor_billno = clean_vendor_billno(new_receipt.get("vendor_billno"))
+    old_vendor_billno = clean_vendor_billno(old.get("vendor_billno"))
+    if new_vendor_billno and new_vendor_billno != old_vendor_billno:
+        dup = db_v2.find_duplicate_vendor_bill(acct, new_vendor_billno)
+        if dup and str(dup.get("receipt_id") or "") != rid:
+            raise HqReceiveError(
+                "duplicate_vendor_bill",
+                f"บิลเจ้าหนี้ {new_vendor_billno} รับเข้าแล้วที่ใบ "
+                f"{dup.get('short_id') or dup.get('receipt_id')} — ไม่บันทึกซ้ำ",
+            )
+
     settings = get_hq_receive_settings()
     claimed = False
     if settings.write_enabled:
@@ -1296,8 +1307,11 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
         for b in sorted(set(old_stickers) | set(new_stickers))
         if abs(new_stickers.get(b, 0.0) - old_stickers.get(b, 0.0)) > 1e-9
     ]
+    new_pimas = str(result.get("pimas_billno") or old.get("pimas_billno") or "").strip()
+    old_pimas = str(result.get("old_pimas_billno") or old.get("pimas_billno") or "").strip()
+    renamed = bool(result.get("vendor_billno_renamed")) and bool(old_pimas) and old_pimas != new_pimas
     audit = {
-        "pimas_billno": result.get("pimas_billno"),
+        "pimas_billno": new_pimas,
         "reason": reason,
         "changes": changes,
         "before": _receipt_snapshot(old),
@@ -1312,26 +1326,47 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
             "po_changes": result.get("po_changes"),
             "sticker_changes": sticker_changes,
             "warnings": result.get("warnings"),
+            "old_pimas_billno": old_pimas if renamed else None,
+            "pimas_billno": new_pimas,
+            "vendor_billno_renamed": renamed,
         },
         "sticker_increase": any(c["new_qty"] > c["old_qty"] for c in sticker_changes),
     }
+    persist_body = {
+        **new_body,
+        "header_discounts": head.get("header_discounts"),
+        "doc_no": new_vendor_billno or new_body.get("doc_no"),
+    }
+    if new_pimas:
+        persist_body["pimas_billno"] = new_pimas
     saved = _save_amendment_with_retry(
-        rid, body={**new_body, "header_discounts": head.get("header_discounts")},
-        lines=lines, audit=audit, actor=actor, billno=str(result.get("pimas_billno") or ""),
+        rid, body=persist_body,
+        lines=lines, audit=audit, actor=actor, billno=new_pimas,
     )
-    # Best-effort: keep VAT invoice/receipt files when date or cash/credit changes.
+    if renamed:
+        try:
+            db.retarget_source_pimas_billno(old_pimas, new_pimas)
+        except Exception:
+            logger.warning(
+                "retarget source_pimas_billno after amend failed %s → %s",
+                old_pimas,
+                new_pimas,
+                exc_info=True,
+            )
+    # Best-effort: keep VAT invoice/receipt files when date, pay method, or bill no changes.
     try:
         from src.hq_receive.vat_evidence import rekey_vat_evidence_after_amend
 
         rekey_vat_evidence_after_amend(
             old_receipt=old,
             new_receipt=new_receipt,
-            pimas_billno=str(result.get("pimas_billno") or ""),
+            pimas_billno=new_pimas,
+            old_pimas_billno=old_pimas if renamed else None,
         )
     except Exception:
         logger.warning(
             "vat evidence rekey after amend failed for %s",
-            result.get("pimas_billno"),
+            new_pimas,
             exc_info=True,
         )
     warnings = list(result.get("warnings") or [])

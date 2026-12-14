@@ -1097,6 +1097,8 @@ _AMEND_RECEIPT_KEYS = (
     "rounding_adj",
     "bill_net",
     "net_adjust",
+    # When amend renames PARTS9 BILLNO (trunc vendor invoice), persist the new key.
+    "pimas_billno",
 )
 
 

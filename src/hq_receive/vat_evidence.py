@@ -90,15 +90,19 @@ def rekey_vat_evidence_after_amend(
     old_receipt: dict[str, Any],
     new_receipt: dict[str, Any],
     pimas_billno: str,
+    old_pimas_billno: str | None = None,
     branch: str = "HQ",
 ) -> bool:
     """Move VAT evidence from the pre-amend line_key to the post-amend key.
 
     Returns True when the RPC reported a successful move. Never raises.
     """
-    bill_no = str(pimas_billno or "").strip().upper()
-    if not bill_no or bill_no == "(PREVIEW)":
+    new_bill = str(pimas_billno or "").strip().upper()
+    old_bill = str(old_pimas_billno or pimas_billno or "").strip().upper()
+    if not new_bill or new_bill == "(PREVIEW)":
         return False
+    if not old_bill or old_bill == "(PREVIEW)":
+        old_bill = new_bill
 
     old_date = _receipt_bill_date(old_receipt)
     new_date = _receipt_bill_date(new_receipt)
@@ -116,14 +120,14 @@ def rekey_vat_evidence_after_amend(
         branch=branch,
         side="purchase",
         sheet=old_sheet,
-        bill_no=bill_no,
+        bill_no=old_bill,
         bill_date=old_date,
     )
     new_key = vat_line_key(
         branch=branch,
         side="purchase",
         sheet=new_sheet,
-        bill_no=bill_no,
+        bill_no=new_bill,
         bill_date=new_date,
     )
     if old_key == new_key:
@@ -139,7 +143,7 @@ def rekey_vat_evidence_after_amend(
                     "p_from": old_key,
                     "p_to": new_key,
                     "p_doc_type": new_sheet,
-                    "p_bill_no": bill_no,
+                    "p_bill_no": new_bill,
                     "p_bill_date": new_date,
                 },
             )
@@ -148,10 +152,11 @@ def rekey_vat_evidence_after_amend(
         moved = resp.data is True
         if moved:
             logger.info(
-                "vat evidence rekeyed %s → %s (bill %s %s→%s %s→%s)",
+                "vat evidence rekeyed %s → %s (bill %s→%s %s→%s %s→%s)",
                 old_key,
                 new_key,
-                bill_no,
+                old_bill,
+                new_bill,
                 old_sheet,
                 new_sheet,
                 old_date,

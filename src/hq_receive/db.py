@@ -1243,6 +1243,64 @@ def complete_credit_note(
         return out
 
 
+def retarget_source_pimas_billno(old_billno: str, new_billno: str) -> dict[str, int]:
+    """Point claims / credit notes at a renamed purchase PARTS9 BILLNO.
+
+    Best-effort overlay sync after amend renames ``PIMAS.BILLNO``. Returns counts
+    of rows updated in memory/Supabase (0 when nothing matched).
+    """
+    old_bn = str(old_billno or "").strip()
+    new_bn = str(new_billno or "").strip()
+    if not old_bn or not new_bn or old_bn.upper() == new_bn.upper():
+        return {"claims": 0, "credit_notes": 0}
+
+    claims_n = 0
+    for cid, row in list(_MEMORY_CLAIMS.items()):
+        if str(row.get("source_pimas_billno") or "").strip() == old_bn:
+            row = dict(row)
+            row["source_pimas_billno"] = new_bn
+            row["updated_at"] = _now()
+            _MEMORY_CLAIMS[cid] = row
+            claims_n += 1
+
+    cn_n = 0
+    for cid, row in list(_MEMORY_CREDIT_NOTES.items()):
+        if str(row.get("source_pimas_billno") or "").strip() == old_bn:
+            row = dict(row)
+            row["source_pimas_billno"] = new_bn
+            row["updated_at"] = _now()
+            _MEMORY_CREDIT_NOTES[cid] = row
+            cn_n += 1
+
+    if _use_memory():
+        return {"claims": claims_n, "credit_notes": cn_n}
+
+    try:
+        client = get_hq_receive_supabase_client()
+        claim_res = (
+            _table(client, "claims")
+            .update({"source_pimas_billno": new_bn, "updated_at": _now()})
+            .eq("source_pimas_billno", old_bn)
+            .execute()
+        )
+        cn_res = (
+            _table(client, "credit_notes")
+            .update({"source_pimas_billno": new_bn, "updated_at": _now()})
+            .eq("source_pimas_billno", old_bn)
+            .execute()
+        )
+        # Prefer live counts when PostgREST returns rows; keep memory tallies as floor.
+        if isinstance(claim_res.data, list):
+            claims_n = max(claims_n, len(claim_res.data))
+        if isinstance(cn_res.data, list):
+            cn_n = max(cn_n, len(cn_res.data))
+    except Exception:
+        logger.exception(
+            "retarget_source_pimas_billno failed %s → %s", old_bn, new_bn
+        )
+    return {"claims": claims_n, "credit_notes": cn_n}
+
+
 def _claim_status_from_lines(lines: list[dict[str, Any]]) -> str:
     claimed = 0.0
     received = 0.0
