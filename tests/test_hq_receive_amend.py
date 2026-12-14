@@ -288,6 +288,108 @@ def test_amend_heals_stale_bn_after_parts9_vendor_rename(memory, monkeypatch):
     assert out["stock_changes"] == []
 
 
+def test_amend_catchup_when_parts9_already_has_target_net(memory, monkeypatch):
+    """7SRI / OIS69120103 reopen: PARTS9 already exclusive net; overlay still inclusive.
+
+    Overlay 2,680 (incl) → amend to 2,867.60 (excl). PARTS9 AFTERTAX already 2,867.60.
+    Allow catch-up in place; still refuse when PARTS9 matches neither old nor new.
+    """
+    _enabled(monkeypatch)
+    rid = service.create_draft(
+        {
+            "vendor_acctno": "7SRI",
+            "vendor_name": "ศิรเทพ",
+            "vendor_billno": "0IS69120103",
+            "vendor_bill_date": "2026-12-03",
+            "receive_date": "2026-12-03",
+            "vat_mode": "inclusive",
+            "doc_type": "tax_invoice",
+            "bill_net": 2680.0,
+            "lines": [
+                {
+                    "bcode": "A1",
+                    "descr": "filter",
+                    "ui": "ชิ้น",
+                    "bill_qty": 36,
+                    "received_qty": 36,
+                    "entry_mode": "total",
+                    "line_total": 2680.0,
+                },
+            ],
+        },
+        actor="tester",
+    )["receipt_id"]
+    memory.mark_confirmed(
+        rid,
+        kcw_billno="KBN691200310",
+        pimas_billno="0IS69120103",
+        actor="tester",
+        dry_run=False,
+    )
+    old = memory.get_receipt(rid)
+    assert float(old["net"]) == pytest.approx(2680.0)
+
+    # Same line totals under exclusive → 2680 + 7% = 2867.60
+    payload = {
+        "vendor_acctno": "7SRI",
+        "vendor_billno": "0IS69120103",
+        "vendor_bill_date": "2026-12-03",
+        "receive_date": "2026-12-03",
+        "vat_mode": "exclusive",
+        "doc_type": "tax_invoice",
+        "bill_net": 2867.60,
+        "pay_method": "credit",
+        "reason": "แก้รูปแบบ VAT จากรวมเป็นไม่รวม",
+        "lines": [
+            {
+                "line_no": old["lines"][0]["line_no"],
+                "bcode": "A1",
+                "descr": "filter",
+                "ui": "ชิ้น",
+                "bill_qty": 36,
+                "received_qty": 36,
+                "entry_mode": "total",
+                "line_total": 2680.0,
+                "line_discount_type": "baht",
+                "line_discount_value": 0,
+            },
+        ],
+    }
+    lines = service._normalize_lines(payload["lines"], "exclusive")
+    head = service._header_body(payload, actor="t")
+    totals = service._totals(lines, {**payload, **head})
+    new = {
+        **old,
+        **head,
+        "lines": lines,
+        **{k: totals[k] for k in ("subtotal", "discount", "vat", "net", "rounding_adj", "net_adjust")},
+    }
+    assert float(new["net"]) == pytest.approx(2867.60)
+
+    # PARTS9 already at the corrected exclusive net (overlay still 2680).
+    conn = _conn_for(old, BILLNO="0IS69120103", NOTENO="", ACCTNO="7SRI", AFTERTAX=2867.60)
+    conn.iclow.clear()
+    _wire_writer(monkeypatch, conn)
+    out = receive_amend.amend_vendor_receive(old, new, operator="t")
+    assert out["status"] == "amended"
+    assert out["aftertax"] == pytest.approx(2867.60)
+    assert out["old_aftertax"] == pytest.approx(2680.0)
+    assert out["stock_changes"] == []
+    assert not conn.sql("INSERT INTO dbo.PIMAS")
+    ((_, p),) = conn.sql("UPDATE dbo.PIMAS SET JOURMODE")
+    assert p["aftertax"] == pytest.approx(2867.60)
+
+    # Still refuse when PARTS9 matches neither overlay nor the amended target.
+    conn_bad = _conn_for(old, BILLNO="0IS69120103", NOTENO="", ACCTNO="7SRI", AFTERTAX=999.0)
+    conn_bad.iclow.clear()
+    _wire_writer(monkeypatch, conn_bad)
+    with pytest.raises(HqReceiveError) as e:
+        receive_amend.amend_vendor_receive(old, new, operator="t")
+    assert e.value.code == "pimas_out_of_sync"
+    assert "ไม่ตรงกับยอดที่กำลังบันทึก" in e.value.message
+    assert not conn_bad.sql("UPDATE dbo.PIMAS SET JOURMODE")
+
+
 def test_amend_renames_when_vendor_invoice_starts_with_bn(memory, monkeypatch):
     """Real supplier invoices that start with BN are still new-shape (KBN ≠ PARTS9)."""
     _enabled(monkeypatch)
@@ -639,9 +741,13 @@ def _conn_for(old, iclow=None, pidet_trigger=False, **pimas_over):
         {"LINE": 10 * i, "BCODE": ln["bcode"], "QTY": ln["qty"], "CANCELED": "N"}
         for i, ln in enumerate(plan["lines"], start=1)
     ]
-    icmas = {"A1": {"QTYOH2": 10.0, "COSTLAST": plan["lines"][0]["cost"]},
-             "B2": {"QTYOH2": 50.0, "COSTLAST": plan["lines"][1]["cost"]},
-             "C3": {"QTYOH2": 1.0, "COSTLAST": 0.0}}
+    icmas = {"C3": {"QTYOH2": 1.0, "COSTLAST": 0.0}}
+    for ln in plan["lines"]:
+        bcode = str(ln.get("bcode") or "").strip()
+        if bcode:
+            icmas[bcode] = {"QTYOH2": 10.0 if bcode == "A1" else 50.0, "COSTLAST": ln["cost"]}
+    icmas.setdefault("A1", {"QTYOH2": 10.0, "COSTLAST": 0.0})
+    icmas.setdefault("B2", {"QTYOH2": 50.0, "COSTLAST": 0.0})
     # Default: the confirm fully received PO line 55 (open 5) and stamped it with this BN.
     if iclow is None:
         iclow = {55: {"ID": 55, "QTY": 5.0, "RECEIVED": "Y", "CANCELED": "N", "RCVDNO": BILLNO}}

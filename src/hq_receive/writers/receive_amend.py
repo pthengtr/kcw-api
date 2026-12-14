@@ -30,8 +30,10 @@ PO consumption are untouched when only the vendor bill number changes:
 - AP (``AFTERTAX``/``DUEAMT``) is rewritten on the same invoice, never added.
 
 Refused (nothing written): paid / pay-noted bill, posted or closed period,
-canceled bill, credit-note bills, or when PARTS9 no longer matches the new
-system's record of the bill (the two systems must agree before and after).
+canceled bill, credit-note bills, or when PARTS9 ``AFTERTAX`` matches neither
+the overlay bill being edited nor the amended totals. When PARTS9 was already
+corrected (e.g. VAT inclusive→exclusive) and the operator is catching the
+overlay up to that same net, amend proceeds in place — no second AP / stock / tax.
 """
 
 from __future__ import annotations
@@ -739,11 +741,19 @@ def amend_vendor_receive(
                 old_plan_after = plan_receive(old_receipt)["aftertax"]
             except HqReceiveError:
                 old_plan_after = _num(old_receipt.get("net"))
-            if abs(_num(head.get("AFTERTAX")) - float(old_plan_after)) > _MONEY_TOL:
+            # PARTS9 must match the overlay we amend FROM, or already match the
+            # target (catch-up after PARTS9 was corrected, e.g. VAT mode). Still
+            # refuse when PARTS9 matches neither — never drop the money check.
+            pimas_after = _num(head.get("AFTERTAX"))
+            matches_old = abs(pimas_after - float(old_plan_after)) <= _MONEY_TOL
+            matches_new = abs(pimas_after - float(after)) <= _MONEY_TOL
+            if not matches_old and not matches_new:
                 raise HqReceiveError(
                     "pimas_out_of_sync",
-                    f"ยอดสุทธิบิล {billno} ในระบบเก่า ({_num(head.get('AFTERTAX')):,.2f}) "
-                    f"ไม่ตรงกับระบบใหม่ ({float(old_plan_after):,.2f}) — แก้ไขไม่ได้ กรุณาแจ้งทีมไอที",
+                    f"ยอดสุทธิบิล {billno} ในระบบเก่า ({pimas_after:,.2f}) "
+                    f"ไม่ตรงกับระบบใหม่ ({float(old_plan_after):,.2f}) "
+                    f"และไม่ตรงกับยอดที่กำลังบันทึก ({float(after):,.2f}) "
+                    "— แก้ไขไม่ได้ กรุณาแจ้งทีมไอที",
                 )
 
             if new_vendor_doc and (
