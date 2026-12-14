@@ -266,6 +266,15 @@ def test_receive_claim_same_sku_and_close(memory, monkeypatch):
     assert out["dn_billno"] == "7KCDN6912-001"
     assert out["claim"]["status"] == "closed"
     assert float(out["claim"]["lines"][0]["qty_received"]) == 2
+    assert out["receipt_id"]
+    assert out["sticker_lines"] == [
+        {"bcode": "21024441", "qty": 2, "descr": "แบตเตอรี่"}
+    ]
+    assert out["claim"]["receives"][0]["receipt_id"] == out["receipt_id"]
+    putaway_rcpt = memory.get_receipt(out["receipt_id"])
+    assert putaway_rcpt["doc_type"] == "claim_receive"
+    assert putaway_rcpt["status"] == "confirmed"
+    assert putaway_rcpt["pimas_billno"] == "7KCDN6912-001"
 
     detail = service.history_detail_payload(rid)
     by = {ln["bcode"]: ln for ln in detail["lines"]}
@@ -311,11 +320,12 @@ def test_fill_vendor_claim_dn_overlay(memory, monkeypatch):
             "write_enabled": True,
         },
     )
-    service.receive_claim_goods(
+    recv = service.receive_claim_goods(
         cid,
         {"lines": [{"line_no": line_no, "qty": 1, "bcode": "21024441"}]},
         actor="tester",
     )
+    putaway_rid = recv["receipt_id"]
     stamped: dict[str, Any] = {}
 
     def _fake_stamp(conn, **kwargs):
@@ -352,8 +362,13 @@ def test_fill_vendor_claim_dn_overlay(memory, monkeypatch):
     )
     assert out["pimas_billno"] == "DN-VENDOR-88"
     assert out["claim"]["receives"][0]["vendor_dn_no"] == "DN-VENDOR-88"
+    assert out["receipt_id"] == putaway_rid
     assert stamped["dn_billno"] == "7KCDN6912-009"
     assert stamped["vendor_acctno"] == "7SSY"
+    labeled = memory.get_receipt(putaway_rid)
+    assert labeled["vendor_billno"] == "DN-VENDOR-88"
+    assert labeled["pimas_billno"] == "DN-VENDOR-88"
+    assert labeled["kcw_billno"] == "7KCDN6912-009"
     with pytest.raises(HqReceiveError) as e:
         service.fill_vendor_claim_dn(
             cid,
@@ -394,10 +409,92 @@ def test_plan_claim_receive_zero_ap():
     assert not plan_nv["prefix"].startswith("7KCDN")
 
 
+def test_claim_receive_partial_creates_putaway_receipt_per_round(memory, monkeypatch):
+    """Each claim-receive round gets its own barcode/putaway receipt with that round's qty."""
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    line_no = next(ln["line_no"] for ln in old["lines"] if ln["bcode"] == "21024441")
+    monkeypatch.setattr(
+        service,
+        "post_goods_claim",
+        lambda receipt, lines, reason, operator: {
+            "status": "claimed",
+            "dry_run": False,
+            "wn_billno": "7KCWN6912-010",
+            "claim": {"kind": "claim", "is_vat": True, "lines": lines},
+            "source_pimas_billno": BILLNO,
+            "write_enabled": True,
+        },
+    )
+    claimed = service.claim_goods(
+        rid,
+        {"lines": [{"line_no": line_no, "qty": 2}], "reason": "ชำรุด"},
+        actor="tester",
+    )
+    cid = claimed["claim"]["claim_id"]
+    dns = {"n": 0}
+
+    def _post(claim, lines, operator):
+        dns["n"] += 1
+        dn = f"7KCDN6912-01{dns['n']}"
+        return {
+            "status": "received",
+            "dry_run": False,
+            "dn_billno": dn,
+            "receive": {"kind": "claim_receive", "dn_billno": dn, "lines": lines},
+            "wn_billno": "7KCWN6912-010",
+            "write_enabled": True,
+        }
+
+    monkeypatch.setattr(service, "post_claim_receive", _post)
+    first = service.receive_claim_goods(
+        cid,
+        {"lines": [{"line_no": line_no, "qty": 1, "bcode": "21024441"}]},
+        actor="tester",
+    )
+    assert first["sticker_lines"][0]["qty"] == 1
+    assert first["claim"]["status"] == "partial"
+    second = service.receive_claim_goods(
+        cid,
+        {"lines": [{"line_no": line_no, "qty": 1, "bcode": "21024441"}]},
+        actor="tester",
+    )
+    assert second["sticker_lines"][0]["qty"] == 1
+    assert second["claim"]["status"] == "closed"
+    assert first["receipt_id"] != second["receipt_id"]
+    assert len(second["claim"]["receives"]) == 2
+
+    detail = service.history_detail_payload(first["receipt_id"])
+    assert detail["is_claim_receive"] is True
+    assert detail["can_unlock"] is False
+    assert detail["can_return"] is False
+    assert detail["can_claim"] is False
+    assert detail["status_label"] == "รับของเคลม"
+
+    from src.hq_receive import putaway
+
+    stages = {
+        r["receipt_id"]: r["stage"]
+        for r in putaway.queue_payload().get("receipts") or []
+    }
+    assert stages.get(first["receipt_id"]) == "waiting_print"
+    assert stages.get(second["receipt_id"]) == "waiting_print"
+    pending = {
+        r["receipt_id"] for r in service.sticker_pending_payload().get("receipts") or []
+    }
+    assert first["receipt_id"] in pending and second["receipt_id"] in pending
+
+    with pytest.raises(HqReceiveError) as e:
+        service.unlock_receipt(first["receipt_id"], actor="admin", reason="x")
+    assert e.value.code == "claim_receive_locked"
+
+
 def test_ui_mentions_claim_controls():
     html = page(user_name="tester", write_enabled=False, can_unlock=False)
     assert "retModeClaim" in html
     assert "claimRecvDlg" in html
+    assert "claimRecvPrintBc" in html
+    assert "openClaimReceiveStickers" in html
     assert "คืน / เคลม" in html
     assert 'data-qkind="credit_note"' in html
     assert 'data-qkind="claim_open"' in html
@@ -406,5 +503,6 @@ def test_ui_mentions_claim_controls():
     assert "vendor-dn" in html
     assert "data-claim-view" in html
     assert "data-claim-print" in html
+    assert "data-claim-bc" in html
     assert "/print/claim/" in html
     assert "openClaimDocModal" in html

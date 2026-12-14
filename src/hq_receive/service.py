@@ -593,8 +593,11 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
     status = str(receipt.get("status") or "")
     confirmed = status == "confirmed"
     editing = status == "editing"
-    can_return = confirmed and any(
-        float(ln.get("returnable_qty") or 0) > qty_tolerance() for ln in lines
+    claim_recv = db.is_claim_receive_receipt(receipt)
+    can_return = (
+        confirmed
+        and not claim_recv
+        and any(float(ln.get("returnable_qty") or 0) > qty_tolerance() for ln in lines)
     )
     can_claim = can_return
     can_recover = status == "confirming" and not receipt.get("confirmed_at")
@@ -611,10 +614,15 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
         except Exception:  # noqa: BLE001 - detail flags are informational
             tax_matched = False
     # Overlay-only VAT ↔ รอใบกำกับ (no unlock/amend / PARTS9). Revert only if unmatched.
-    can_to_pending_tax = confirmed and is_vat_bill and doc_type == "tax_invoice"
-    can_to_tax_invoice = confirmed and doc_type == "delivery_note" and not tax_matched
+    can_to_pending_tax = (
+        confirmed and not claim_recv and is_vat_bill and doc_type == "tax_invoice"
+    )
+    can_to_tax_invoice = (
+        confirmed and not claim_recv and doc_type == "delivery_note" and not tax_matched
+    )
     # Unlock is the only edit entry for committed bills (admin/exec). After unlock,
     # staff resume key-in and save via amend. Direct can_amend on confirmed is false.
+    # Claim-receive overlay receipts are barcode/putaway only — never unlock/return/claim.
     return {
         "receipt": receipt,
         "lines": lines,
@@ -622,14 +630,19 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
         "returns": returns,
         "claims": claims,
         "can_amend": False,
-        "can_unlock": confirmed and bool(str(receipt.get("pimas_billno") or "").strip()),
-        "can_resume_edit": editing,
-        "can_lock": editing,
+        "can_unlock": (
+            confirmed
+            and not claim_recv
+            and bool(str(receipt.get("pimas_billno") or "").strip())
+        ),
+        "can_resume_edit": editing and not claim_recv,
+        "can_lock": editing and not claim_recv,
         "can_return": can_return,
         "can_claim": can_claim,
         "can_recover": can_recover,
         "can_to_pending_tax": can_to_pending_tax,
         "can_to_tax_invoice": can_to_tax_invoice,
+        "is_claim_receive": claim_recv,
         "tax_invoice_matched": tax_matched,
         "status_label": db.history_display_status(receipt),
         "unlock_reason": receipt.get("unlock_reason"),
@@ -1168,6 +1181,12 @@ def unlock_receipt(receipt_id: str, *, actor: str, reason: str = "") -> dict[str
     """Admin/exec soft-unlock: confirmed → editing (PARTS9 unchanged until amend save)."""
     from src.hq_receive import db_v2
 
+    existing = db.get_receipt(receipt_id)
+    if db.is_claim_receive_receipt(existing):
+        raise HqReceiveError(
+            "claim_receive_locked",
+            "บิลรับของเคลมใช้สำหรับพิมพ์บาร์โค้ดและจัดเก็บเท่านั้น — ปลดล็อกแก้ไขไม่ได้",
+        )
     receipt = db_v2.unlock_receipt(receipt_id, actor=actor, reason=reason)
     return {"receipt": receipt, "unlocked": True}
 
@@ -1821,6 +1840,11 @@ def _build_claim_lines(
 def return_goods(receipt_id: str, body: dict[str, Any], *, actor: str) -> dict[str, Any]:
     """Post-confirm goods return: new KCCN/7KCCN referencing BN; original bill untouched."""
     receipt = db.get_receipt(receipt_id)
+    if db.is_claim_receive_receipt(receipt):
+        raise HqReceiveError(
+            "claim_receive_locked",
+            "บิลรับของเคลมคืนสินค้าจากบิลซื้อเดิมเท่านั้น — ไม่คืนจากรายการรับเคลม",
+        )
     if str(receipt.get("status") or "") != "confirmed":
         raise HqReceiveError("not_confirmed", "คืนสินค้าได้เฉพาะบิลที่ยืนยันรับเข้าแล้ว")
     reason = str(body.get("reason") or "").strip()
@@ -1892,6 +1916,11 @@ def return_goods(receipt_id: str, body: dict[str, Any], *, actor: str) -> dict[s
 def claim_goods(receipt_id: str, body: dict[str, Any], *, actor: str) -> dict[str, Any]:
     """Post-confirm warranty claim: KCWN/7KCWN stock-out (zero AP) + open claim overlay."""
     receipt = db.get_receipt(receipt_id)
+    if db.is_claim_receive_receipt(receipt):
+        raise HqReceiveError(
+            "claim_receive_locked",
+            "บิลรับของเคลมเคลมต่อจากบิลซื้อเดิมเท่านั้น — ไม่เคลมจากรายการรับเคลม",
+        )
     if str(receipt.get("status") or "") != "confirmed":
         raise HqReceiveError("not_confirmed", "เคลมได้เฉพาะบิลที่ยืนยันรับเข้าแล้ว")
     reason = str(body.get("reason") or "").strip()
@@ -1945,10 +1974,91 @@ def claim_goods(receipt_id: str, body: dict[str, Any], *, actor: str) -> dict[st
     }
 
 
+def _create_claim_receive_receipt(
+    claim: dict[str, Any],
+    *,
+    receive_lines: list[dict[str, Any]],
+    dn_billno: str,
+    actor: str,
+) -> dict[str, Any]:
+    """Confirmed overlay receipt for one claim-receive round (barcode + putaway only).
+
+    Stock/AP already posted via KCDN/7KCDN — this row never goes through confirm again.
+    Qty on lines is only this round's received qty (partial claim receive supported).
+    """
+    from datetime import date as date_cls
+
+    dn = str(dn_billno or "").strip()
+    wn = str(claim.get("wn_billno") or "").strip()
+    cid = str(claim.get("claim_id") or "").strip()
+    today = date_cls.today().isoformat()
+    lines: list[dict[str, Any]] = []
+    for ln in receive_lines:
+        qty = round(float(ln.get("qty") or 0), 4)
+        if qty <= 0:
+            continue
+        cost = float(ln.get("unit_cost") or ln.get("cost") or 0)
+        lines.append(
+            {
+                "bcode": str(ln.get("bcode") or "").strip(),
+                "descr": ln.get("descr") or "",
+                "ui": ln.get("ui"),
+                "mtp": ln.get("mtp"),
+                "qty": qty,
+                "bill_qty": qty,
+                "received_qty": qty,
+                "free_qty": 0.0,
+                "quarantine_qty": 0.0,
+                "cost": cost,
+                "unit_cost_4dp": cost,
+                "amount": 0.0,
+                "discount": 0.0,
+                "status": "ok",
+                "iclow_id": ln.get("iclow_id"),
+            }
+        )
+    if not lines:
+        raise HqReceiveError("claim_receive_empty", "ระบุจำนวนที่รับของเคลม")
+    return db.create_receipt(
+        {
+            "status": "confirmed",
+            "vendor_acctno": str(claim.get("vendor_acctno") or "").strip(),
+            "vendor_name": claim.get("vendor_name") or "",
+            "vendor_billno": dn,
+            "vendor_bill_date": today,
+            "receive_date": today,
+            "pay_method": "credit",
+            "receiver": actor,
+            "po_docnos": [],
+            "kcw_billno": dn,
+            "pimas_billno": dn,
+            "subtotal": 0.0,
+            "discount": 0.0,
+            "vat": 0.0,
+            "net": 0.0,
+            "bill_net": 0.0,
+            "lines": lines,
+            "notes": f"claim_receive:{cid} wn={wn}",
+            "doc_type": db.CLAIM_RECEIVE_DOC_TYPE,
+            "doc_no": dn,
+            "doc_date": today,
+            "vat_mode": "non_vat",
+            "calc_mode": "forward",
+            "created_by": actor,
+            "updated_by": actor,
+        }
+    )
+
+
 def receive_claim_goods(
     claim_id: str, body: dict[str, Any], *, actor: str
 ) -> dict[str, Any]:
-    """Mark replacement received against an open claim → KCDN/7KCDN (same SKU, overlay cost)."""
+    """Mark replacement received against an open claim → KCDN/7KCDN (same SKU, overlay cost).
+
+    After a live write, also creates a confirmed overlay receipt for this round so the
+    existing HQ barcode + putaway workflow can print labels and store goods. Print /
+    reprint of that receipt never re-posts stock or claim outstanding.
+    """
     claim = db.get_claim(claim_id)
     status = str(claim.get("status") or "")
     if status in {"canceled", "closed"}:
@@ -2016,23 +2126,54 @@ def receive_claim_goods(
     warnings: list[str] = []
     updated = claim
     dn_billno = result.get("dn_billno") or (result.get("receive") or {}).get("dn_billno")
+    putaway_receipt: dict[str, Any] | None = None
+    sticker_lines: list[dict[str, Any]] = []
     if not result.get("dry_run") and dn_billno:
+        putaway_receipt = _create_claim_receive_receipt(
+            claim,
+            receive_lines=receive_lines,
+            dn_billno=str(dn_billno),
+            actor=actor,
+        )
         updated = db.apply_claim_receive(
             claim_id,
             line_qtys=line_qtys,
             dn_billno=str(dn_billno),
             actor=actor,
+            receipt_id=str(putaway_receipt.get("receipt_id") or ""),
         )
+        sticker_lines = [
+            {
+                "bcode": ln.get("bcode"),
+                "qty": int(round(line_sticker_qty(ln))),
+                "descr": ln.get("descr") or "",
+            }
+            for ln in putaway_receipt.get("lines") or []
+            if str(ln.get("bcode") or "").strip() and line_sticker_qty(ln) > 0
+        ]
+        sticker_lines = [ln for ln in sticker_lines if ln["qty"] > 0]
         warnings.append(f"รับของเคลมแล้ว · {dn_billno}")
     elif result.get("dry_run"):
         warnings.append(
             "Dry-run: จะสร้างบิลรับของเคลม "
             + str(((result.get("receive") or {}).get("prefix") or "") + "…")
         )
+        sticker_lines = [
+            {
+                "bcode": ln.get("bcode"),
+                "qty": int(round(float(ln.get("qty") or 0))),
+                "descr": ln.get("descr") or "",
+            }
+            for ln in receive_lines
+            if str(ln.get("bcode") or "").strip() and float(ln.get("qty") or 0) > 0
+        ]
     return {
         "claim": updated,
         "write": result,
         "dn_billno": dn_billno,
+        "receipt_id": (putaway_receipt or {}).get("receipt_id"),
+        "receipt": putaway_receipt,
+        "sticker_lines": sticker_lines,
         "write_enabled": get_hq_receive_settings().write_enabled,
         "warnings": warnings,
     }
@@ -2123,11 +2264,22 @@ def fill_vendor_claim_dn(
         vendor_dn_date=vendor_dn_date,
         actor=actor,
     )
+    # Keep barcode/putaway overlay receipt labels in sync with the vendor DN (display only).
+    linked_rid = str(hit.get("receipt_id") or "").strip()
+    if linked_rid:
+        db.sync_claim_receive_vendor_labels(
+            linked_rid,
+            vendor_dn_no=note,
+            vendor_dn_date=vendor_dn_date,
+            pimas_billno=str(pimas_billno or note),
+            actor=actor,
+        )
     return {
         "claim": saved,
         "dn_billno": internal,
         "vendor_dn_no": note,
         "pimas_billno": pimas_billno,
+        "receipt_id": linked_rid or None,
         "write_enabled": settings.write_enabled,
         "parts9_updated": bool(settings.write_enabled),
     }
