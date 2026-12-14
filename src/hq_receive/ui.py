@@ -939,8 +939,13 @@ function queueActionButtonsHtml(it){
     return view;
   }
   if(kind === 'claim_dn'){
-    const rid = (it.payload||{}).receipt_id;
-    const bc = rid ? `<button type="button" class="ghost" data-claim-bc="${esc(rid)}">บาร์โค้ด</button>` : '';
+    const p = it.payload||{};
+    const rid = p.receipt_id || '';
+    const claimId = p.claim_id || String(it.id||'').split(':')[0] || '';
+    const dn = p.dn_billno || '';
+    const bc = (rid || (claimId && dn))
+      ? `<button type="button" class="ghost" data-claim-bc="${esc(rid)}" data-claim-id="${esc(claimId)}" data-claim-dn="${esc(dn)}">พิมพ์บาร์โค้ด</button>`
+      : '';
     return open
       ? `${bc}<button type="button" data-q-manage>กรอกเลข DN</button>`
       : (bc || `<span class="meta">—</span>`);
@@ -1000,15 +1005,33 @@ function queueExpandPanelHtml(it){
     <div class="bar"><button type="button" class="ghost" data-resolve>${label}</button></div>
   </div>`;
 }
-async function openClaimReceiveStickers(receiptId, billno, lines){
-  const rid = String(receiptId || '').trim();
-  if(!rid) throw new Error('ไม่พบรายการรับของเคลมสำหรับพิมพ์บาร์โค้ด');
+async function openClaimReceiveStickers(receiptId, billno, lines, claimId, dnBillno){
+  let rid = String(receiptId || '').trim();
+  const cid = String(claimId || '').trim();
+  const dn = String(dnBillno || billno || '').trim();
   let src = (lines || []).filter(ln => Number(ln.qty) > 0).map(ln => ({
     bcode: ln.bcode,
     qty: Math.max(0, Math.round(Number(ln.qty)||0)),
     descr: ln.descr || '',
     selected: true,
   }));
+  let bill = billno || dn || null;
+  /* Legacy receives (ก่อน deploy) อาจยังไม่มี overlay receipt_id — สร้าง/ผูกตอนกดพิมพ์ */
+  if(!rid && cid && dn){
+    const ensured = await api('/claims/' + encodeURIComponent(cid) + '/ensure-barcode', {
+      method:'POST', body: JSON.stringify({ dn_billno: dn }),
+    });
+    rid = String(ensured.receipt_id || '').trim();
+    bill = ensured.dn_billno || dn;
+    if(!src.length){
+      src = (ensured.sticker_lines || []).filter(ln => Number(ln.qty) > 0).map(ln => ({
+        bcode: ln.bcode, qty: Math.max(0, Math.round(Number(ln.qty)||0)),
+        descr: ln.descr || '', selected: true,
+      }));
+    }
+    await loadStatusBar().catch(()=>{});
+  }
+  if(!rid) throw new Error('ไม่พบรายการรับของเคลมสำหรับพิมพ์บาร์โค้ด');
   if(!src.length){
     const full = await api('/receipts/' + encodeURIComponent(rid));
     src = (full.lines||[]).filter(ln => ln.status !== 'hold' && Number(ln.received_qty != null ? ln.received_qty : ln.qty || 0) > 0)
@@ -1019,15 +1042,23 @@ async function openClaimReceiveStickers(receiptId, billno, lines){
       .filter(ln => Number(ln.qty) > 0);
   }
   state.stickerPendingSel = [];
-  setStickerSource(src, rid, billno || null);
+  setStickerSource(src, rid, bill || null);
   setTab('stickers');
   showBanner('เลือกรายการรับของเคลมแล้ว — ปรับจำนวนแล้วกดพิมพ์ได้ (หรือพิมพ์ภายหลังที่รอพิมพ์)');
 }
 function wireClaimBarcodeBtns(root){
-  root.querySelectorAll('[data-claim-bc]').forEach(btn => {
+  root.querySelectorAll('[data-claim-bc], [data-claim-dn]').forEach(btn => {
+    if(btn._claimBcWired) return;
+    btn._claimBcWired = true;
     btn.onclick = (e)=>{
       e.stopPropagation();
-      openClaimReceiveStickers(btn.getAttribute('data-claim-bc')).catch(err => showBanner(err.message||String(err), true));
+      openClaimReceiveStickers(
+        btn.getAttribute('data-claim-bc'),
+        btn.getAttribute('data-claim-dn'),
+        null,
+        btn.getAttribute('data-claim-id'),
+        btn.getAttribute('data-claim-dn'),
+      ).catch(err => showBanner(err.message||String(err), true));
     };
   });
 }
@@ -3562,8 +3593,8 @@ function renderReturnHistory(returns, claims){
       const row = document.createElement('div');
       row.className = 'row';
       row.style.marginTop = '4px';
-      const bcBtns = recs.filter(r => r.receipt_id).map(r =>
-        `<button type="button" class="ghost" data-claim-bc="${esc(r.receipt_id)}">บาร์โค้ด ${esc(r.dn_billno||'')}</button>`
+      const bcBtns = recs.map(r =>
+        `<button type="button" class="ghost" data-claim-bc="${esc(r.receipt_id||'')}" data-claim-id="${esc(c.claim_id||'')}" data-claim-dn="${esc(r.dn_billno||'')}">พิมพ์บาร์โค้ด ${esc(r.dn_billno||'')}</button>`
       ).join('');
       row.innerHTML = `<div style="flex:1"><strong>${esc(c.wn_billno||'-')}</strong>
         <div class="meta">${esc(st)} · ค้างรับ ${histQty(openQty)} · ${c.reason ? esc(c.reason) : '-'}${dnBits ? ' · DN ' + dnBits : ''}</div>

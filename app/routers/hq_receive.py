@@ -34,6 +34,7 @@ from src.hq_receive.service import (
     credit_note_detail_payload,
     credit_notes_payload,
     discrepancies_payload,
+    ensure_claim_receive_barcode_receipt,
     extract_invoice,
     fill_vendor_claim_dn,
     fill_vendor_credit_note,
@@ -198,6 +199,12 @@ class VendorDnBody(BaseModel):
     dn_billno: str = ""
     vendor_dn_no: str = ""
     vendor_dn_date: str | None = None
+
+
+class ClaimBarcodeEnsureBody(BaseModel):
+    """Create/link overlay receipt for a past claim-receive round (barcode only)."""
+
+    dn_billno: str = ""
 
 
 class ProductBody(BaseModel):
@@ -765,6 +772,28 @@ def api_claim_vendor_dn(request: Request, claim_id: str, body: VendorDnBody):
             dn_billno=body.dn_billno,
             vendor_dn_no=body.vendor_dn_no,
             vendor_dn_date=body.vendor_dn_date,
+            actor=_actor(ident),
+        )
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/claims/{claim_id}/ensure-barcode")
+def api_claim_ensure_barcode(
+    request: Request, claim_id: str, body: ClaimBarcodeEnsureBody
+):
+    """Ensure overlay receipt for one claim-receive round (print/putaway only).
+
+    Safe for receives that predate the barcode feature: creates/links a
+    ``claim_receive`` receipt without re-posting stock or claim outstanding.
+    """
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return ensure_claim_receive_barcode_receipt(
+            claim_id,
+            dn_billno=body.dn_billno,
             actor=_actor(ident),
         )
     except Exception as exc:
