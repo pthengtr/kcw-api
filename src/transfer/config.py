@@ -87,8 +87,9 @@ class TransferSettings(BaseSettings):
         default="ODBC Driver 18 for SQL Server", validation_alias="POS_MSSQL_DRIVER"
     )
     # TSC barcode sticker printers on the shop LAN (raw TSPL :9100).
+    # Empty model/host → reuse STOCK_CHECK_STICKER_* (same branch printer as เช็คสต็อก).
     transfer_sticker_printer_model: str = Field(
-        default="te310", validation_alias="TRANSFER_STICKER_PRINTER_MODEL"
+        default="", validation_alias="TRANSFER_STICKER_PRINTER_MODEL"
     )
     transfer_sticker_printer_host: str = Field(
         default="", validation_alias="TRANSFER_STICKER_PRINTER_HOST"
