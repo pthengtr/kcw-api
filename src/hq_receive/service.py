@@ -1337,7 +1337,9 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
     ]
     new_pimas = str(result.get("pimas_billno") or old.get("pimas_billno") or "").strip()
     old_pimas = str(result.get("old_pimas_billno") or old.get("pimas_billno") or "").strip()
-    renamed = bool(result.get("vendor_billno_renamed")) and bool(old_pimas) and old_pimas != new_pimas
+    identity_changed = bool(old_pimas) and bool(new_pimas) and old_pimas != new_pimas
+    renamed = bool(result.get("vendor_billno_renamed")) and identity_changed
+    healed = bool(result.get("pimas_billno_healed")) and identity_changed
     audit = {
         "pimas_billno": new_pimas,
         "reason": reason,
@@ -1354,9 +1356,10 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
             "po_changes": result.get("po_changes"),
             "sticker_changes": sticker_changes,
             "warnings": result.get("warnings"),
-            "old_pimas_billno": old_pimas if renamed else None,
+            "old_pimas_billno": old_pimas if identity_changed else None,
             "pimas_billno": new_pimas,
             "vendor_billno_renamed": renamed,
+            "pimas_billno_healed": healed,
         },
         "sticker_increase": any(c["new_qty"] > c["old_qty"] for c in sticker_changes),
     }
@@ -1371,7 +1374,8 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
         rid, body=persist_body,
         lines=lines, audit=audit, actor=actor, billno=new_pimas,
     )
-    if renamed:
+    # Retarget claim/CN source refs when PARTS9 BILLNO changed or overlay BN* was healed.
+    if identity_changed:
         try:
             db.retarget_source_pimas_billno(old_pimas, new_pimas)
         except Exception:

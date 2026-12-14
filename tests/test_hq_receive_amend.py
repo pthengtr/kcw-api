@@ -246,6 +246,48 @@ def test_amend_renames_truncated_vendor_billno_identity(memory, monkeypatch):
     assert not conn.sql("UPDATE dbo.ICMAS SET")
 
 
+def test_amend_heals_stale_bn_after_parts9_vendor_rename(memory, monkeypatch):
+    """Ticket 7SRI / KBN691200310: overlay pimas_billno still BN* after PARTS9 → vendor.
+
+    Amend must find the row by vendor BILLNO (or REMARKS KBN), heal overlay identity,
+    and rewrite money in place — no second stock / AP / tax post.
+    """
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    old = {
+        **old,
+        "pimas_billno": "BN691200310",
+        "kcw_billno": "KBN691200310",
+        "vendor_billno": "0IS69120103",
+        "vendor_acctno": "7SRI",
+    }
+    memory._MEMORY[old["receipt_id"]] = old
+    conn = _conn_for(
+        old,
+        BILLNO="0IS69120103",
+        NOTENO="",
+        ACCTNO="7SRI",
+        REMARKS="KBN691200310 04/12/69",
+    )
+    conn.iclow[55]["RCVDNO"] = "0IS69120103"
+    _wire_writer(monkeypatch, conn)
+
+    new = _new_receipt(old, line_total=250.0)
+    new["vendor_billno"] = "0IS69120103"
+    out = receive_amend.amend_vendor_receive(old, new, operator="t")
+    assert out["status"] == "amended"
+    assert out["pimas_billno_healed"] is True
+    assert out["vendor_billno_renamed"] is False
+    assert out["old_pimas_billno"] == "BN691200310"
+    assert out["pimas_billno"] == "0IS69120103"
+    assert out["kcw_billno"] == "KBN691200310"
+    assert conn.pimas["BILLNO"] == "0IS69120103"
+    # No BILLNO rename on PARTS9 (already vendor invoice).
+    assert getattr(conn, "pidet_renames", []) == []
+    assert out["po_changes"] == []
+    assert out["stock_changes"] == []
+
+
 def test_amend_renames_when_vendor_invoice_starts_with_bn(memory, monkeypatch):
     """Real supplier invoices that start with BN are still new-shape (KBN ≠ PARTS9)."""
     _enabled(monkeypatch)
@@ -507,8 +549,27 @@ class FakeConn:
                     n += 1
             return _Res([], rowcount=n)
         if "FROM dbo.PIMAS" in sql and "AS PAID" in sql:
-            return _Res([self.pimas] if self.pimas else [])
+            if not self.pimas:
+                return _Res([])
+            cur = str(self.pimas.get("BILLNO") or "").strip()
+            if "REMARKS" in sql and "LIKE" in sql:
+                pfx = str(params.get("pfx") or "").rstrip("%")
+                remarks = str(self.pimas.get("REMARKS") or "")
+                if pfx and remarks.upper().startswith(pfx.upper()):
+                    if params.get("a") and str(self.pimas.get("ACCTNO") or "").strip() != params["a"]:
+                        return _Res([])
+                    return _Res([self.pimas])
+                return _Res([])
+            want = str(params.get("bn") or "").strip()
+            if want and cur != want:
+                return _Res([])
+            if params.get("a") and str(self.pimas.get("ACCTNO") or "").strip() != params["a"]:
+                return _Res([])
+            return _Res([self.pimas])
         if "FROM dbo.PIDET" in sql:
+            want = str(params.get("bn") or "").strip()
+            if want and want != str(self.pimas.get("BILLNO") or "").strip():
+                return _Res([])
             return _Res(self.pidet)
         if "FROM dbo.PIMAS" in sql and "<> :bn" in sql:
             return _Res([])
