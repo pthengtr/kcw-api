@@ -161,8 +161,18 @@ def test_rounding_adjust_only_within_satang_limit():
     fixed = calc_payload({**base, "bill_net": 688.51, "accept_rounding": True})
     assert fixed["net"] == 688.51 and fixed["net_adjust"] == 0.01
     assert round(fixed["beforetax"] + fixed["vat"], 2) == fixed["net"]
+    # Within 1.00 baht (e.g. D-O-261200473-style 0.30 satang gap)
+    mid = calc_payload({**base, "bill_net": 688.80, "accept_rounding": True})
+    assert mid["net"] == 688.80 and mid["net_adjust"] == 0.30
+    assert round(mid["beforetax"] + mid["vat"], 2) == mid["net"]
+    # Exactly at the 1.00 limit
+    at_limit = calc_payload({**base, "bill_net": 689.50, "accept_rounding": True})
+    assert at_limit["net"] == 689.50 and at_limit["net_adjust"] == 1.00
+    # Over 1.00 still blocked
     far = calc_payload({**base, "bill_net": 700.0, "accept_rounding": True})
     assert far["net"] == 688.5 and far["net_adjust"] == 0.0 and far["bill_net_diff"] == 11.5
+    over = calc_payload({**base, "bill_net": 689.51, "accept_rounding": True})
+    assert over["net"] == 688.5 and over["net_adjust"] == 0.0 and over["bill_net_diff"] == 1.01
 
 
 def test_legacy_lines_still_follow_seven_tyi_totals():

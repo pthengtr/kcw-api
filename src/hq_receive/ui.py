@@ -2334,7 +2334,7 @@ async function runCalc(){
   const picked = selectedLines();
   if(!picked.length){
     applyCalc({lines:[], subtotal_bill:0, discount_bill:0, beforetax:0, vat:0, net:0, net_adjust:0,
-      bill_net: rawNum(el('billNet').value), bill_net_diff:null, max_net_adjust:0.1});
+      bill_net: rawNum(el('billNet').value), bill_net_diff:null, max_net_adjust:1.0});
     return lastCalc;
   }
   const seq = ++calcSeq;
@@ -2391,7 +2391,7 @@ function netState(res){
   if(!res || res.bill_net == null) return {kind:'empty'};
   const diff = Number(res.bill_net_diff);
   if(Math.abs(diff) < 0.005) return {kind:'ok', diff:0};
-  const max = Number(res.max_net_adjust || 0.1);
+  const max = Number(res.max_net_adjust || 1.0);
   return {kind: Math.abs(diff) <= max + 1e-9 ? 'rounding' : 'mismatch', diff};
 }
 function renderNetCheck(res){
