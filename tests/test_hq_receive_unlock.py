@@ -99,6 +99,18 @@ def test_unlock_lock_roundtrip(memory):
     assert memory.get_receipt(rid)["status"] == "confirmed"
 
 
+def test_unlock_idempotent_when_already_editing(memory):
+    """Re-click unlock while editing must not fail — resume key-in instead."""
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    service.unlock_receipt(rid, actor="boss", reason="ครั้งแรก")
+    again = service.unlock_receipt(rid, actor="boss", reason="ครั้งสอง")
+    assert again["unlocked"] is True
+    row = memory.get_receipt(rid)
+    assert row["status"] == "editing"
+    assert row["unlock_reason"] == "ครั้งสอง"
+
+
 def test_unlock_maps_status_check_violation(monkeypatch):
     """Missing 'editing' in hq_receive_receipts_status_check → migration_missing."""
     rid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"

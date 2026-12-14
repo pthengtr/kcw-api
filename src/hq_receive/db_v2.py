@@ -5,6 +5,7 @@
 # ---------------------------------------------------------------------------
 from __future__ import annotations
 
+import logging
 import re
 import uuid as _uuid
 from typing import Any
@@ -20,6 +21,8 @@ from src.hq_receive.db import (
     get_hq_receive_supabase_client,
 )
 from src.hq_receive.guards import HqReceiveError
+
+logger = logging.getLogger(__name__)
 
 
 def _require_supabase_active(*, receipt_id: str | None = None) -> bool:
@@ -1117,13 +1120,30 @@ def assert_amendment_log_ready() -> None:
         ) from exc
 
 
+def _receipt_with_lines(row: dict[str, Any], *, rid: str) -> dict[str, Any]:
+    """Attach line rows for memory or Supabase receipt payloads."""
+    out = dict(row)
+    if rid in _MEMORY or _use_memory():
+        out["lines"] = list(row.get("lines") or [])
+        return out
+    client = get_hq_receive_supabase_client()
+    out["lines"] = _rows(
+        _table(client, "lines").select("*").eq("receipt_id", rid).order("line_no").execute()
+    )
+    return out
+
+
 def unlock_receipt(
     receipt_id: str,
     *,
     actor: str,
     reason: str = "",
 ) -> dict[str, Any]:
-    """Atomically move confirmed → editing (soft unlock for key-in amend)."""
+    """Atomically move confirmed → editing (soft unlock for key-in amend).
+
+    Idempotent when already ``editing`` so admin/exec can re-open key-in without
+    getting ``not_unlockable`` after a prior unlock (or a stuck unlock UI).
+    """
     rid = str(receipt_id or "").strip()
     _require_supabase_active(receipt_id=rid)
     reason_s = (reason or "").strip()[:200]
@@ -1139,10 +1159,21 @@ def unlock_receipt(
         row = _MEMORY.get(rid)
         if not row:
             raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
-        if row.get("status") != "confirmed":
+        status = str(row.get("status") or "")
+        if status == "editing":
+            # Already unlocked — refresh reason if provided, keep editing.
+            if reason_s:
+                row["unlock_reason"] = reason_s
+                row["unlocked_by"] = (actor or "")[:80]
+                row["unlocked_at"] = row.get("unlocked_at") or _now()
+                row["updated_by"] = actor
+                row["updated_at"] = _now()
+                _MEMORY[rid] = row
+            return _receipt_with_lines(row, rid=rid)
+        if status != "confirmed":
             raise HqReceiveError(
                 "not_unlockable",
-                "ปลดล็อกได้เฉพาะบิลที่ยืนยันรับเข้าแล้ว",
+                _unlock_status_message(status),
             )
         if not str(row.get("pimas_billno") or "").strip():
             raise HqReceiveError("missing_billno", "บิลนี้ไม่มีเลขที่บิลในระบบเก่า — ปลดล็อกไม่ได้")
@@ -1155,10 +1186,30 @@ def unlock_receipt(
     )
     if not existing:
         raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
-    if existing.get("status") != "confirmed":
+    status = str(existing.get("status") or "")
+    if status == "editing":
+        if reason_s:
+            refreshed = _first(
+                _table(client, "receipts")
+                .update(
+                    {
+                        "unlock_reason": reason_s,
+                        "unlocked_by": (actor or "")[:80],
+                        "updated_by": actor,
+                        "updated_at": _now(),
+                    }
+                )
+                .eq("receipt_id", rid)
+                .eq("status", "editing")
+                .execute()
+            )
+            if refreshed:
+                existing = refreshed
+        return _receipt_with_lines(existing, rid=rid)
+    if status != "confirmed":
         raise HqReceiveError(
             "not_unlockable",
-            "ปลดล็อกได้เฉพาะบิลที่ยืนยันรับเข้าแล้ว",
+            _unlock_status_message(status),
         )
     if not str(existing.get("pimas_billno") or "").strip():
         raise HqReceiveError("missing_billno", "บิลนี้ไม่มีเลขที่บิลในระบบเก่า — ปลดล็อกไม่ได้")
@@ -1185,11 +1236,27 @@ def unlock_receipt(
             ) from exc
         raise
     if not updated:
+        # Race: another session unlocked or claimed — re-read and allow editing.
+        again = _first(
+            _table(client, "receipts").select("*").eq("receipt_id", rid).limit(1).execute()
+        )
+        if again and str(again.get("status") or "") == "editing":
+            return _receipt_with_lines(again, rid=rid)
         raise HqReceiveError("not_unlockable", "บิลนี้กำลังถูกแก้ไขอยู่ — ลองใหม่ภายหลัง")
-    updated["lines"] = _rows(
-        _table(client, "lines").select("*").eq("receipt_id", rid).order("line_no").execute()
-    )
-    return updated
+    return _receipt_with_lines(updated, rid=rid)
+
+
+def _unlock_status_message(status: str) -> str:
+    if status == "confirming":
+        return (
+            "บิลนี้กำลังบันทึกการแก้ไขอยู่ หรือค้างสถานะหลังบันทึกไม่สำเร็จ — "
+            "รอสักครู่แล้วลองใหม่ หรือแจ้งทีมไอที (ห้ามรับเข้าซ้ำ)"
+        )
+    if status == "canceled":
+        return "บิลนี้ถูกยกเลิกแล้ว — ปลดล็อกไม่ได้"
+    if status == "draft":
+        return "บิลร่างแก้ได้ในหน้าคีย์สินค้า โดยไม่ต้องปลดล็อก"
+    return "ปลดล็อกได้เฉพาะบิลที่ยืนยันรับเข้าแล้ว"
 
 
 def lock_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
@@ -1231,6 +1298,30 @@ def lock_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
     return updated
 
 
+def amend_refused_message(status: str, *, has_confirmed_at: bool = False) -> str:
+    """Human message when amend is refused because overlay status is not ``editing``."""
+    if status == "confirmed":
+        return (
+            "แก้ไขบิลได้เมื่อปลดล็อกแล้วเท่านั้น — ให้ admin/exec ปลดล็อกก่อน "
+            "(บิลร่างให้แก้ในหน้าคีย์สินค้า)"
+        )
+    if status == "confirming" and has_confirmed_at:
+        return (
+            "บิลนี้กำลังบันทึกการแก้ไขอยู่ หรือค้างหลังบันทึกไม่สำเร็จ — "
+            "รอสักครู่แล้วลองใหม่ หรือแจ้งทีมไอที (ห้ามรับเข้า/ปลดล็อกซ้ำตอนนี้)"
+        )
+    if status == "confirming":
+        return "บิลนี้กำลังยืนยันรับเข้าอยู่ — รอให้เสร็จก่อนแล้วค่อยแก้ไข"
+    if status == "canceled":
+        return "บิลนี้ถูกยกเลิกแล้ว แก้ไขไม่ได้"
+    if status == "draft":
+        return "บิลร่างให้แก้ในหน้าคีย์สินค้า แล้วกดยืนยันรับเข้า (ไม่ใช้บันทึกการแก้ไข)"
+    return (
+        "แก้ไขบิลได้เมื่อปลดล็อกแล้วเท่านั้น — ให้ admin/exec ปลดล็อกก่อน "
+        "(บิลร่างให้แก้ในหน้าคีย์สินค้า)"
+    )
+
+
 def claim_amend(receipt_id: str, *, actor: str) -> dict[str, Any]:
     """Atomically move editing → confirming so two edits cannot overlap.
 
@@ -1245,7 +1336,10 @@ def claim_amend(receipt_id: str, *, actor: str) -> dict[str, Any]:
         if row.get("status") != "editing":
             raise HqReceiveError(
                 "not_amendable",
-                "แก้ไขบิลได้เมื่อปลดล็อกแล้วเท่านั้น — ให้ admin/exec ปลดล็อกก่อน",
+                amend_refused_message(
+                    str(row.get("status") or ""),
+                    has_confirmed_at=bool(row.get("confirmed_at")),
+                ),
             )
         row["status"] = "confirming"
         row["updated_by"] = actor
@@ -1261,19 +1355,31 @@ def claim_amend(receipt_id: str, *, actor: str) -> dict[str, Any]:
         .execute()
     )
     if not updated:
+        existing = _first(
+            _table(client, "receipts")
+            .select("status,confirmed_at")
+            .eq("receipt_id", rid)
+            .limit(1)
+            .execute()
+        )
+        st = str((existing or {}).get("status") or "")
         raise HqReceiveError(
             "not_amendable",
-            "แก้ไขบิลได้เมื่อปลดล็อกแล้วเท่านั้น — ให้ admin/exec ปลดล็อกก่อน หรือบิลกำลังถูกแก้ไขอยู่",
+            amend_refused_message(
+                st, has_confirmed_at=bool((existing or {}).get("confirmed_at"))
+            ),
         )
     return updated
 
 
 def release_amend_claim(receipt_id: str, *, actor: str) -> None:
     """Back to editing after an edit that failed *before* PARTS9 changed."""
+    import logging
+
     rid = str(receipt_id or "").strip()
-    if rid in _MEMORY:
-        row = _MEMORY[rid]
-        if row.get("status") == "confirming":
+    if rid in _MEMORY or _use_memory():
+        row = _MEMORY.get(rid)
+        if row and row.get("status") == "confirming":
             row["status"] = "editing"
             row["updated_by"] = actor
             row["updated_at"] = _now()
@@ -1284,7 +1390,9 @@ def release_amend_claim(receipt_id: str, *, actor: str) -> None:
             {"status": "editing", "updated_by": actor, "updated_at": _now()}
         ).eq("receipt_id", rid).eq("status", "confirming").execute()
     except Exception:
-        pass
+        logger.exception(
+            "release_amend_claim failed for receipt %s — may stay confirming", rid
+        )
 
 
 def _missing_column_name(exc: BaseException) -> str | None:
