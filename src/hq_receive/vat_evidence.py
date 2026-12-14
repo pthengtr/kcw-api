@@ -165,8 +165,9 @@ def rekey_vat_evidence_after_amend(
         return moved
     except Exception:
         logger.warning(
-            "vat evidence rekey failed for bill %s (%s → %s)",
-            bill_no,
+            "vat evidence rekey failed for bill %s→%s (%s → %s)",
+            old_bill,
+            new_bill,
             old_key,
             new_key,
             exc_info=True,
