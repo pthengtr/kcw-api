@@ -75,8 +75,9 @@ Ship (SIMAS) and receive (PIMAS) bills set `ACCTNO`/`ACCTNAME` from APMAS like m
 - **เสร็จสิ้น (Done) tab** lists `received` orders (prepared qty has been received, including a short ship). Done rows show **วันขอ** + **วันรับ** (`last_received_at`) and sort by **วันรับ** (newest first). A later shortage is a new request when PARTS9 opens another ICLOW row.
 
 ```env
-TRANSFER_STICKER_PRINTER_MODEL=te310   # or ttp244pro; both 2-across 50×35 + invert BITMAP
-TRANSFER_STICKER_PRINTER_HOST=192.168.1.50
+# Leave MODEL/HOST empty to reuse STOCK_CHECK_STICKER_* (same printer as เช็คสต็อก).
+TRANSFER_STICKER_PRINTER_MODEL=        # optional override: te310 | ttp244pro
+TRANSFER_STICKER_PRINTER_HOST=         # optional override LAN IP
 TRANSFER_STICKER_PRINTER_PORT=9100
 ```
 

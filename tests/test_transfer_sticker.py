@@ -542,6 +542,10 @@ def test_transfer_resolve_printer_reuses_stock_check(monkeypatch):
     import src.transfer.config as xfer_cfg
     from types import SimpleNamespace
 
+    # Empty TRANSFER_* model/host must fall through to STOCK_CHECK_STICKER_*
+    # (default transfer model used to be te310 and blocked SYP 244 Pro).
+    assert xfer_cfg.TransferSettings.model_fields["transfer_sticker_printer_model"].default == ""
+
     fake = SimpleNamespace(
         transfer_sticker_printer_model="",
         transfer_sticker_printer_host="",
