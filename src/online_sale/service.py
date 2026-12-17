@@ -8,7 +8,11 @@ from src.online_sale import drafts as draft_store
 from src.online_sale import parts9
 from src.online_sale.config import get_online_sale_settings
 from src.online_sale.errors import OnlineSaleError
-from src.online_sale.bill_sheets import get_bill_sheet_reason, save_bill_sheet
+from src.online_sale.bill_sheets import (
+    get_bill_cancellation,
+    get_bill_sheet_reason,
+    save_bill_sheet,
+)
 from src.online_sale.issuers import resolve_print_issuer, save_doc_issuer
 from src.online_sale.sheets.cntad import render_cntad_sheet
 from src.online_sale.sheets.pick import render_pick_sheet
@@ -609,6 +613,11 @@ def print_cntad_html(billno: str, *, reason: str = "") -> str:
     bill = parts9.load_bill(billno)
     if bill["kind"] != "cntad":
         raise OnlineSaleError("bill", "พิมพ์ใบลดหนี้ได้จาก CNTAD เท่านั้น")
+    if bill.get("canceled"):
+        recorded = get_bill_cancellation(bill["billno"]) or {}
+        bill["cancel_reason"] = recorded.get("reason") or ""
+        bill["canceled_by"] = recorded.get("canceled_by") or ""
+        bill["canceled_at"] = recorded.get("canceled_at") or ""
     enriched, original = _enrich_cntad_for_print(bill, reason=reason)
     reason_text = str(enriched.get("reason") or "").strip()
     html = render_cntad_sheet(enriched, original=original, reason=reason_text)

@@ -136,14 +136,31 @@ def render_cntad_sheet(bill: dict, *, original: dict | None = None, reason: str 
             _signature("ผู้รับเอกสาร"),
         )
     )
+    canceled = bool(bill.get("canceled"))
+    watermark = "<div class='void'>ยกเลิก</div>" if canceled else ""
+    cancel_note = ""
+    if canceled:
+        bits = ["เอกสารนี้ถูกยกเลิก"]
+        cancel_reason = str(bill.get("cancel_reason") or "").strip()
+        cancel_by = str(bill.get("canceled_by") or "").strip()
+        cancel_at = str(bill.get("canceled_at") or "").strip()
+        if cancel_reason:
+            bits.append(f"เหตุผล: {cancel_reason}")
+        if cancel_by:
+            bits.append(f"ผู้ดำเนินการ: {cancel_by}")
+        if cancel_at:
+            bits.append(f"วันเวลา: {cancel_at}")
+        cancel_note = f"<p class='void-note'>{esc(' · '.join(bits))}</p>"
     return f"""<!doctype html>
 <html lang="th"><head><meta charset="utf-8">
 <title></title>
 <style>{CSS}</style></head><body>
 <div class="rcp">
+  {watermark}
   <div class="co">{esc(COMPANY['name'])}</div>
   <div class="addr">{esc(COMPANY['address'])}<br>{esc(COMPANY['phone'])}<br>{esc(COMPANY['tax'])}</div>
   <div class="title">ใบลดหนี้/ใบกำกับภาษี</div>
+  {cancel_note}
   <div class="meta">{left}{right}</div>
   <table>
     <thead><tr>

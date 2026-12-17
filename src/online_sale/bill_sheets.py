@@ -89,6 +89,37 @@ def get_bill_sheet_reason(billno: str) -> str:
     return reason_from_sheet_html(str(row[1] or ""))
 
 
+def get_bill_cancellation(billno: str) -> dict[str, Any] | None:
+    """Return the recorded cancel reason, operator, and time for one bill."""
+    exact = (billno or "").strip().upper()
+    if not exact:
+        return None
+    try:
+        engine = get_engine()
+        with engine.connect() as conn:
+            row = conn.exec_driver_sql(
+                """
+                select billno, reason, canceled_by, canceled_at
+                from online_sale.bill_cancellations
+                where billno = %s
+                """,
+                (exact,),
+            ).fetchone()
+    except Exception:
+        return None
+    if not row:
+        return None
+    canceled_at = row[3]
+    if hasattr(canceled_at, "isoformat"):
+        canceled_at = canceled_at.isoformat()
+    return {
+        "billno": row[0],
+        "reason": row[1] or "",
+        "canceled_by": row[2] or "",
+        "canceled_at": str(canceled_at or ""),
+    }
+
+
 def get_bill_sheet(billno: str) -> dict[str, Any] | None:
     exact = (billno or "").strip().upper()
     if not exact:

@@ -527,6 +527,46 @@ def test_staff_roster_and_cntad_signers():
     # Single money summary — no duplicate totals_block.
     assert html.count("รวมยอดลดหนี้ (รวม VAT)") == 1
     assert "ยอดก่อน VAT" not in html
+    assert "class='void'>ยกเลิก" not in html
+
+    cancelled = render_cntad_sheet(
+        {
+            "billno": "CNTAD6911-013",
+            "bill_date": "2026-11-16",
+            "sale": "เมย์",
+            "acctname": "ลูกค้า",
+            "customer_name": "คุณลูกค้าทั่วไป LAZADA (KC INDUSTRY)",
+            "tad_billno": "TAD6911-430",
+            "tad_bill_date": "2026-11-16",
+            "platform": "lazada",
+            "shop_name": "KC INDUSTRY",
+            "order_id": "29231405001330",
+            "reason": "คืนสินค้า",
+            "canceled": True,
+            "cancel_reason": "เอกสารซ้ำและอ้างอิงบิลขายผิด",
+            "canceled_by": "นฤมล วิทยผโลทัย (ผึ้ง)",
+            "canceled_at": "2026-12-17T08:40:00+07:00",
+            "lines": [
+                {
+                    "bcode": "12010875",
+                    "detail": "หัวหมูคลัช",
+                    "qty": -1,
+                    "ui": "ชุด",
+                    "price": 16650,
+                    "amount": -16650,
+                }
+            ],
+            "beforetax": -15560.75,
+            "tax": -1089.25,
+            "aftertax": -16650,
+        }
+    )
+    assert "class='void'>ยกเลิก" in cancelled
+    assert "เอกสารนี้ถูกยกเลิก" in cancelled
+    assert "เอกสารซ้ำและอ้างอิงบิลขายผิด" in cancelled
+    assert "นฤมล วิทยผโลทัย (ผึ้ง)" in cancelled
+    assert "12010875" in cancelled
+    assert "CNTAD6911-013" in cancelled
 
 
 def test_credit_note_summary_full_and_partial_return():
