@@ -216,6 +216,28 @@ def enqueue_hq_raw_jobs(
     )
 
 
+def enqueue_sync_vat_jobs(
+    engine,
+    requested_by: str | None = None,
+    source: str | None = None,
+    allowed_workers: set[str] | None = None,
+) -> list[dict]:
+    """Refresh VAT warehouse tables on the preferred live HQ worker."""
+    hq = _hq_name(engine, allowed_workers)
+    if not hq:
+        return []
+    return _enqueue_single_worker_job(
+        engine,
+        job_type="sync_vat",
+        site="HQ",
+        worker_name=hq,
+        task="sync_vat",
+        requested_by=requested_by,
+        source=source,
+        allowed_workers=None,
+    )
+
+
 def enqueue_hq_full_jobs(
     engine,
     requested_by: str | None = None,
