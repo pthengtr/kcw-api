@@ -16,6 +16,7 @@ from src.jobs.tasks import (
     enqueue_syp_raw_jobs,
     enqueue_hq_raw_jobs,
     enqueue_hq_full_jobs,
+    enqueue_sync_vat_jobs,
 )
 from src.jobs.heartbeat import get_all_worker_status
 from src.jobs.hq_worker import filter_worker_status_rows
@@ -444,6 +445,35 @@ def is_hq_raw_request(text: str) -> bool:
         }
     )
 
+def is_sync_vat_request(text: str) -> bool:
+    t = (text or "").strip().lower()
+    compact = "".join(ch for ch in t if not ch.isspace() and ch != "-")
+    return (
+        compact
+        in {
+            "syncvat",
+            "updatevat",
+            "อัปเดตvat",
+            "อัพเดตvat",
+            "อัปเดทvat",
+            "อัปเดตรายงานภาษี",
+            "อัพเดตรายงานภาษี",
+            "อัปเดทรายงานภาษี",
+            "ซิงค์รายงานภาษี",
+        }
+        or t
+        in {
+            "sync vat",
+            "sync-vat",
+            "update vat",
+            "vat sync",
+            "อัปเดต vat",
+            "อัปเดต รายงานภาษี",
+            "ซิงค์ vat",
+        }
+    )
+
+
 def is_hq_full_request(text: str) -> bool:
     t = (text or "").strip().lower()
     compact = "".join(t.split())
@@ -492,6 +522,7 @@ def is_job_request(text: str) -> bool:
         or is_syp_raw_request(t)
         or is_hq_raw_request(t)
         or is_hq_full_request(t)
+        or is_sync_vat_request(t)
     )
 
 def handle_job_query(engine, user_text: str, access: dict) -> dict:
@@ -990,6 +1021,44 @@ def handle_job_query(engine, user_text: str, access: dict) -> dict:
             )
 
         lines = ["ได้เลย เดี๋ยวรัน HQ parts9 full pipeline ที่สนญให้นะ ✅"]
+
+        for job in jobs:
+            lines.append(
+                f"- {job['payload'].get('site')}: "
+                f"job_id {job['id']} -> {job.get('worker_name', '-')}"
+            )
+
+        lines.append("")
+        lines.append("กดปุ่มด้านล่างเพื่อเช็คสถานะต่อได้เลย")
+
+        return text_response(
+            "\n".join(lines),
+            quick_reply=build_job_status_quick_reply(jobs),
+        )
+
+    # sync vat -> HQ worker refreshes purchase/sales warehouse for the VAT register
+    if is_sync_vat_request(text_lower):
+        rows = get_all_worker_status(engine, offline_after_seconds=30)
+        online_workers = {
+            r["worker_name"]
+            for r in rows
+            if r["online_status"] == "online"
+        }
+
+        jobs = enqueue_sync_vat_jobs(
+            engine=engine,
+            requested_by=access.get("line_user_id"),
+            source="line",
+            allowed_workers=online_workers,
+        )
+
+        if not jobs:
+            return text_response(
+                "ยังอัปเดตรายงานภาษีไม่ได้ครับ\n"
+                "ไม่พบ worker HQ ออนไลน์สำหรับงานนี้"
+            )
+
+        lines = ["ได้เลย เดี๋ยวดึงข้อมูลภาษีล่าสุดจาก PARTS9 ให้นะ ✅"]
 
         for job in jobs:
             lines.append(
