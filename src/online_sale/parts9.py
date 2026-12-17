@@ -87,10 +87,10 @@ _LINES = text(
       MTP AS mtp,
       PRICE AS price,
       AMOUNT AS amount,
-      LTRIM(RTRIM(LOCATION1)) AS location1
+      LTRIM(RTRIM(LOCATION1)) AS location1,
+      CANCELED AS canceled
     FROM dbo.SIDET WITH (NOLOCK)
     WHERE UPPER(LTRIM(RTRIM(BILLNO))) = :exact
-      AND COALESCE(CANCELED, 'N') <> 'Y'
     ORDER BY LINE
     """
 )
@@ -251,20 +251,27 @@ def load_bill(billno: str) -> dict[str, Any]:
     if not rows:
         raise OnlineSaleError("bill", f"ไม่พบบิล {exact}", status=404)
     h = rows[0]
-    lines = [
-        {
-            "line_no": int(r.get("line_no") or 0),
-            "bcode": str(r.get("bcode") or "").strip(),
-            "detail": str(r.get("detail") or "").strip(),
-            "qty": _num(r.get("qty")),
-            "ui": str(r.get("ui") or "").strip(),
-            "mtp": _num(r.get("mtp")) or 1.0,
-            "price": _num(r.get("price")),
-            "amount": _num(r.get("amount")),
-            "location1": str(r.get("location1") or "").strip(),
-        }
-        for r in _run(_LINES, {"exact": exact})
-    ]
+    header_canceled = str(h.get("canceled") or "N").strip().upper() == "Y"
+    lines = []
+    for r in _run(_LINES, {"exact": exact}):
+        line_canceled = str(r.get("canceled") or "N").strip().upper() == "Y"
+        # Active bills hide superseded edit lines. A cancelled bill keeps its
+        # original lines so search, print, and history still show the document.
+        if line_canceled and not header_canceled:
+            continue
+        lines.append(
+            {
+                "line_no": int(r.get("line_no") or 0),
+                "bcode": str(r.get("bcode") or "").strip(),
+                "detail": str(r.get("detail") or "").strip(),
+                "qty": _num(r.get("qty")),
+                "ui": str(r.get("ui") or "").strip(),
+                "mtp": _num(r.get("mtp")) or 1.0,
+                "price": _num(r.get("price")),
+                "amount": _num(r.get("amount")),
+                "location1": str(r.get("location1") or "").strip(),
+            }
+        )
     acctno = str(h.get("acctno") or "").strip()
     acctname = str(h.get("acctname") or "").strip()
     plat = detect_platform(acctname, acctno)

@@ -19,7 +19,11 @@ _TH_MONTHS = [
 
 CSS = """
 .rcp { font-family: THSarabunNew, "Noto Sans Thai", sans-serif; color:#111; background:#fff;
-  max-width:210mm; margin:0 auto; padding:8mm 10mm; box-sizing:border-box; font-size:15px; line-height:1.35; }
+  max-width:210mm; margin:0 auto; padding:8mm 10mm; box-sizing:border-box; font-size:15px; line-height:1.35;
+  position:relative; }
+.rcp .void { position:absolute; inset:28% 8% auto; text-align:center; font-size:64px;
+  color:rgba(180,35,24,.28); font-weight:800; transform:rotate(-12deg); pointer-events:none; }
+.rcp .void-note { margin:6px 0 0; color:#b42318; font-weight:700; font-size:14px; }
 .rcp .co { font-weight:700; font-size:18px; }
 .rcp .addr { font-size:13px; }
 .rcp .title { text-align:center; font-weight:800; font-size:20px; margin:8px 0 4px; }
