@@ -28,6 +28,10 @@ create table if not exists tiger_pay.external_transfer (
     cancelled_by text null,
     cancelled_by_name text null,
     cancel_reason text null,
+    admin_confirmed_at timestamptz null,
+    admin_confirmed_by text null,
+    admin_confirmed_by_name text null,
+    admin_confirm_note text null,
     constraint external_transfer_bill_amount_non_negative check (bill_amount >= 0),
     constraint external_transfer_status_check
         check (status in ('recorded', 'cancelled')),
@@ -61,3 +65,11 @@ comment on table tiger_pay.external_transfer is
 grant usage on schema tiger_pay to service_role, authenticated;
 grant all on table tiger_pay.external_transfer to service_role;
 grant select on table tiger_pay.external_transfer to authenticated;
+
+-- Existing databases: admin confirm (see
+-- supabase/migrations/20261217210000_tiger_pay_external_transfer_admin_confirm.sql)
+alter table tiger_pay.external_transfer
+    add column if not exists admin_confirmed_at timestamptz null,
+    add column if not exists admin_confirmed_by text null,
+    add column if not exists admin_confirmed_by_name text null,
+    add column if not exists admin_confirm_note text null;

@@ -1107,10 +1107,14 @@
         <input type="text" id="transferNote" placeholder="หมายเหตุ (ถ้ามี)" maxlength="500" />
       </div>
       <div id="transferResult"></div>
+      <div class="transfer-form" id="transferConfirmForm" hidden>
+        <input type="text" id="transferConfirmNote" placeholder="หมายเหตุการยืนยัน (จำเป็น)" maxlength="500" />
+      </div>
       <p id="transferDialogStatus"></p>
     </div>
     <div class="qr-dialog-actions">
       <button type="button" class="btn-cancel" id="transferCancelBtn" hidden>ยกเลิกรายการโอน</button>
+      <button type="button" class="btn-send" id="transferConfirmBtn" hidden>ยืนยันยอดโอน</button>
       <button type="button" class="btn-send" id="transferSubmitBtn">บันทึก + ตรวจสลิป</button>
       <button type="button" class="btn-dialog-secondary" id="transferCloseBtn">ปิด</button>
     </div>
@@ -3142,6 +3146,7 @@
     const xfer = {
       billId: null,
       transferId: null,
+      current: null,
       busy: false,
       historyPage: 1,
       historyPageSize: 20,
@@ -3158,13 +3163,16 @@
       if (!t) return "";
       const cancelled = t.status === "cancelled";
       const flagged = !!t.flagged;
+      const adminConfirmed = !!t.admin_confirmed || !!t.admin_confirmed_at;
       const aiLabel = t.ai_status === "ok" ? "AI อ่านสลิปได้"
         : t.ai_status === "unreadable" ? "AI อ่านยอดไม่ได้" : "AI ไม่พร้อมใช้งาน";
       const chip = cancelled
         ? `<span class="flag-chip cancelled">ยกเลิกแล้ว</span>`
-        : flagged
-          ? `<span class="flag-chip">${t.ai_status === "ok" ? "ยอดไม่ตรง — รอตรวจ" : "รอตรวจ"}</span>`
-          : `<span class="flag-chip ok">ยอดตรงกับบิล</span>`;
+        : adminConfirmed
+          ? `<span class="flag-chip ok">แอดมินตรวจสอบแล้ว</span>`
+          : flagged
+            ? `<span class="flag-chip">${t.ai_status === "ok" ? "ยอดไม่ตรง — รอตรวจ" : "รอตรวจ"}</span>`
+            : `<span class="flag-chip ok">ยอดตรงกับบิล</span>`;
       const warnings = Array.isArray(t.ai_warnings) ? t.ai_warnings : [];
       const warnHtml = warnings.length
         ? `<ul>${warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>` : "";
@@ -3173,6 +3181,9 @@
         : "";
       const cancelInfo = cancelled
         ? `<dt>ยกเลิก</dt><dd>${escapeHtml(t.cancel_reason || "")} · ${escapeHtml(t.cancelled_by_name || "")} · ${formatBangkokTime(t.cancelled_at, { compact: true })}</dd>`
+        : "";
+      const confirmInfo = adminConfirmed
+        ? `<dt>แอดมินยืนยัน</dt><dd>${escapeHtml(t.admin_confirm_note || "")} · ${escapeHtml(t.admin_confirmed_by_name || t.admin_confirmed_by || "")} · ${formatBangkokTime(t.admin_confirmed_at, { compact: true })}</dd>`
         : "";
       return `
         <div class="transfer-card ${cancelled ? "" : flagged ? "flag" : "match"}">
@@ -3186,6 +3197,7 @@
             <dt>อ้างอิง</dt><dd>${escapeHtml(t.ai_reference || "—")}</dd>
             <dt>บันทึกโดย</dt><dd>${escapeHtml(t.submitted_by_name || t.submitted_by || "—")} · ${formatBangkokTime(t.created_at, { compact: true })}</dd>
             ${t.note ? `<dt>หมายเหตุ</dt><dd>${escapeHtml(t.note)}</dd>` : ""}
+            ${confirmInfo}
             ${cancelInfo}
           </dl>
           ${warnHtml}
@@ -3196,6 +3208,7 @@
     function resetTransferDialog() {
       document.getElementById("transferFile").value = "";
       document.getElementById("transferNote").value = "";
+      document.getElementById("transferConfirmNote").value = "";
       const preview = document.getElementById("transferPreview");
       preview.hidden = true;
       preview.removeAttribute("src");
@@ -3203,14 +3216,23 @@
       document.getElementById("transferDialogStatus").textContent = "";
     }
 
+    function canAdminConfirmTransfer(t) {
+      return !!(state.canForceComplete && t && t.status !== "cancelled" && t.flagged);
+    }
+
     function syncTransferButtons(mode) {
       // mode: "record" | "view" | "viewCancelled"
       const record = mode === "record";
+      const canConfirm = mode === "view" && canAdminConfirmTransfer(xfer.current);
       document.getElementById("transferForm").hidden = !record;
       document.getElementById("transferSubmitBtn").hidden = !record;
+      document.getElementById("transferConfirmForm").hidden = !canConfirm;
+      document.getElementById("transferConfirmBtn").hidden = !canConfirm;
       document.getElementById("transferCancelBtn").hidden = mode !== "view";
       const busy = xfer.busy;
       document.getElementById("transferSubmitBtn").disabled = busy;
+      document.getElementById("transferConfirmBtn").disabled = busy;
+      document.getElementById("transferConfirmNote").disabled = busy;
       document.getElementById("transferCancelBtn").disabled = busy;
       document.getElementById("transferCloseBtn").disabled = busy;
     }
@@ -3229,6 +3251,7 @@
     function openTransferRecordDialog(bill) {
       xfer.billId = bill.id;
       xfer.transferId = null;
+      xfer.current = null;
       xfer.busy = false;
       openTransferDialogShell({ title: "แนบสลิปโอน", bill, amount: bill.amount });
       syncTransferButtons("record");
@@ -3238,6 +3261,7 @@
       if (!transferId) return;
       xfer.transferId = transferId;
       xfer.billId = bill ? bill.id : null;
+      xfer.current = null;
       xfer.busy = false;
       openTransferDialogShell({
         title: "สลิปโอนนอกระบบ",
@@ -3250,6 +3274,11 @@
       try {
         const data = await api(`/companion/external-transfers/${encodeURIComponent(transferId)}`);
         const t = data.external_transfer;
+        xfer.current = t;
+        document.getElementById("transferDialogTitle").textContent = t.status === "cancelled"
+          ? "สลิปโอนนอกระบบ"
+          : (t.admin_confirmed || t.admin_confirmed_at) ? "แอดมินตรวจสอบแล้ว"
+          : t.flagged ? "สลิปโอนนอกระบบ — รอตรวจ" : "สลิปโอนนอกระบบ";
         document.getElementById("transferDialogBill").textContent = `บิล ${t.pos_bill_number}`;
         document.getElementById("transferDialogAmount").textContent = `฿${formatAmount(t.bill_amount)}`;
         document.getElementById("transferResult").innerHTML = externalTransferCardHtml(t);
@@ -3306,6 +3335,7 @@
         }
         const t = data.external_transfer;
         xfer.transferId = t.id;
+        xfer.current = t;
         document.getElementById("transferDialogTitle").textContent = t.flagged
           ? "บันทึกแล้ว — รอตรวจสลิป" : "บันทึกโอนนอกระบบแล้ว";
         document.getElementById("transferResult").innerHTML = externalTransferCardHtml(t);
@@ -3317,6 +3347,38 @@
       } catch (err) {
         xfer.busy = false;
         syncTransferButtons("record");
+        status.textContent = (err && err.message) || String(err);
+      }
+    }
+
+    async function confirmExternalTransfer() {
+      if (!xfer.transferId) return;
+      const note = (document.getElementById("transferConfirmNote").value || "").trim();
+      const status = document.getElementById("transferDialogStatus");
+      if (!note) {
+        status.textContent = "ต้องระบุหมายเหตุในการยืนยัน";
+        return;
+      }
+      xfer.busy = true;
+      syncTransferButtons("view");
+      status.textContent = "กำลังยืนยันยอดโอน…";
+      try {
+        const data = await api(`/companion/external-transfers/${encodeURIComponent(xfer.transferId)}/confirm`, {
+          method: "POST",
+          body: JSON.stringify({ note }),
+        });
+        xfer.current = data.external_transfer;
+        document.getElementById("transferDialogTitle").textContent = "แอดมินตรวจสอบแล้ว";
+        document.getElementById("transferResult").innerHTML = externalTransferCardHtml(data.external_transfer);
+        document.getElementById("transferConfirmNote").value = "";
+        status.textContent = "";
+        xfer.busy = false;
+        syncTransferButtons("view");
+        await loadBills();
+        if (state.processMode === "transfer") loadTransferHistory({ page: xfer.historyPage }).catch(() => {});
+      } catch (err) {
+        xfer.busy = false;
+        syncTransferButtons("view");
         status.textContent = (err && err.message) || String(err);
       }
     }
@@ -3334,6 +3396,7 @@
           method: "POST",
           body: JSON.stringify({ reason }),
         });
+        xfer.current = data.external_transfer;
         document.getElementById("transferResult").innerHTML = externalTransferCardHtml(data.external_transfer);
         status.textContent = "";
         xfer.busy = false;
@@ -3365,8 +3428,10 @@
         list.innerHTML = items.length
           ? items.map((t) => {
               const cancelled = t.status === "cancelled";
+              const adminConfirmed = !!t.admin_confirmed || !!t.admin_confirmed_at;
               const chip = cancelled
                 ? `<span class="flag-chip cancelled">ยกเลิก</span>`
+                : adminConfirmed ? `<span class="flag-chip ok">แอดมินตรวจสอบแล้ว</span>`
                 : t.flagged ? `<span class="flag-chip">รอตรวจ</span>` : `<span class="flag-chip ok">ตรง</span>`;
               return `<li class="xfer-item" data-id="${escapeHtml(t.id)}">
                 <div class="xfer-item-top"><span>${escapeHtml(t.pos_bill_number)}</span><span>฿${fmtMoney(t.bill_amount)} ${chip}</span></div>
@@ -3396,6 +3461,7 @@
       preview.hidden = false;
     });
     document.getElementById("transferSubmitBtn").onclick = () => { submitExternalTransfer(); };
+    document.getElementById("transferConfirmBtn").onclick = () => { confirmExternalTransfer(); };
     document.getElementById("transferCancelBtn").onclick = () => { cancelExternalTransfer(); };
     document.getElementById("transferCloseBtn").onclick = () => {
       const dialog = document.getElementById("transferDialog");

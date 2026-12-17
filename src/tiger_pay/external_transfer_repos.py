@@ -12,7 +12,7 @@ STATUS_RECORDED = "recorded"
 STATUS_CANCELLED = "cancelled"
 
 _MONEY_KEYS = ("bill_amount", "slip_amount", "amount_diff")
-_TS_KEYS = ("created_at", "cancelled_at")
+_TS_KEYS = ("created_at", "cancelled_at", "admin_confirmed_at")
 
 
 def _row_to_transfer(row: Any) -> dict[str, Any]:
@@ -197,6 +197,41 @@ def cancel_external_transfer_row(
     return _row_to_transfer(row) if row else None
 
 
+def confirm_external_transfer_row(
+    engine: Engine,
+    transfer_id: str,
+    *,
+    note: str,
+    confirmed_by: str | None,
+    confirmed_by_name: str | None,
+) -> dict[str, Any] | None:
+    """Stamp admin confirmation. Does not change bill_amount, slip, or AI fields."""
+    sql = text(
+        """
+        update tiger_pay.external_transfer
+        set admin_confirmed_at = now(),
+            admin_confirmed_by = :confirmed_by,
+            admin_confirmed_by_name = :confirmed_by_name,
+            admin_confirm_note = :note
+        where id = :id
+          and status = 'recorded'
+          and admin_confirmed_at is null
+        returning *
+        """
+    )
+    with engine.begin() as conn:
+        row = conn.execute(
+            sql,
+            {
+                "id": transfer_id,
+                "note": note,
+                "confirmed_by": confirmed_by,
+                "confirmed_by_name": confirmed_by_name,
+            },
+        ).first()
+    return _row_to_transfer(row) if row else None
+
+
 def _escape_like(term: str) -> str:
     return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
@@ -229,6 +264,8 @@ def search_external_transfers(
             "coalesce(ai_reference, '') ilike :like escape '\\'",
             "coalesce(submitted_by_name, '') ilike :like escape '\\'",
             "coalesce(note, '') ilike :like escape '\\'",
+            "coalesce(admin_confirm_note, '') ilike :like escape '\\'",
+            "coalesce(admin_confirmed_by_name, '') ilike :like escape '\\'",
         ]
         cleaned = term.replace(",", "").replace("฿", "").strip()
         try:
@@ -246,7 +283,8 @@ def search_external_transfers(
         where.append("(created_at at time zone 'Asia/Bangkok')::date <= :to_day")
     if flagged_only:
         where.append(
-            "(status = 'recorded' and (amount_match = false or ai_status <> 'ok'))"
+            "(status = 'recorded' and admin_confirmed_at is null"
+            " and (amount_match = false or ai_status <> 'ok'))"
         )
     if not include_cancelled:
         where.append("status = 'recorded'")

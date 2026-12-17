@@ -33,6 +33,7 @@ from src.tiger_pay import cloud_qr_repos, repos
 from src.tiger_pay.external_transfer_service import (
     ExternalTransferError,
     cancel_external_transfer,
+    confirm_external_transfer,
     get_external_transfer_detail,
     record_external_transfer,
     search_external_transfers,
@@ -76,6 +77,8 @@ def _http_error(
         "voucher_already_completed",
         "not_pendingapproval",
         "already_cancelled",
+        "already_confirmed",
+        "not_flagged",
         "bill_canceled",
     }:
         status = 409
@@ -85,6 +88,7 @@ def _http_error(
         "missing_tiger_id",
         "invalid_image",
         "reason_required",
+        "note_required",
         "tender_not_eligible",
     }:
         status = 400
@@ -548,6 +552,40 @@ def companion_external_transfer_detail(request: Request, transfer_id: str) -> di
     engine = get_engine()
     try:
         return get_external_transfer_detail(engine, transfer_id)
+    except ExternalTransferError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/external-transfers/{transfer_id}/confirm")
+async def companion_confirm_external_transfer(
+    request: Request, transfer_id: str
+) -> dict:
+    ident = _require_companion_user(request)
+    engine = get_engine()
+    if not can_force_complete(engine, ident):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "message": "ต้องเป็น Tailscale หรือบัญชี admin/exec",
+                "code": "force_forbidden",
+            },
+        )
+    note = ""
+    if "application/json" in (request.headers.get("content-type") or "").lower():
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = None
+        if isinstance(payload, dict):
+            note = str(payload.get("note") or "")
+    try:
+        return await asyncio.to_thread(
+            confirm_external_transfer,
+            engine,
+            transfer_id,
+            note=note,
+            **_submitter_kwargs(ident),
+        )
     except ExternalTransferError as exc:
         raise _http_error(exc) from exc
 

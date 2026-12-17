@@ -261,11 +261,12 @@ def _is_front_cash(bill_number: str, prefixes: tuple[str, ...]) -> bool:
 
 
 def _transfer_issue(transfer: dict[str, Any], sales_amount: Decimal) -> str | None:
-    if (
-        not transfer.get("amount_match")
-        or str(transfer.get("ai_status") or "ok") != "ok"
-        or abs(_dec(transfer.get("bill_amount")) - sales_amount) >= Decimal("0.005")
-    ):
+    amount_off = abs(_dec(transfer.get("bill_amount")) - sales_amount) >= Decimal("0.005")
+    admin_ok = bool(transfer.get("admin_confirmed_at"))
+    ai_unverified = (not transfer.get("amount_match")) or str(
+        transfer.get("ai_status") or "ok"
+    ) != "ok"
+    if amount_off or (ai_unverified and not admin_ok):
         return "สลิปโอนนอกระบบบางบิลยังไม่ผ่านการตรวจสอบ"
     return None
 

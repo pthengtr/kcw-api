@@ -10,6 +10,7 @@ from src.tiger_pay.cash_inventory import build_daily_report
 from src.tiger_pay.external_transfer_service import (
     ExternalTransferError,
     cancel_external_transfer,
+    confirm_external_transfer,
     record_external_transfer,
 )
 from src.tiger_pay.payment_service import PaymentServiceError, send_payment_for_bill
@@ -264,6 +265,78 @@ def test_cancel_requires_reason_and_handles_states():
     assert cancel.call_args.kwargs["reason"] == "wrong bill"
 
 
+def test_confirm_requires_note_and_keeps_original_payment_fields():
+    flagged = _row(
+        ai_status="unreadable",
+        slip_amount=None,
+        amount_match=False,
+        note="ลูกค้าโอนแล้วแต่ไม่มีสลิป",
+        bill_amount=17790.0,
+        pos_bill_number="3K68-0000045",
+    )
+    with pytest.raises(ExternalTransferError) as exc:
+        confirm_external_transfer(MagicMock(), "xfer0001", note="  ")
+    assert exc.value.code == "note_required"
+
+    confirmed = {
+        **flagged,
+        "admin_confirmed_at": "2026-12-17T13:00:00+00:00",
+        "admin_confirmed_by": "Uadmin",
+        "admin_confirmed_by_name": "Admin",
+        "admin_confirm_note": "เช็คยอดเข้าบัญชีแล้ว",
+    }
+    with (
+        patch("src.tiger_pay.external_transfer_service.external_transfer_repos.get_external_transfer", return_value=flagged),
+        patch(
+            "src.tiger_pay.external_transfer_service.external_transfer_repos.confirm_external_transfer_row",
+            return_value=confirmed,
+        ) as confirm_row,
+        patch("src.tiger_pay.external_transfer_service.external_transfer_repos.create_external_transfer") as create,
+    ):
+        out = confirm_external_transfer(
+            MagicMock(),
+            "xfer0001",
+            note="  เช็คยอดเข้าบัญชีแล้ว  ",
+            submitted_by="Uadmin",
+            submitted_by_name="Admin",
+        )
+    assert create.call_count == 0
+    assert confirm_row.call_args.kwargs["note"] == "เช็คยอดเข้าบัญชีแล้ว"
+    row = out["external_transfer"]
+    assert row["flagged"] is False
+    assert row["admin_confirmed"] is True
+    assert row["ai_status"] == "unreadable"
+    assert row["bill_amount"] == 17790.0
+    assert row["slip_path"] == flagged["slip_path"]
+    assert row["note"] == flagged["note"]
+
+
+def test_confirm_rejects_cancelled_already_confirmed_and_unflagged():
+    with patch(
+        "src.tiger_pay.external_transfer_service.external_transfer_repos.get_external_transfer",
+        return_value=_row(status="cancelled"),
+    ):
+        with pytest.raises(ExternalTransferError) as exc:
+            confirm_external_transfer(MagicMock(), "x", note="ok")
+    assert exc.value.code == "already_cancelled"
+
+    with patch(
+        "src.tiger_pay.external_transfer_service.external_transfer_repos.get_external_transfer",
+        return_value=_row(ai_status="unreadable", amount_match=False, admin_confirmed_at="2026-12-17T13:00:00+00:00"),
+    ):
+        with pytest.raises(ExternalTransferError) as exc:
+            confirm_external_transfer(MagicMock(), "x", note="ok")
+    assert exc.value.code == "already_confirmed"
+
+    with patch(
+        "src.tiger_pay.external_transfer_service.external_transfer_repos.get_external_transfer",
+        return_value=_row(),
+    ):
+        with pytest.raises(ExternalTransferError) as exc:
+            confirm_external_transfer(MagicMock(), "x", note="ok")
+    assert exc.value.code == "not_flagged"
+
+
 def test_cash_send_blocked_when_external_transfer_recorded():
     open_api = MagicMock()
     open_api.get_current.return_value = None
@@ -332,14 +405,22 @@ def test_build_daily_report_includes_external_transfers_without_touching_hopper(
         external_transfers=[
             {"status": "recorded", "bill_amount": 250.0, "amount_match": True, "ai_status": "ok"},
             {"status": "recorded", "bill_amount": 40.5, "amount_match": False, "ai_status": "ok"},
+            {"status": "recorded", "bill_amount": 17790.0, "amount_match": False, "ai_status": "unreadable"},
+            {
+                "status": "recorded",
+                "bill_amount": 10.0,
+                "amount_match": False,
+                "ai_status": "unreadable",
+                "admin_confirmed_at": "2026-12-17T13:00:00+00:00",
+            },
             {"status": "cancelled", "bill_amount": 999.0, "amount_match": True, "ai_status": "ok"},
         ],
     )
     assert base["external_transfer_count"] == 0
-    assert report["external_transfer_in"] == 290.5
-    assert report["external_transfer_count"] == 2
-    assert report["external_transfer_flagged_count"] == 1
-    assert report["billed"] == base["billed"] + 290.5
+    assert report["external_transfer_in"] == 18090.5
+    assert report["external_transfer_count"] == 4
+    assert report["external_transfer_flagged_count"] == 2
+    assert report["billed"] == base["billed"] + 18090.5
     assert report["cash_in"] == base["cash_in"]
     assert report["variance"] == base["variance"]
     assert report["qr_promptpay_in"] == base["qr_promptpay_in"]
@@ -392,6 +473,34 @@ def test_router_record_search_cancel():
     assert res.status_code == 200
     assert cancel.call_args.kwargs["reason"] == "wrong"
 
+    with patch("app.routers.companion.can_force_complete", return_value=False):
+        res = client.post("/companion/external-transfers/xfer0001/confirm", json={"note": "checked"})
+    assert res.status_code == 403
+
+    confirmed = _row(
+        ai_status="unreadable",
+        amount_match=False,
+        admin_confirmed_at="2026-12-17T13:00:00+00:00",
+        admin_confirm_note="checked",
+        flagged=False,
+        admin_confirmed=True,
+    )
+    with (
+        patch("app.routers.companion.can_force_complete", return_value=True),
+        patch("app.routers.companion.confirm_external_transfer", return_value={"external_transfer": confirmed}) as confirm,
+    ):
+        res = client.post("/companion/external-transfers/xfer0001/confirm", json={"note": "checked"})
+    assert res.status_code == 200
+    assert confirm.call_args.kwargs["note"] == "checked"
+
+    err = ExternalTransferError("need note", code="note_required")
+    with (
+        patch("app.routers.companion.can_force_complete", return_value=True),
+        patch("app.routers.companion.confirm_external_transfer", side_effect=err),
+    ):
+        res = client.post("/companion/external-transfers/xfer0001/confirm", json={"note": ""})
+    assert res.status_code == 400
+
     err = ExternalTransferError("nf", code="not_found")
     with patch("app.routers.companion.get_external_transfer_detail", side_effect=err):
         assert client.get("/companion/external-transfers/zzz").status_code == 404
@@ -403,3 +512,6 @@ def test_companion_ui_has_transfer_category():
     assert 'data-process="transfer"' in html
     assert 'id="transferDialog"' in html
     assert "transferEligibleTender" in html
+    assert "ยืนยันยอดโอน" in html
+    assert "แอดมินตรวจสอบแล้ว" in html
+    assert 'id="transferConfirmNote"' in html
