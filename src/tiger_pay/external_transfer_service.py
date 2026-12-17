@@ -66,9 +66,15 @@ def new_external_transfer_id() -> str:
     return uuid.uuid4().hex[:20]
 
 
+def is_admin_confirmed(row: dict[str, Any] | None) -> bool:
+    return bool(row and row.get("admin_confirmed_at"))
+
+
 def is_flagged(row: dict[str, Any] | None) -> bool:
     """True when ops/finance should look at this record again."""
     if not row or row.get("status") != EXTERNAL_TRANSFER_STATUS_RECORDED:
+        return False
+    if is_admin_confirmed(row):
         return False
     return (not row.get("amount_match")) or str(row.get("ai_status") or "ok") != "ok"
 
@@ -86,6 +92,7 @@ def public_external_transfer(row: dict[str, Any] | None) -> dict[str, Any] | Non
         return None
     out = dict(row)
     out["slip_url"] = slip_public_url(out.get("slip_path"))
+    out["admin_confirmed"] = is_admin_confirmed(out)
     out["flagged"] = is_flagged(out)
     return out
 
@@ -354,6 +361,59 @@ def cancel_external_transfer(
     if updated is None:
         raise ExternalTransferError(
             "External transfer already cancelled", code="already_cancelled"
+        )
+    return {"external_transfer": public_external_transfer(updated)}
+
+
+def confirm_external_transfer(
+    engine: Engine,
+    transfer_id: str,
+    *,
+    note: str | None,
+    submitted_by: str | None = None,
+    submitted_by_name: str | None = None,
+) -> dict[str, Any]:
+    """Admin confirms a flagged transfer after checking the bank account.
+
+    Does not attach a new slip, create a payment row, or change bill_amount.
+    Original slip evidence and the AI result stay on the same recorded row.
+    """
+    cleaned = (note or "").strip()
+    if not cleaned:
+        raise ExternalTransferError(
+            "ต้องระบุหมายเหตุในการยืนยัน", code="note_required"
+        )
+    submitted_by, submitted_by_name = normalize_submitter(
+        line_user_id=submitted_by,
+        display_name=submitted_by_name,
+    )
+    existing = external_transfer_repos.get_external_transfer(engine, transfer_id)
+    if not existing:
+        raise ExternalTransferError(
+            "External transfer not found", code="not_found"
+        )
+    if existing.get("status") != EXTERNAL_TRANSFER_STATUS_RECORDED:
+        raise ExternalTransferError(
+            "รายการโอนนี้ถูกยกเลิกแล้ว", code="already_cancelled"
+        )
+    if is_admin_confirmed(existing):
+        raise ExternalTransferError(
+            "รายการนี้แอดมินตรวจสอบแล้ว", code="already_confirmed"
+        )
+    if not is_flagged(existing):
+        raise ExternalTransferError(
+            "รายการนี้ไม่ได้อยู่ในคิวรอตรวจ", code="not_flagged"
+        )
+    updated = external_transfer_repos.confirm_external_transfer_row(
+        engine,
+        transfer_id,
+        note=cleaned[:500],
+        confirmed_by=submitted_by,
+        confirmed_by_name=submitted_by_name,
+    )
+    if updated is None:
+        raise ExternalTransferError(
+            "รายการนี้แอดมินตรวจสอบแล้ว", code="already_confirmed"
         )
     return {"external_transfer": public_external_transfer(updated)}
 

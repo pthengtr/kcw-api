@@ -221,14 +221,20 @@ bill. Slips go to the `pictures` bucket under `public/tiger_pay/external_transfe
 | `POST /companion/bills/{pos_bill_id}/external-transfer` | multipart `file` + optional `note`; returns `{external_transfer, verification}` |
 | `GET /companion/external-transfers` | history search: `q`, `from`, `to`, `flagged`, `page`, `page_size` |
 | `GET /companion/external-transfers/{id}` | detail |
+| `POST /companion/external-transfers/{id}/confirm` | Admin/Tailscale only. JSON `{note}` (required). Confirms a flagged row without a new slip; stores confirmer, time, note, and keeps original slip/AI fields |
 | `POST /companion/external-transfers/{id}/cancel` | JSON `{reason}` (required) |
 
 Rules: a bill with a recorded transfer cannot be paid by cash or cloud QR, and a bill with a
 Tiger/cloud QR payment cannot get a transfer. Eligible bills are decided in one place,
-`transfer_eligible_tender()` (currently every Part9 collect bill). The daily Z-report adds
-`external_transfer_in` / `external_transfer_count` / `external_transfer_flagged_count`; transfers
-count toward billed but not machine cash or hopper totals. Optional env
+`transfer_eligible_tender()` (currently every Part9 collect bill). Flagged rows (AI mismatch /
+unreadable / unavailable) stay in the Companion review queue until an admin confirms the bank
+amount. Confirmation does not create another payment row or change `bill_amount` / POS sales.
+The daily Z-report adds `external_transfer_in` / `external_transfer_count` /
+`external_transfer_flagged_count`; **every recorded transfer**, including AI-unreadable slips,
+counts toward billed by `bill_amount` and not toward machine cash or hopper totals.
+`external_transfer_flagged_count` drops after admin confirm. Optional env
 `TIGER_EXTERNAL_TRANSFER_AI_MODEL` (falls back to `PAY_NOTES_AI_MODEL`).
+
 
 ### Daily reconciliation (กระทบยอดรายวัน)
 
@@ -244,7 +250,8 @@ with `bill_ids`) and `bills` (per-bill sales/Tiger amounts and group). `diff = t
 on bills present on both sides (cash floored, CN voucher ceiled). Front cash = sales-only bills whose number
 starts with `RECON_FRONT_CASH_PREFIXES` (empty by default → none assumed). External transfer = sales-only
 bills with a recorded slip. `matched` is returned only when both feeds were read, nothing is pending or
-unlinked, slips are verified and `remaining` is 0.
+unlinked, slips are verified (AI match, or admin confirmed the bank amount) and `remaining` is 0.
+Unreadable / mismatched slips still count in the external-transfer total by the POS bill amount.
 
 ---
 

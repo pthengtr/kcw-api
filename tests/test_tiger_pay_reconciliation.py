@@ -67,6 +67,29 @@ def test_flagged_external_transfer_is_not_reported_matched():
     assert r["status"] == "unverified" and r["tone"] == "gray"
 
 
+def test_unreadable_slip_still_counts_in_external_transfer_total():
+    ext = {"2": {"amount_match": False, "ai_status": "unreadable", "bill_amount": 17790}}
+    r = run([S("2", 17790)], [], external=ext)
+    assert amounts(r)["external_transfer"] == 17790
+    assert amounts(r)["remaining"] == 0
+    assert r["status"] == "unverified"
+
+
+def test_admin_confirmed_unreadable_slip_can_match():
+    ext = {
+        "2": {
+            "amount_match": False,
+            "ai_status": "unreadable",
+            "bill_amount": 17790,
+            "admin_confirmed_at": "2026-12-17T13:00:00+00:00",
+        }
+    }
+    r = run([S("2", 17790)], [], external=ext)
+    assert amounts(r)["external_transfer"] == 17790
+    assert amounts(r)["remaining"] == 0
+    assert r["status"] == "matched"
+
+
 def test_front_cash_only_by_configured_prefix():
     sales = [S("1", 100), S("9", 80, "CS001")]
     r = run(sales, [T("1", 100)], front_cash_bill_prefixes=("CS",))

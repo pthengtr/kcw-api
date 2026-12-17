@@ -563,11 +563,9 @@ def build_daily_report(
         if str(row.get("status") or "recorded").lower() == "recorded"
     ]
     external_in = _sum_money(ext_rows, "bill_amount")
-    external_flagged = [
-        row
-        for row in ext_rows
-        if (not row.get("amount_match")) or str(row.get("ai_status") or "ok") != "ok"
-    ]
+    from src.tiger_pay.external_transfer_service import is_flagged
+
+    external_flagged = [row for row in ext_rows if is_flagged(row)]
     billed = billed + external_in
 
     return {
