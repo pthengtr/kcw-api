@@ -57,3 +57,31 @@ def test_already_ok_net_date():
     )
     assert row["action"] == "ok_net_date"
     assert row["costset1_action"] == "ok"
+
+
+def test_pidet_price_uses_bill_price_not_costlast():
+    """Native COSTSET1 ≈ PIDET.PRICE = keyed bill unit (not blended COSTLAST)."""
+    from src.hq_receive.writers.receive_pimas import _pidet_ui_mtp_price
+
+    ui, mtp, price = _pidet_ui_mtp_price(
+        {"ui": "ถัง", "bill_price": 5100.0, "cost": 4766.3551, "mtp": 1},
+        {"UI1": "ถัง", "MTP2": 1},
+    )
+    assert ui == "ถัง"
+    assert mtp == 1
+    assert price == 5100.0
+
+    # Pack: PRICE stays per pack UI; COSTSET1 later divides by MTP.
+    _, mtp2, price2 = _pidet_ui_mtp_price(
+        {"ui": "ลัง", "bill_price": 500.0, "cost": 50.0, "mtp": 10},
+        {"UI1": "หน่วย", "UI2": "ลัง", "MTP2": 10},
+    )
+    assert mtp2 == 10
+    assert price2 == 500.0
+
+    # Legacy without bill_price falls back to cost × MTP.
+    _, _, price3 = _pidet_ui_mtp_price(
+        {"ui": "ลัง", "cost": 50.0, "mtp": 10},
+        {"UI1": "หน่วย", "UI2": "ลัง", "MTP2": 10},
+    )
+    assert price3 == 500.0

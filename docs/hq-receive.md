@@ -168,7 +168,7 @@ When the flag is on, `writers/receive_pimas.py`:
 
 Backfill existing overlay-linked purchase bills (remarks only): [`scripts/stamp_kbn_into_pimas_remarks.py`](../scripts/stamp_kbn_into_pimas_remarks.py) — dry-run by default, `--apply` to write. Skips already-stamped rows; reports conflicts when `REMARKS` already starts with a different `KBN`/`BN`.
 
-Catch-up ICMAS `COSTNET` / `DATELAST` for hq-receive bills that only stamped `COSTLAST` (pre-#737): [`scripts/remediate_hq_receive_icmas_costs.py`](../scripts/remediate_hq_receive_icmas_costs.py) — dry-run by default; `--apply` writes `COSTNET`+`DATELAST` only when `COSTLAST` still matches the latest KBN/BN purchase unit (skips newer bills / manual cost edits). `COSTSET1` is listed separately for review and is never written by `--apply`.
+Catch-up ICMAS `COSTNET` / `DATELAST` for hq-receive bills that only stamped `COSTLAST` (pre-#737): [`scripts/remediate_hq_receive_icmas_costs.py`](../scripts/remediate_hq_receive_icmas_costs.py) — dry-run by default; `--apply --backup-dir DIR` writes a before CSV, re-checks each ICMAS row under lock, then updates `COSTNET`+`DATELAST` only when `COSTLAST` still matches the latest KBN/BN purchase unit (skips newer bills / manual cost edits / already-fixed rows). `COSTSET1` is listed separately for review and is never written by `--apply`.
 
 Backfill return/claim internal ids into `REMARKS`: [`scripts/stamp_return_claim_remarks.py`](../scripts/stamp_return_claim_remarks.py) — dry-run by default, `--apply` to write. Reports legacy `NOTENO` vendor stamps; optional `--migrate-noteno` renames `BILLNO`←`NOTENO` and clears `NOTENO`.
 

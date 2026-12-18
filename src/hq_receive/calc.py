@@ -70,9 +70,10 @@ def icmas_purchase_costs(
       ``COSTLAST``.
     - ``COSTSET1`` — ราคาตั้ง = keyed bill unit price in the bill's own money
       basis (inc-VAT when inclusive; ex-VAT when exclusive / Non-VAT), per
-      primary unit (divide by MTP for packs). Matches native Kacc9 where
-      ``COSTSET1`` tracks ``PIDET.PRICE`` / ทุนสุทธิ before free-blend. When
-      ``bill_price`` is missing: inclusive VAT → ``COSTNET``, else ``COSTLAST``.
+      primary unit (divide by MTP for packs). Native Kacc9 keeps
+      ``COSTSET1 ≈ PIDET.PRICE`` (writer stamps ``PRICE`` from ``bill_price``).
+      When ``bill_price`` is missing: inclusive VAT → ``COSTNET``, else
+      ``COSTLAST``.
     - ``DATELAST`` — receive / bill date.
 
     Does not touch sell prices (``PRICE1``…). Returns ``{}`` when ``unit_cost``

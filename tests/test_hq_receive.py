@@ -1142,3 +1142,8 @@ def test_post_vendor_receive_stamps_costnet_costset1_datelast_for_vat(monkeypatc
     assert str(row["DATELAST"]).startswith("2026-12-18")
     assert row["VENDOR"] == "7MTECH"
     assert row["QTYOH2"] == 2.0
+    # Native Kacc9: PIDET.PRICE = keyed bill unit; COSTSET1 tracks it.
+    pidet_inserts = [p for s, p in conn.log if "INSERT INTO dbo.PIDET" in s]
+    assert pidet_inserts
+    assert pidet_inserts[0]["price"] == 5100.0
+    assert pidet_inserts[0]["xprice"] == 5100.0
