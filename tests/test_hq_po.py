@@ -2951,6 +2951,10 @@ def test_page_shows_track_tab_for_everyone_and_audit_for_admin():
     assert "const IS_ADMIN = false;" in plain
     assert 'id="tabAudit"' in plain
     assert "/hq-po/api/track" in plain
+    assert 'id="trackStatus"' in plain
+    assert 'data-status="waiting"' in plain
+    assert "trackPageSize" in plain
+    assert "page_size" in plain
     assert 'id="auditAdmin"' in plain
     assert "auditAdmin" in plain
     admin = page(user_name="Admin", stamp_enabled=True, is_admin=True)
@@ -3214,10 +3218,96 @@ def test_track_search_payload_filters_status(monkeypatch):
     monkeypatch.setattr(th, "fetch_vendor_names", lambda _v: {"7A": "Alpha"})
     monkeypatch.setattr(th, "list_waiting_action_audit", lambda *_a, **_k: [])
 
-    open_only = th.track_search_payload(status="open", limit=20)
+    open_only = th.track_search_payload(status="open", page_size=25)
     assert open_only["count"] == 1
+    assert open_only["total"] == 1
+    assert open_only["page"] == 1
+    assert open_only["page_size"] == 25
     assert open_only["items"][0]["docno"] == "HP6912-OLD1"
     assert open_only["ledger_empty"] is True
 
-    received_only = th.track_search_payload(status="received", limit=20)
+    received_only = th.track_search_payload(status="received", page_size=25)
     assert received_only["count"] == 0
+    assert received_only["total"] == 0
+
+
+def test_track_search_payload_paginates_after_full_filter(monkeypatch):
+    from src.hq_po import track_history as th
+
+    po_rows = []
+    live = {}
+    for i in range(1, 61):
+        po_rows.append(
+            {
+                "iclow_id": i,
+                "bcode": f"1{i:03d}",
+                "descr": "bolt",
+                "qty": 3,
+                "ui": "ชิ้น",
+                "order_id": f"o{i}",
+                "docno": f"HP6912-{i:04d}",
+                "vendor_acctno": "7A",
+                "vendor_name": "Alpha",
+                "ordered_by": "Ann",
+                "ordered_at": f"2026-11-{(i % 28) + 1:02d}T00:00:00+00:00",
+                "order_status": "ordered",
+                "cancel_reason": None,
+                "canceled_at": None,
+            }
+        )
+        live[i] = {
+            "iclow_id": i,
+            "ordered": "Y",
+            "received": "N",
+            "canceled": "N",
+            "qty": 3,
+            "mtp": 1,
+            "bcode": f"1{i:03d}",
+            "docno": f"HP6912-{i:04d}",
+            "billdate": "2026-10-28",
+            "docdate": f"2026-11-{(i % 28) + 1:02d}",
+        }
+
+    captured = {}
+
+    def fake_po(_client, **kwargs):
+        captured["po_limit"] = kwargs.get("limit")
+        return list(po_rows)
+
+    def fake_waiting(**kwargs):
+        captured["waiting_limit"] = kwargs.get("limit")
+        return []
+
+    monkeypatch.setattr(th, "get_hq_po_supabase_client", lambda: object())
+    monkeypatch.setattr(th, "search_track_po_lines", fake_po)
+    monkeypatch.setattr(th, "search_waiting_rows", fake_waiting)
+    monkeypatch.setattr(th, "fetch_iclow_by_ids", lambda _ids: live)
+    monkeypatch.setattr(th, "receive_lines_for_iclows", lambda _ids: {})
+    monkeypatch.setattr(th, "ledger_for_iclows", lambda _ids: {})
+    monkeypatch.setattr(th, "fetch_vendor_names", lambda _v: {"7A": "Alpha"})
+    monkeypatch.setattr(th, "list_waiting_action_audit", lambda *_a, **_k: [])
+
+    page1 = th.track_search_payload(status="open", page=1, page_size=25)
+    page2 = th.track_search_payload(status="open", page=2, page_size=25)
+    page3 = th.track_search_payload(status="open", page=3, page_size=25)
+
+    assert captured["po_limit"] == 5000
+    assert "waiting_limit" not in captured  # status=open skips waiting fetch
+
+    assert page1["total"] == 60
+    assert page1["pages"] == 3
+    assert len(page1["items"]) == 25
+    assert len(page2["items"]) == 25
+    assert len(page3["items"]) == 10
+
+    ids1 = {row["iclow_id"] for row in page1["items"]}
+    ids2 = {row["iclow_id"] for row in page2["items"]}
+    ids3 = {row["iclow_id"] for row in page3["items"]}
+    assert not (ids1 & ids2)
+    assert not (ids1 & ids3)
+    assert not (ids2 & ids3)
+    assert ids1 | ids2 | ids3 == set(range(1, 61))
+
+    all_statuses = th.track_search_payload(page=1, page_size=50)
+    assert captured["waiting_limit"] == 5000
+    assert all_statuses["page_size"] == 50

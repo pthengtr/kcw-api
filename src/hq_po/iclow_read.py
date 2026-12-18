@@ -906,7 +906,7 @@ def search_waiting_rows(
     code = str(bcode or "").strip()
     text_q = str(q or "").strip()
     acct = str(vendor or "").strip()
-    lim = max(1, min(int(limit or 80), 200))
+    lim = max(1, min(int(limit or 80), 5000))
     clauses = [f"{_NOT_CANCELED}", f"{_ORDERED_N}", f"{_NV('BCODE', 40)} LIKE '%[0-9]%'"]
     params: dict[str, Any] = {"lim": lim}
     if code:

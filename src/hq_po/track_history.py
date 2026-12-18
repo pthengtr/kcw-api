@@ -525,6 +525,26 @@ def _status_wanted(raw: str | None) -> set[str] | None:
     return wanted or None
 
 
+_PAGE_SIZES = frozenset({25, 50, 100})
+_CANDIDATE_FETCH = 5000
+
+
+def _page_size(page_size: int | None, limit: int | None) -> int:
+    """Accept 25/50/100; ``limit`` remains an alias for older callers."""
+    raw = page_size if page_size is not None else limit
+    try:
+        size = int(raw if raw is not None else 50)
+    except (TypeError, ValueError):
+        size = 50
+    if size in _PAGE_SIZES:
+        return size
+    if size <= 25:
+        return 25
+    if size <= 50:
+        return 50
+    return 100
+
+
 def track_search_payload(
     *,
     q: str = "",
@@ -534,17 +554,28 @@ def track_search_payload(
     status: str = "",
     date_from: str = "",
     date_to: str = "",
-    limit: int = 100,
+    limit: int | None = None,
+    page: int = 1,
+    page_size: int | None = None,
     include_waiting: bool = True,
 ) -> dict[str, Any]:
-    """Search PO lifecycle rows beyond the สั่งแล้ว 80-PO window."""
-    lim = max(1, min(int(limit or 100), 300))
+    """Search PO lifecycle rows beyond the สั่งแล้ว 80-PO window.
+
+    Filters and sorts the full candidate set first, then slices for the page.
+    """
+    size = _page_size(page_size, limit)
+    try:
+        page_n = max(1, int(page or 1))
+    except (TypeError, ValueError):
+        page_n = 1
     wanted = _status_wanted(status)
     try:
         client = get_hq_po_supabase_client()
     except Exception as exc:
         raise HqPoError("supabase_missing", str(exc)) from exc
 
+    # Pull a wide candidate window so status / text filters are not applied on a
+    # truncated page-sized sample (UI used to stop at 150 / waiting 100).
     po_rows = search_track_po_lines(
         client,
         q=q,
@@ -553,7 +584,7 @@ def track_search_payload(
         docno=docno,
         date_from=date_from,
         date_to=date_to,
-        limit=lim,
+        limit=_CANDIDATE_FETCH,
     )
 
     need_waiting = include_waiting and (
@@ -566,7 +597,7 @@ def track_search_payload(
                 q=q,
                 bcode=bcode or (q if q and q[:1].isdigit() else ""),
                 vendor=vendor,
-                limit=min(lim, 100),
+                limit=_CANDIDATE_FETCH,
             )
         except Exception:
             waiting = []
@@ -685,15 +716,25 @@ def track_search_payload(
             str(r.get("ordered_at") or r.get("waiting_at") or ""),
             str(r.get("docno") or ""),
             str(r.get("bcode") or ""),
+            int(r.get("iclow_id") or 0),
         ),
         reverse=True,
     )
-    items = items[:lim]
+    total = len(items)
+    pages = max(1, (total + size - 1) // size) if total else 1
+    if page_n > pages:
+        page_n = pages
+    start = (page_n - 1) * size
+    page_items = items[start : start + size]
     return {
-        "items": items,
-        "count": len(items),
+        "items": page_items,
+        "count": total,
+        "total": total,
+        "page": page_n,
+        "page_size": size,
+        "pages": pages,
         "status_labels": STATUS_LABELS,
-        "ledger_empty": not any(r.get("ledger_used") for r in items),
+        "ledger_empty": not any(r.get("ledger_used") for r in page_items),
     }
 
 
