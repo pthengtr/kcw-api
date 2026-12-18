@@ -516,6 +516,63 @@ def delete_waiting_drafts(
             pass
 
 
+def insert_waiting_action_audit(
+    client: Client,
+    *,
+    action: str,
+    bcode: str,
+    iclow_id: int | None = None,
+    line_user_id: str | None = None,
+    display_name: str | None = None,
+    source: str = "hq-po",
+    before: dict[str, Any] | None = None,
+    after: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Append one waiting-list audit row. Caller decides best-effort vs raise."""
+    code = str(bcode or "").strip()
+    if not code:
+        raise HqPoError("missing", "ไม่มีรหัสสินค้า")
+    kind = str(action or "").strip()
+    if kind not in ("dismiss_waiting", "cancel_waiting", "edit_qtymin"):
+        raise HqPoError("missing", "ชนิดการดำเนินการไม่ถูกต้อง")
+    now = datetime.now(timezone.utc).isoformat()
+    row = {
+        "acted_at": now,
+        "action": kind,
+        "bcode": code,
+        "iclow_id": int(iclow_id) if iclow_id else None,
+        "line_user_id": (str(line_user_id or "").strip() or None),
+        "display_name": (str(display_name or "").strip() or None),
+        "source": (str(source or "hq-po").strip() or "hq-po")[:40],
+        "before": before or {},
+        "after": after or {},
+    }
+    return _first(_table(client, "waiting_action_audit").insert(row).execute()) or row
+
+
+def list_waiting_action_audit(
+    client: Client,
+    *,
+    bcode: str,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """Newest-first audit rows for one product code."""
+    code = str(bcode or "").strip()
+    if not code:
+        return []
+    cap = max(1, min(int(limit or 100), 500))
+    return _rows(
+        _table(client, "waiting_action_audit")
+        .select(
+            "audit_id,acted_at,action,bcode,iclow_id,line_user_id,display_name,source,before,after"
+        )
+        .eq("bcode", code)
+        .order("acted_at", desc=True)
+        .limit(cap)
+        .execute()
+    )
+
+
 def token_hash(token: str) -> str:
     """SHA-256 hex of a share token. Only the hash is ever persisted."""
     import hashlib

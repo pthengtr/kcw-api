@@ -6,6 +6,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
+from src.hq_po.access import can_search_waiting_audit
 from src.hq_po.config import get_hq_po_settings
 from src.hq_po.guards import HqPoError
 from src.hq_po.service import (
@@ -40,6 +41,7 @@ from src.hq_po.service import (
     vendor_insight_payload,
     vendor_ordered_payload,
     vendor_search_payload,
+    waiting_audit_payload,
 )
 from src.hq_po.pdf import (
     build_sheet_pdf,
@@ -271,7 +273,11 @@ def home(request: Request, t: str | None = None):
         return err
     settings = _settings()
     html = shell_page(
-        page(user_name=ident.display_name, stamp_enabled=settings.stamp_enabled),
+        page(
+            user_name=ident.display_name,
+            stamp_enabled=settings.stamp_enabled,
+            is_admin=can_search_waiting_audit(getattr(ident, "line_user_id", None)),
+        ),
         service_id="hq-po",
         api_base="/hq-po/_shell",
         user_name=ident.display_name,
@@ -573,6 +579,16 @@ def _actor(ident) -> str | None:
     return getattr(ident, "display_name", None) or getattr(ident, "line_user_id", None)
 
 
+def _actor_info(ident) -> dict[str, str] | None:
+    if ident is None:
+        return None
+    uid = str(getattr(ident, "line_user_id", None) or "").strip()
+    name = str(getattr(ident, "display_name", None) or "").strip()
+    if not uid and not name:
+        return None
+    return {"line_user_id": uid, "display_name": name or uid}
+
+
 @router.post("/api/iclow/{iclow_id}/unavailable")
 def api_mark_unavailable(iclow_id: int, request: Request):
     ident, err = _require_api(request)
@@ -608,22 +624,22 @@ def api_clear_unavailable(iclow_id: int, request: Request):
 
 @router.post("/api/waiting/{iclow_id}/dismiss")
 def api_dismiss_waiting(iclow_id: int, request: Request):
-    _, err = _require_api(request)
+    ident, err = _require_api(request)
     if err:
         return err
     try:
-        return dismiss_waiting_line(iclow_id)
+        return dismiss_waiting_line(iclow_id, actor=_actor_info(ident))
     except HqPoError as exc:
         return _error(exc, 400 if exc.code == "missing" else 409)
 
 
 @router.post("/api/waiting/{iclow_id}/cancel")
 def api_cancel_waiting(iclow_id: int, request: Request):
-    _, err = _require_api(request)
+    ident, err = _require_api(request)
     if err:
         return err
     try:
-        return cancel_waiting_line(iclow_id)
+        return cancel_waiting_line(iclow_id, actor=_actor_info(ident))
     except HqPoError as exc:
         return _error(exc, 400 if exc.code == "missing" else 409)
 
@@ -705,13 +721,33 @@ def api_check_drafts(body: DraftCheckBody, request: Request):
 
 @router.post("/api/products/{bcode}/qtymin")
 def api_update_qtymin(bcode: str, body: QtyminBody, request: Request):
-    _, err = _require_api(request)
+    ident, err = _require_api(request)
     if err:
         return err
     try:
-        return update_product_qtymin(bcode, body.qtymin)
+        return update_product_qtymin(
+            bcode, body.qtymin, actor=_actor_info(ident), source="hq-po"
+        )
     except HqPoError as exc:
         return _error(exc, 400 if exc.code == "missing" else 409)
+
+
+@router.get("/api/audit/{bcode}")
+def api_waiting_audit(bcode: str, request: Request, limit: int = 100):
+    ident, err = _require_api(request)
+    if err:
+        return err
+    if not can_search_waiting_audit(getattr(ident, "line_user_id", None)):
+        return JSONResponse(
+            {"error": "forbidden", "message": "ค้นหาประวัติได้เฉพาะ admin หรือ exec"},
+            status_code=403,
+        )
+    try:
+        return waiting_audit_payload(bcode, limit=limit)
+    except HqPoError as exc:
+        return _error(exc, 400 if exc.code == "missing" else 502)
+    except Exception as exc:
+        return JSONResponse({"error": "audit_failed", "message": str(exc)}, status_code=502)
 
 
 @router.post("/api/incoming/{iclow_id}/drop")
@@ -769,6 +805,7 @@ def api_confirm(body: ConfirmBody, request: Request):
             vendor_name=body.vendor_name,
             lines=body.lines,
             ordered_by=getattr(ident, "display_name", None) or getattr(ident, "line_user_id", None),
+            actor=_actor_info(ident),
         )
     except HqPoError as exc:
         return _error(exc)

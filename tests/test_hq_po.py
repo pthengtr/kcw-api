@@ -1834,12 +1834,25 @@ def test_dismiss_waiting_sets_low_stock_and_cancels_open_iclow(monkeypatch):
     from src.hq_po import stamp
 
     conn = _DismissConn(
-        {"ID": 7, "BCODE": "A1", "ORDERED": "N", "RECEIVED": "N", "CANCELED": "N"},
+        {
+            "ID": 7,
+            "BCODE": "A1",
+            "ORDERED": "N",
+            "RECEIVED": "N",
+            "CANCELED": "N",
+            "QTYMIN": 5,
+        },
         iclow_count=2,
     )
     monkeypatch.setattr(stamp, "_engine", lambda: _DismissEngine(conn))
     result = stamp.dismiss_waiting(7)
-    assert result == {"iclow_id": 7, "bcode": "A1", "qtymin": -1, "iclow_canceled": 2}
+    assert result == {
+        "iclow_id": 7,
+        "bcode": "A1",
+        "qtymin": -1,
+        "qtymin_before": 5,
+        "iclow_canceled": 2,
+    }
     updates = [query for query, _params in conn.sql if "UPDATE" in query]
     assert any("QTYMIN = -1" in query and "ICMAS" in query for query in updates)
     assert any("CANCELED = 'Y'" in query and "ICLOW" in query for query in updates)
@@ -1895,16 +1908,21 @@ def test_cancel_waiting_line_requires_the_stamp_flag(monkeypatch):
 
 
 class _QtyminConn:
-    def __init__(self, *, icmas_count=1, after=None):
+    def __init__(self, *, icmas_count=1, before=None, after=None):
         self.icmas_count = icmas_count
+        self.before = before if before is not None else {"QTYMIN": 4}
         self.after = after or {"QTYGET": 0, "QTYMIN": 8, "QTYOH2": 2}
         self.sql: list[tuple[str, dict | None]] = []
+        self._selects = 0
 
     def execute(self, statement, params=None):
         query = str(statement)
         self.sql.append((query, params))
         if "UPDATE" in query:
             return _DismissResult(rowcount=self.icmas_count)
+        self._selects += 1
+        if self._selects == 1 and "QTYMIN" in query and "QTYGET" not in query:
+            return _DismissResult(self.before)
         return _DismissResult(self.after)
 
     def __enter__(self):
@@ -1920,11 +1938,18 @@ def test_update_qtymin_writes_positive_low_stock(monkeypatch):
     conn = _QtyminConn(after={"QTYGET": 0, "QTYMIN": 8, "QTYOH2": 2})
     monkeypatch.setattr(stamp, "_engine", lambda site="hq": _DismissEngine(conn))
     result = stamp.update_qtymin("A1", 8)
-    assert result == {"bcode": "A1", "qtymin": 8.0, "parts9_qty": 6.0}
-    updates = [query for query, params in conn.sql if "UPDATE" in query]
+    assert result == {
+        "bcode": "A1",
+        "qtymin": 8.0,
+        "qtymin_before": 4,
+        "parts9_qty": 6.0,
+    }
+    updates = [(query, params) for query, params in conn.sql if "UPDATE" in query]
     assert len(updates) == 1
-    assert "QTYMIN = :qtymin" in updates[0]
-    assert conn.sql[0][1] == {"bcode": "A1", "qtymin": 8.0}
+    assert "QTYMIN = :qtymin" in updates[0][0]
+    assert updates[0][1] == {"bcode": "A1", "qtymin": 8.0}
+    assert "SELECT" in conn.sql[0][0]
+    assert conn.sql[0][1] == {"bcode": "A1"}
 
 
 def test_update_qtymin_refuses_zero_and_other_negatives():
@@ -1946,11 +1971,16 @@ def test_update_qtymin_allows_do_not_restock(monkeypatch):
     conn = _QtyminConn(after={"QTYGET": 0, "QTYMIN": -1, "QTYOH2": 0})
     monkeypatch.setattr(stamp, "_engine", lambda site="hq": _DismissEngine(conn))
     result = stamp.update_qtymin("A1", -1, site="syp")
-    assert result == {"bcode": "A1", "qtymin": -1.0, "parts9_qty": None}
-    updates = [query for query, params in conn.sql if "UPDATE" in query]
+    assert result == {
+        "bcode": "A1",
+        "qtymin": -1.0,
+        "qtymin_before": 4,
+        "parts9_qty": None,
+    }
+    updates = [(query, params) for query, params in conn.sql if "UPDATE" in query]
     assert len(updates) == 1
-    assert "QTYMIN = :qtymin" in updates[0]
-    assert conn.sql[0][1] == {"bcode": "A1", "qtymin": -1.0}
+    assert "QTYMIN = :qtymin" in updates[0][0]
+    assert updates[0][1] == {"bcode": "A1", "qtymin": -1.0}
 
 
 def test_apply_confirm_qtymin_writes_only_positive_overrides(monkeypatch):
@@ -1960,9 +1990,10 @@ def test_apply_confirm_qtymin_writes_only_positive_overrides(monkeypatch):
 
     def fake_update(bcode, qtymin):
         writes.append((bcode, qtymin))
-        return {"bcode": bcode, "qtymin": qtymin}
+        return {"bcode": bcode, "qtymin": qtymin, "qtymin_before": 1}
 
     monkeypatch.setattr(service, "update_qtymin_icmas", fake_update)
+    monkeypatch.setattr(service, "_record_waiting_audit", lambda **kw: None)
     service._apply_confirm_qtymin(
         [
             {"bcode": "A1", "qtymin": 8},
@@ -1979,15 +2010,16 @@ def test_apply_confirm_qtymin_writes_only_positive_overrides(monkeypatch):
 def test_mark_no_reorder_sets_l_minus_one_without_touching_iclow(monkeypatch):
     from src.hq_po import stamp
 
-    conn = _QtyminConn(after={"QTYGET": 0, "QTYMIN": -1, "QTYOH2": 0})
+    conn = _QtyminConn(before={"QTYMIN": 3}, after={"QTYGET": 0, "QTYMIN": -1, "QTYOH2": 0})
     monkeypatch.setattr(stamp, "_engine", lambda: _DismissEngine(conn))
     result = stamp.mark_no_reorder("OLD1")
-    assert result == {"bcode": "OLD1", "qtymin": -1}
+    assert result == {"bcode": "OLD1", "qtymin": -1, "qtymin_before": 3}
     updates = [query for query, _params in conn.sql if "UPDATE" in query]
     assert len(updates) == 1
     assert "QTYMIN = -1" in updates[0]
     assert "ICLOW" not in updates[0]
     assert conn.sql[0][1] == {"bcode": "OLD1"}
+    assert "SELECT" in conn.sql[0][0]
 
 
 def test_retire_original_codes_dedupes_and_skips_self():
@@ -2790,3 +2822,135 @@ def test_history_backfills_live_rows_older_than_warehouse(monkeypatch):
     assert th._backfill_live([{"billno": "NEW"}], **{**kw, "fetch": boom}) == [
         {"billno": "NEW"}
     ]
+
+
+def test_dismiss_waiting_line_writes_audit(monkeypatch):
+    from src.hq_po import service
+
+    class _Settings:
+        stamp_enabled = True
+
+    audits = []
+    monkeypatch.setattr(service, "get_hq_po_settings", lambda: _Settings())
+    monkeypatch.setattr(
+        service,
+        "dismiss_waiting_iclow",
+        lambda iclow_id: {
+            "iclow_id": iclow_id,
+            "bcode": "14010966",
+            "qtymin": -1,
+            "qtymin_before": 4,
+            "iclow_canceled": 1,
+        },
+    )
+    monkeypatch.setattr(service, "get_hq_po_supabase_client", lambda: object())
+    monkeypatch.setattr(service, "delete_waiting_drafts", lambda *a, **k: None)
+    monkeypatch.setattr(
+        service,
+        "insert_waiting_action_audit",
+        lambda _client, **kw: audits.append(kw) or kw,
+    )
+    result = service.dismiss_waiting_line(
+        7,
+        actor={"line_user_id": "U1", "display_name": "Ann"},
+    )
+    assert result["bcode"] == "14010966"
+    assert len(audits) == 1
+    row = audits[0]
+    assert row["action"] == "dismiss_waiting"
+    assert row["bcode"] == "14010966"
+    assert row["iclow_id"] == 7
+    assert row["line_user_id"] == "U1"
+    assert row["display_name"] == "Ann"
+    assert row["before"] == {"qtymin": 4, "canceled": "N"}
+    assert row["after"]["qtymin"] == -1
+    assert row["after"]["canceled"] == "Y"
+
+
+def test_cancel_waiting_line_writes_audit(monkeypatch):
+    from src.hq_po import service
+
+    class _Settings:
+        stamp_enabled = True
+
+    audits = []
+    monkeypatch.setattr(service, "get_hq_po_settings", lambda: _Settings())
+    monkeypatch.setattr(
+        service,
+        "cancel_waiting_iclow",
+        lambda iclow_id: {"iclow_id": iclow_id, "bcode": "A1", "canceled": True},
+    )
+    monkeypatch.setattr(service, "get_hq_po_supabase_client", lambda: object())
+    monkeypatch.setattr(service, "delete_waiting_drafts", lambda *a, **k: None)
+    monkeypatch.setattr(
+        service,
+        "insert_waiting_action_audit",
+        lambda _client, **kw: audits.append(kw) or kw,
+    )
+    service.cancel_waiting_line(9, actor={"line_user_id": "U2", "display_name": "Bee"})
+    assert audits[0]["action"] == "cancel_waiting"
+    assert audits[0]["bcode"] == "A1"
+    assert audits[0]["before"] == {"canceled": "N"}
+    assert audits[0]["after"] == {"canceled": "Y"}
+
+
+def test_update_product_qtymin_writes_audit(monkeypatch):
+    from src.hq_po import service
+
+    class _Settings:
+        stamp_enabled = True
+
+    audits = []
+    monkeypatch.setattr(service, "get_hq_po_settings", lambda: _Settings())
+    monkeypatch.setattr(
+        service,
+        "update_qtymin_icmas",
+        lambda bcode, qtymin, site="hq": {
+            "bcode": bcode,
+            "qtymin": float(qtymin),
+            "qtymin_before": 2,
+            "parts9_qty": 3,
+        },
+    )
+    monkeypatch.setattr(
+        service,
+        "insert_waiting_action_audit",
+        lambda _client, **kw: audits.append(kw) or kw,
+    )
+    monkeypatch.setattr(service, "get_hq_po_supabase_client", lambda: object())
+    out = service.update_product_qtymin(
+        "A1",
+        8,
+        actor={"line_user_id": "U3", "display_name": "Cat"},
+        source="hq-po",
+    )
+    assert out["qtymin"] == 8.0
+    assert audits[0]["action"] == "edit_qtymin"
+    assert audits[0]["before"] == {"qtymin": 2, "site": "hq"}
+    assert audits[0]["after"] == {"qtymin": 8.0, "site": "hq"}
+
+
+def test_waiting_audit_payload_lists_rows(monkeypatch):
+    from src.hq_po import service
+
+    monkeypatch.setattr(service, "get_hq_po_supabase_client", lambda: object())
+    monkeypatch.setattr(
+        service,
+        "list_waiting_action_audit",
+        lambda _client, bcode, limit=100: [
+            {"bcode": bcode, "action": "dismiss_waiting", "display_name": "Ann"}
+        ],
+    )
+    payload = service.waiting_audit_payload("14010966")
+    assert payload["bcode"] == "14010966"
+    assert payload["rows"][0]["action"] == "dismiss_waiting"
+
+
+def test_page_shows_audit_tab_for_admin_only():
+    plain = page(user_name="Staff", stamp_enabled=True, is_admin=False)
+    assert "const IS_ADMIN = false;" in plain
+    assert 'id="tabAudit" hidden' in plain
+    admin = page(user_name="Admin", stamp_enabled=True, is_admin=True)
+    assert "const IS_ADMIN = true;" in admin
+    assert "/hq-po/api/audit/" in admin
+    assert "นำออกจากรอสั่งซื้อ" in admin

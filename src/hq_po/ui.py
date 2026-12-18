@@ -7,12 +7,13 @@ APP = "kcw-hq-po"
 SESSION_COOKIE = "kcw_hq_po"
 
 
-def page(*, user_name: str = "", stamp_enabled: bool = False) -> str:
+def page(*, user_name: str = "", stamp_enabled: bool = False, is_admin: bool = False) -> str:
     who = (user_name or "operator").strip()
     return (
         _HTML.replace("__USER_JSON__", json.dumps(who, ensure_ascii=False))
         .replace("__USER__", html_lib.escape(who))
         .replace("__STAMP__", "true" if stamp_enabled else "false")
+        .replace("__IS_ADMIN__", "true" if is_admin else "false")
     )
 
 
@@ -51,7 +52,12 @@ body.has-dock main{padding-bottom:calc(92px + env(safe-area-inset-bottom))}
 .toggle button.on{background:var(--blue);color:#fff}
 .bar{display:flex;gap:8px;width:100%;align-items:stretch}
 .bar input[type=search]{flex:1;width:auto;min-width:0}
-#addProduct{flex:none;min-height:44px;border:0;border-radius:12px;background:var(--blue);color:#fff;font-weight:700;padding:8px 12px;font-size:14px}
+#addProduct,#auditSearch{flex:none;min-height:44px;border:0;border-radius:12px;background:var(--blue);color:#fff;font-weight:700;padding:8px 12px;font-size:14px}
+.audit-row{padding:12px;border-top:1px solid var(--line)}
+.audit-row:first-child{border-top:0}
+.audit-row .who{font-weight:700;color:var(--blue-deep)}
+.audit-row .meta{color:var(--muted);font-size:12px;margin-top:2px}
+.audit-row .diff{margin-top:6px;font-size:13px;line-height:1.4;overflow-wrap:anywhere}
 .search-status{display:flex;align-items:center;gap:8px;margin:0;color:var(--blue-deep);font-size:13px;font-weight:650}
 .search-status[hidden]{display:none}
 .today{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0 0 12px}
@@ -365,6 +371,7 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
   <div class="tabs">
     <button type="button" id="tabOrder" class="on">รอสั่ง</button>
     <button type="button" id="tabDone">สั่งแล้ว</button>
+    <button type="button" id="tabAudit" hidden>ประวัติ</button>
   </div>
 </header>
 <main>
@@ -406,6 +413,16 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
     <div id="todayBox" class="today" hidden></div>
     <div id="orders"></div>
     <div id="holdList" hidden></div>
+  </section>
+  <section id="auditView" hidden>
+    <div class="toolbar">
+      <p class="view-hint">ค้นประวัติผู้ดำเนินการตามรหัสสินค้า — นำออก / ยกเลิกรอสั่ง / แก้ไขค่า L</p>
+      <div class="bar">
+        <input id="auditQ" type="search" placeholder="รหัสสินค้า เช่น 14010966" enterkeyhint="search" autocomplete="off" aria-label="ค้นประวัติตามรหัสสินค้า"/>
+        <button type="button" id="auditSearch">ค้นหา</button>
+      </div>
+    </div>
+    <div id="auditList"></div>
   </section>
 </main>
 <div id="dock" hidden><button type="button" id="dockConfirm">ดูใบส่งเจ้าหนี้</button></div>
@@ -483,7 +500,12 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
 <script>
 const USER = __USER_JSON__;
 const STAMP = __STAMP__;
-const state = {items:[], view:"vendor", tab:"order", doneMode:"bill", orderSort:"new", holdSort:"old", vendorKey:null, vendorName:"", vendorSort:"count", historyOnly:false, vendorHits:[], vendorQuery:"", historyLoaded:{}, historyLoading:false, vendorInsight:"", source:"all", q:"", orders:[], ordersLoaded:false, doneQ:"", hold:[], holdLoaded:false, busy:false, loading:true, sheet:[], forms:null, variant:"simple", lastShareUrl:"", lastShareExpires:604800, sheetSaved:false, insightLoaded:false, insightLoading:false, catalogQ:"", catalogHits:[], catalogQuery:"", catalogLoading:false, catalogPick:null, catalogVendor:"", catalogVendorName:"", catalogPeerPick:false, catalogPeerOrigin:""};
+const IS_ADMIN = __IS_ADMIN__;
+const state = {items:[], view:"vendor", tab:"order", doneMode:"bill", orderSort:"new", holdSort:"old", vendorKey:null, vendorName:"", vendorSort:"count", historyOnly:false, vendorHits:[], vendorQuery:"", historyLoaded:{}, historyLoading:false, vendorInsight:"", source:"all", q:"", orders:[], ordersLoaded:false, doneQ:"", hold:[], holdLoaded:false, busy:false, loading:true, sheet:[], forms:null, variant:"simple", lastShareUrl:"", lastShareExpires:604800, sheetSaved:false, insightLoaded:false, insightLoading:false, catalogQ:"", catalogHits:[], catalogQuery:"", catalogLoading:false, catalogPick:null, catalogVendor:"", catalogVendorName:"", catalogPeerPick:false, catalogPeerOrigin:"", auditRows:[], auditQ:"", auditLoaded:false};
+if(IS_ADMIN){
+  const tab = document.getElementById("tabAudit");
+  if(tab) tab.hidden = false;
+}
 let insightGen = 0;
 let searchTimer = 0;
 let vendorTimer = 0;
@@ -2082,15 +2104,88 @@ function setTab(name){
   state.tab = name;
   document.getElementById("tabOrder").classList.toggle("on", name === "order");
   document.getElementById("tabDone").classList.toggle("on", name === "done");
+  const tabAudit = document.getElementById("tabAudit");
+  if(tabAudit) tabAudit.classList.toggle("on", name === "audit");
   document.getElementById("orderView").hidden = name !== "order";
   document.getElementById("doneView").hidden = name !== "done";
+  const auditView = document.getElementById("auditView");
+  if(auditView) auditView.hidden = name !== "audit";
   syncDock();
   if(name === "done") setDoneMode(state.doneMode);
+  if(name === "audit") renderAudit();
 }
 document.getElementById("tabOrder").onclick = () => setTab("order");
 document.getElementById("tabDone").onclick = () => setTab("done");
+document.getElementById("tabAudit").onclick = () => { if(IS_ADMIN) setTab("audit"); };
 document.getElementById("doneBill").onclick = () => setDoneMode("bill");
 document.getElementById("doneProduct").onclick = () => setDoneMode("product");
+const AUDIT_ACTION = {
+  dismiss_waiting: "นำออกจากรอสั่งซื้อ",
+  cancel_waiting: "ยกเลิกรายการรอสั่งซื้อ",
+  edit_qtymin: "แก้ไขค่า L"
+};
+function auditDiff(before, after){
+  const b = before && typeof before === "object" ? before : {};
+  const a = after && typeof after === "object" ? after : {};
+  const keys = Array.from(new Set([...Object.keys(b), ...Object.keys(a)]));
+  if(!keys.length) return "";
+  return keys.map(k => `${esc(k)}: ${esc(b[k] == null ? "—" : b[k])} → ${esc(a[k] == null ? "—" : a[k])}`).join(" · ");
+}
+function renderAudit(){
+  const host = document.getElementById("auditList");
+  if(!host) return;
+  if(!state.auditLoaded && !state.auditQ){
+    host.innerHTML = '<div class="empty">ใส่รหัสสินค้าแล้วกดค้นหา</div>';
+    return;
+  }
+  const rows = state.auditRows || [];
+  if(!rows.length){
+    host.innerHTML = `<div class="empty">ไม่พบประวัติสำหรับ ${esc(state.auditQ || "")}</div>`;
+    return;
+  }
+  host.innerHTML = `<div class="card">${rows.map(row => {
+    const when = row.acted_at ? new Date(row.acted_at).toLocaleString("th-TH", {hour12:false}) : "—";
+    const who = row.display_name || row.line_user_id || "—";
+    const uid = row.line_user_id && row.display_name ? row.line_user_id : "";
+    const action = AUDIT_ACTION[row.action] || row.action || "—";
+    const diff = auditDiff(row.before, row.after);
+    return `<div class="audit-row"><div class="who">${esc(who)}${uid ? ` <span class="meta">(${esc(uid)})</span>` : ""}</div><div class="meta">${esc(when)} · ${esc(action)}${row.source ? ` · ${esc(row.source)}` : ""}${row.iclow_id ? ` · ICLOW ${esc(row.iclow_id)}` : ""}</div>${diff ? `<div class="diff">${diff}</div>` : ""}</div>`;
+  }).join("")}</div>`;
+}
+async function searchAudit(){
+  if(!IS_ADMIN || state.busy) return;
+  const code = String(document.getElementById("auditQ").value || "").trim();
+  state.auditQ = code;
+  if(!code){
+    state.auditRows = [];
+    state.auditLoaded = false;
+    renderAudit();
+    return;
+  }
+  setBusy(true, "กำลังค้นประวัติ…");
+  let failed = null;
+  try {
+    const res = await fetch("/hq-po/api/audit/" + encodeURIComponent(code));
+    const data = await res.json().catch(()=>({}));
+    if(!res.ok) failed = new Error(data.message || "ค้นประวัติไม่สำเร็จ");
+    else {
+      state.auditRows = data.rows || [];
+      state.auditLoaded = true;
+    }
+  } catch (err) {
+    failed = err;
+  } finally {
+    setBusy(false);
+  }
+  if(failed){ alert(failed.message || "ค้นประวัติไม่สำเร็จ"); return; }
+  renderAudit();
+}
+document.getElementById("auditSearch").onclick = () => searchAudit();
+document.getElementById("auditQ").addEventListener("keydown", (e) => {
+  if(e.key !== "Enter") return;
+  e.preventDefault();
+  searchAudit();
+});
 function syncDoneSort(){
   const newest = (state.doneMode === "product" ? state.holdSort : state.orderSort) !== "old";
   document.getElementById("sortOld").classList.toggle("on", !newest);
