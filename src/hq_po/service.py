@@ -17,7 +17,9 @@ from src.hq_po.db import (
     get_hq_po_supabase_client,
     get_order,
     insert_order,
+    insert_waiting_action_audit,
     list_orders,
+    list_waiting_action_audit,
     mark_line_canceled,
     mark_order_canceled,
     open_lines_for_iclow,
@@ -270,7 +272,55 @@ def drop_incoming(iclow_id: int) -> dict[str, Any]:
     return {"iclow_id": iclow_n, "bcode": live.get("bcode") or ""}
 
 
-def dismiss_waiting_line(iclow_id: int) -> dict[str, Any]:
+def _actor_bits(actor: dict[str, Any] | None) -> tuple[str | None, str | None]:
+    if not isinstance(actor, dict):
+        return None, None
+    uid = str(actor.get("line_user_id") or "").strip() or None
+    name = str(actor.get("display_name") or "").strip() or None
+    return uid, name
+
+
+def _record_waiting_audit(
+    *,
+    action: str,
+    bcode: str,
+    iclow_id: int | None = None,
+    actor: dict[str, Any] | None = None,
+    source: str = "hq-po",
+    before: dict[str, Any] | None = None,
+    after: dict[str, Any] | None = None,
+) -> None:
+    """Best-effort audit write. Never raises to callers."""
+    code = str(bcode or "").strip()
+    if not code:
+        return
+    line_user_id, display_name = _actor_bits(actor)
+    try:
+        insert_waiting_action_audit(
+            get_hq_po_supabase_client(),
+            action=action,
+            bcode=code,
+            iclow_id=iclow_id,
+            line_user_id=line_user_id,
+            display_name=display_name,
+            source=source,
+            before=before or {},
+            after=after or {},
+        )
+    except Exception:
+        logger.warning(
+            "hq po waiting audit failed action=%s bcode=%s",
+            action,
+            code,
+            exc_info=True,
+        )
+
+
+def dismiss_waiting_line(
+    iclow_id: int,
+    *,
+    actor: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Set low stock to -1 and drop the product's open รอสั่ง ICLOW rows."""
     settings = get_hq_po_settings()
     if not settings.stamp_enabled:
@@ -288,10 +338,30 @@ def dismiss_waiting_line(iclow_id: int) -> dict[str, Any]:
             delete_waiting_drafts(client, iclow_ids=[int(result.get("iclow_id") or iclow_id)])
     except Exception:
         pass
+    bcode = str(result.get("bcode") or "").strip()
+    _record_waiting_audit(
+        action="dismiss_waiting",
+        bcode=bcode,
+        iclow_id=int(result.get("iclow_id") or iclow_id),
+        actor=actor,
+        before={
+            "qtymin": result.get("qtymin_before"),
+            "canceled": "N",
+        },
+        after={
+            "qtymin": result.get("qtymin"),
+            "canceled": "Y",
+            "iclow_canceled": result.get("iclow_canceled"),
+        },
+    )
     return result
 
 
-def cancel_waiting_line(iclow_id: int) -> dict[str, Any]:
+def cancel_waiting_line(
+    iclow_id: int,
+    *,
+    actor: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Cancel one รอสั่ง ICLOW row. Leaves QTYMIN alone for later low-stock passes."""
     settings = get_hq_po_settings()
     if not settings.stamp_enabled:
@@ -307,6 +377,14 @@ def cancel_waiting_line(iclow_id: int) -> dict[str, Any]:
         )
     except Exception:
         pass
+    _record_waiting_audit(
+        action="cancel_waiting",
+        bcode=str(result.get("bcode") or "").strip(),
+        iclow_id=int(result.get("iclow_id") or iclow_id),
+        actor=actor,
+        before={"canceled": "N"},
+        after={"canceled": "Y"},
+    )
     return result
 
 
@@ -593,7 +671,14 @@ def delete_extra_waiting_draft(bcode: str) -> dict[str, Any]:
     return {"bcode": code, "deleted": True}
 
 
-def update_product_qtymin(bcode: str, qtymin: Any, *, site: str = "hq") -> dict[str, Any]:
+def update_product_qtymin(
+    bcode: str,
+    qtymin: Any,
+    *,
+    site: str = "hq",
+    actor: dict[str, Any] | None = None,
+    source: str = "hq-po",
+) -> dict[str, Any]:
     """Set ICMAS.QTYMIN (L) on ``site``: positive reorder point, or -1 for ไม่สั่งเพิ่ม."""
     settings = get_hq_po_settings()
     if not settings.stamp_enabled:
@@ -601,10 +686,39 @@ def update_product_qtymin(bcode: str, qtymin: Any, *, site: str = "hq") -> dict[
             "stamp_disabled",
             "ยังไม่เปิด HQ_PO_ICLOW_STAMP_ENABLED จึงยังแก้สต็อกต่ำไม่ได้",
         )
-    return update_qtymin_icmas(bcode, qtymin, site=site)
+    result = update_qtymin_icmas(bcode, qtymin, site=site)
+    _record_waiting_audit(
+        action="edit_qtymin",
+        bcode=str(result.get("bcode") or bcode or "").strip(),
+        actor=actor,
+        source=source,
+        before={"qtymin": result.get("qtymin_before"), "site": site},
+        after={"qtymin": result.get("qtymin"), "site": site},
+    )
+    return result
 
 
-def _apply_confirm_qtymin(lines: list[dict[str, Any]]) -> None:
+def waiting_audit_payload(bcode: str, *, limit: int = 100) -> dict[str, Any]:
+    """Admin search: waiting-action history for one product code."""
+    code = str(bcode or "").strip()
+    if not code:
+        raise HqPoError("missing", "ไม่มีรหัสสินค้า")
+    try:
+        rows = list_waiting_action_audit(
+            get_hq_po_supabase_client(),
+            bcode=code,
+            limit=limit,
+        )
+    except Exception as exc:
+        raise HqPoError("supabase_missing", str(exc)) from exc
+    return {"bcode": code, "rows": rows}
+
+
+def _apply_confirm_qtymin(
+    lines: list[dict[str, Any]],
+    *,
+    actor: dict[str, Any] | None = None,
+) -> None:
     """Write drafted L overrides to PARTS9 after the PO is already stored.
 
     Qty and L are independent: a missing/invalid qtymin leaves ICMAS alone.
@@ -626,7 +740,15 @@ def _apply_confirm_qtymin(lines: list[dict[str, Any]]) -> None:
             continue
         seen.add(code)
         try:
-            update_qtymin_icmas(code, value)
+            result = update_qtymin_icmas(code, value)
+            _record_waiting_audit(
+                action="edit_qtymin",
+                bcode=code,
+                actor=actor,
+                source="hq-po",
+                before={"qtymin": result.get("qtymin_before"), "via": "confirm"},
+                after={"qtymin": result.get("qtymin"), "via": "confirm"},
+            )
         except Exception:
             logger.warning("hq po confirm qtymin update failed for %s", code, exc_info=True)
 
@@ -646,7 +768,11 @@ def _retire_original_codes(lines: list[dict[str, Any]]) -> list[str]:
     return out
 
 
-def _apply_confirm_retire_original(codes: list[str]) -> None:
+def _apply_confirm_retire_original(
+    codes: list[str],
+    *,
+    actor: dict[str, Any] | None = None,
+) -> None:
     """Set original-code L = -1 after a substitute PO is stored.
 
     Waiting ICLOW rows for the original stay put — staff clear them separately.
@@ -654,7 +780,15 @@ def _apply_confirm_retire_original(codes: list[str]) -> None:
     """
     for code in codes or []:
         try:
-            mark_no_reorder_icmas(code)
+            result = mark_no_reorder_icmas(code)
+            _record_waiting_audit(
+                action="edit_qtymin",
+                bcode=str(result.get("bcode") or code).strip(),
+                actor=actor,
+                source="hq-po",
+                before={"qtymin": result.get("qtymin_before"), "via": "retire_original"},
+                after={"qtymin": result.get("qtymin"), "via": "retire_original"},
+            )
         except Exception:
             logger.warning(
                 "hq po confirm retire-original failed for %s", code, exc_info=True
@@ -1308,6 +1442,7 @@ def confirm_order(
     vendor_name: str | None,
     lines: list[dict[str, Any]],
     ordered_by: str | None,
+    actor: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     settings = get_hq_po_settings()
     if not settings.stamp_enabled:
@@ -1437,8 +1572,8 @@ def confirm_order(
                 )
             except Exception:
                 pass
-        _apply_confirm_qtymin(planned)
-        _apply_confirm_retire_original(retire_originals)
+        _apply_confirm_qtymin(planned, actor=actor)
+        _apply_confirm_retire_original(retire_originals, actor=actor)
         order["vendor_name"] = name
         order["skipped"] = skipped
         return order

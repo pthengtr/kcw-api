@@ -293,9 +293,23 @@ def update_qtymin(bcode: str, qtymin: Any, *, site: str = "hq") -> dict[str, Any
         )
     from src.hq_po.stock import parts9_order_qty
 
+    before_qtymin = None
     try:
         engine = _engine(site)
         with engine.begin() as conn:
+            prior = conn.execute(
+                text(
+                    """
+                    SELECT TOP 1 QTYMIN
+                    FROM dbo.ICMAS
+                    WHERE LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) = :bcode
+                    """
+                ),
+                {"bcode": code},
+            ).mappings().first()
+            if not prior:
+                raise HqPoError("missing", f"ไม่พบ {code} ใน ICMAS")
+            before_qtymin = prior.get("QTYMIN")
             product = conn.execute(
                 text(
                     """
@@ -332,7 +346,12 @@ def update_qtymin(bcode: str, qtymin: Any, *, site: str = "hq") -> dict[str, Any
             qtymin=row.get("QTYMIN"),
             qtyoh=row.get("QTYOH2"),
         )
-    return {"bcode": code, "qtymin": value, "parts9_qty": parts9}
+    return {
+        "bcode": code,
+        "qtymin": value,
+        "qtymin_before": before_qtymin,
+        "parts9_qty": parts9,
+    }
 
 
 def mark_no_reorder(bcode: str) -> dict[str, Any]:
@@ -344,9 +363,23 @@ def mark_no_reorder(bcode: str) -> dict[str, Any]:
     code = str(bcode or "").strip()
     if not code:
         raise HqPoError("missing", "ไม่มีรหัสสินค้า")
+    before_qtymin = None
     try:
         engine = _engine()
         with engine.begin() as conn:
+            prior = conn.execute(
+                text(
+                    """
+                    SELECT TOP 1 QTYMIN
+                    FROM dbo.ICMAS
+                    WHERE LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) = :bcode
+                    """
+                ),
+                {"bcode": code},
+            ).mappings().first()
+            if not prior:
+                raise HqPoError("missing", f"ไม่พบ {code} ใน ICMAS")
+            before_qtymin = prior.get("QTYMIN")
             product = conn.execute(
                 text(
                     """
@@ -366,7 +399,7 @@ def mark_no_reorder(bcode: str) -> dict[str, Any]:
         if denied:
             raise denied from exc
         raise HqPoError("iclow_update_failed", str(exc)) from exc
-    return {"bcode": code, "qtymin": -1}
+    return {"bcode": code, "qtymin": -1, "qtymin_before": before_qtymin}
 
 
 def dismiss_waiting(iclow_id: int) -> dict[str, Any]:
@@ -385,6 +418,7 @@ def dismiss_waiting(iclow_id: int) -> dict[str, Any]:
         raise HqPoError("missing", "ไม่พบแถว ICLOW")
     canceled = 0
     bcode = ""
+    before_qtymin = None
     try:
         engine = _engine()
         with engine.begin() as conn:
@@ -417,6 +451,19 @@ def dismiss_waiting(iclow_id: int) -> dict[str, Any]:
                 raise HqPoError("already_received", "รับของแล้ว นำออกจากรอสั่งไม่ได้")
             if ordered == "Y":
                 raise HqPoError("already_ordered", "รายการนี้อยู่ในค้างรับ ไม่ใช่รายการรอสั่ง")
+            prior = conn.execute(
+                text(
+                    """
+                    SELECT TOP 1 QTYMIN
+                    FROM dbo.ICMAS
+                    WHERE LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) = :bcode
+                    """
+                ),
+                {"bcode": bcode},
+            ).mappings().first()
+            if not prior:
+                raise HqPoError("missing", f"ไม่พบ {bcode} ใน ICMAS")
+            before_qtymin = prior.get("QTYMIN")
             product = conn.execute(
                 text(
                     """
@@ -456,6 +503,7 @@ def dismiss_waiting(iclow_id: int) -> dict[str, Any]:
         "iclow_id": iclow_n,
         "bcode": bcode,
         "qtymin": -1,
+        "qtymin_before": before_qtymin,
         "iclow_canceled": canceled,
     }
 
