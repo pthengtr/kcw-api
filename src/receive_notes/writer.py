@@ -646,6 +646,282 @@ def _stamp_simas_paid(conn, *, acctno: str, billno: str, voucno: str, voucd: dat
     )
 
 
+def existing_voucno_for_note_bills(
+    site: str,
+    acctno: str,
+    noteno: str,
+    billnos: list[str],
+    *,
+    engine: Engine | None = None,
+) -> str | None:
+    """Return VOUCNO2 when every requested note bill is already stamped with the same voucher.
+
+    Used to detect PARTS9-native receives that cut SIMAS without updating the BN/BNN
+    ``RVMAS`` note (orphan CR header). Returns None when bills are mixed/unpaid.
+    """
+    from src.receive_notes.parts9 import list_note_bills
+
+    wanted = {b.strip() for b in billnos if (b or "").strip()}
+    if not wanted:
+        return None
+    rows = list_note_bills(site, acctno, noteno, engine=engine)
+    by_no = {str(r.get("BILLNO") or "").strip(): r for r in rows}
+    if not wanted.issubset(by_no):
+        return None
+    stamps: set[str] = set()
+    for bno in wanted:
+        vo = str(by_no[bno].get("VOUCNO2") or "").strip()
+        paid = str(by_no[bno].get("PAID") or "N").strip().upper()
+        if not vo or paid != "Y":
+            return None
+        stamps.add(vo)
+    if len(stamps) != 1:
+        return None
+    return next(iter(stamps))
+
+
+def adopt_existing_receipt_onto_note(
+    *,
+    settings: ReceiveNotesSettings,
+    acctno: str,
+    noteno: str,
+    voucno: str,
+    engine: Engine | None = None,
+) -> dict[str, Any]:
+    """Link an existing PARTS9 CR onto our unvouchered BN/BNN note (no second AR cut).
+
+    PARTS9-native receive creates a separate ``JOURTYPE='CR'`` row with empty ``NOTENO``
+    while stamping ``SIMAS.VOUCNO2``. Our รอรับชำระ note stays ``VOUCED='N'``, so staff
+    retries fail with ``bills unavailable``. This adopts the CR onto the note and
+    soft-cancels the orphan CR header so ``VOUCNO`` stays unique on live RVMAS.
+    """
+    if not settings.receive_notes_write_enabled:
+        raise ReceiveNoteWriteError("RECEIVE_NOTES_WRITE_ENABLED is false", code="write_disabled")
+
+    from src.receive_notes.parts9 import list_note_bills
+
+    acct = (acctno or "").strip()
+    note = (noteno or "").strip()
+    vno = (voucno or "").strip()
+    if not acct or not note or not vno:
+        raise ReceiveNoteWriteError("acctno, noteno, and voucno required", code="validation")
+
+    site = settings.site
+    note_bills = list_note_bills(site, acct, note, engine=engine)
+    if not note_bills:
+        raise ReceiveNoteWriteError("no bills on note", code="validation")
+    for bill in note_bills:
+        stamped = str(bill.get("VOUCNO2") or "").strip()
+        paid = str(bill.get("PAID") or "N").strip().upper()
+        if stamped != vno or paid != "Y":
+            raise ReceiveNoteWriteError(
+                f"bill {bill.get('BILLNO')} is not stamped with {vno}",
+                code="bill_invalid",
+            )
+
+    write_eng = engine or _writer_engine(settings)
+    try:
+        with write_eng.begin() as conn:
+            header = conn.execute(
+                text(
+                    """
+                    SELECT TOP 1 ID, JOURMODE, BILLAMT, VOUCED, VOUCNO, ACCTNAME
+                    FROM dbo.RVMAS
+                    WHERE LTRIM(RTRIM(ACCTNO)) = :acctno
+                      AND LTRIM(RTRIM(NOTENO)) = :noteno
+                      AND NOTED = 'Y'
+                      AND ISNULL(CANCELED, 'N') <> 'Y'
+                    """
+                ),
+                {"acctno": acct, "noteno": note},
+            ).mappings().first()
+            if not header:
+                raise ReceiveNoteWriteError("note not found in KSS", code="not_found")
+            if str(header.get("VOUCED") or "N").strip().upper() == "Y" or (
+                header.get("VOUCNO") or ""
+            ).strip():
+                existing_vo = str(header.get("VOUCNO") or "").strip()
+                if existing_vo == vno:
+                    return {
+                        "acctno": acct,
+                        "noteno": note,
+                        "voucno": vno,
+                        "voucdate": None,
+                        "billamt": float(header.get("BILLAMT") or 0),
+                        "discount": 0.0,
+                        "netamt": float(header.get("BILLAMT") or 0),
+                        "idempotent": True,
+                        "adopted": True,
+                        "stamped_bills": [
+                            str(b.get("BILLNO") or "").strip() for b in note_bills
+                        ],
+                    }
+                raise ReceiveNoteWriteError("note already vouchered", code="already_vouchered")
+
+            orphan = conn.execute(
+                text(
+                    """
+                    SELECT TOP 1
+                      ID, JOURMODE, VOUCDATE, BILLAMT, DISCOUNT, NETAMT, PAYAMT,
+                      CHKAMT, CASHAMT, BILLCNT, ACCTNAME
+                    FROM dbo.RVMAS
+                    WHERE LTRIM(RTRIM(VOUCNO)) = :voucno
+                      AND LTRIM(RTRIM(ACCTNO)) = :acctno
+                      AND ISNULL(CANCELED, 'N') <> 'Y'
+                      AND ISNULL(LTRIM(RTRIM(NOTENO)), '') = ''
+                    ORDER BY ID DESC
+                    """
+                ),
+                {"voucno": vno, "acctno": acct},
+            ).mappings().first()
+            if not orphan:
+                # Voucher may already be note-shaped under another path; refuse new cut.
+                linked = conn.execute(
+                    text(
+                        """
+                        SELECT TOP 1 ID, LTRIM(RTRIM(NOTENO)) AS noteno
+                        FROM dbo.RVMAS
+                        WHERE LTRIM(RTRIM(VOUCNO)) = :voucno
+                          AND ISNULL(CANCELED, 'N') <> 'Y'
+                        """
+                    ),
+                    {"voucno": vno},
+                ).mappings().first()
+                if linked and str(linked.get("noteno") or "").strip():
+                    raise ReceiveNoteWriteError(
+                        f"voucher {vno} already linked to note {linked.get('noteno')}",
+                        code="already_vouchered",
+                    )
+                raise ReceiveNoteWriteError(
+                    f"existing voucher {vno} not found for adopt",
+                    code="not_found",
+                )
+
+            brdet_ok = conn.execute(
+                text(
+                    """
+                    SELECT TOP 1 ID FROM dbo.BRDET
+                    WHERE LTRIM(RTRIM(VOUCNO)) = :voucno
+                      AND ISNULL(CANCELED, 'N') <> 'Y'
+                    """
+                ),
+                {"voucno": vno},
+            ).first()
+            if brdet_ok is None:
+                raise ReceiveNoteWriteError(
+                    f"voucher {vno} has no BRDET — refuse adopt",
+                    code="bill_invalid",
+                )
+
+            billamt = float(orphan.get("BILLAMT") or header.get("BILLAMT") or 0)
+            disc = orphan.get("DISCOUNT")
+            disc_f = float(disc) if disc is not None else 0.0
+            netamt = float(
+                orphan.get("NETAMT")
+                if orphan.get("NETAMT") is not None
+                else (orphan.get("PAYAMT") if orphan.get("PAYAMT") is not None else billamt - disc_f)
+            )
+            cashamt = orphan.get("CASHAMT")
+            voucd = orphan.get("VOUCDATE") or datetime.now(_BKK).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            )
+            billcnt = int(orphan.get("BILLCNT") or len(note_bills) or 1)
+            jourmode = str(
+                orphan.get("JOURMODE") or header.get("JOURMODE") or "1"
+            ).strip() or "1"
+
+            conn.execute(
+                text(
+                    """
+                    UPDATE dbo.RVMAS
+                    SET VOUCED = 'Y',
+                        VOUCDATE = :voucd,
+                        VOUCNO = :voucno,
+                        RCPTNO = :voucno,
+                        JOURTYPE = 'CR',
+                        DISCOUNT = :discount,
+                        NETAMT = :netamt,
+                        PAYAMT = :netamt,
+                        CHKAMT = :netamt,
+                        CASHAMT = :cashamt,
+                        PAID = 'Y',
+                        BILLAMT = :billamt,
+                        BILLCNT = :billcnt
+                    WHERE ID = :id
+                      AND ISNULL(VOUCED, 'N') <> 'Y'
+                      AND ISNULL(LTRIM(RTRIM(VOUCNO)), '') = ''
+                    """
+                ),
+                {
+                    "voucd": voucd,
+                    "voucno": vno,
+                    "discount": disc if disc is not None else None,
+                    "netamt": netamt,
+                    "cashamt": cashamt,
+                    "billamt": billamt,
+                    "billcnt": billcnt,
+                    "id": header["ID"],
+                },
+            )
+            if conn.execute(
+                text(
+                    """
+                    SELECT TOP 1 ID FROM dbo.RVMAS
+                    WHERE ID = :id AND LTRIM(RTRIM(VOUCNO)) = :voucno
+                    """
+                ),
+                {"id": header["ID"], "voucno": vno},
+            ).first() is None:
+                raise ReceiveNoteWriteError(
+                    "note already vouchered (concurrent)",
+                    code="already_vouchered",
+                )
+
+            # Soft-cancel orphan CR header so live VOUCNO stays on the note row only.
+            conn.execute(
+                text(
+                    """
+                    UPDATE dbo.RVMAS
+                    SET CANCELED = 'Y'
+                    WHERE ID = :id
+                      AND LTRIM(RTRIM(VOUCNO)) = :voucno
+                      AND ISNULL(LTRIM(RTRIM(NOTENO)), '') = ''
+                      AND ISNULL(CANCELED, 'N') <> 'Y'
+                    """
+                ),
+                {"id": orphan["ID"], "voucno": vno},
+            )
+    except ReceiveNoteWriteError:
+        raise
+    except Exception as exc:
+        raise _map_write_exc(exc) from exc
+
+    if isinstance(voucd, datetime):
+        voucdate = voucd.date().isoformat()
+    else:
+        voucdate = str(voucd)[:10] if voucd else None
+
+    return {
+        "acctno": acct,
+        "acctname": str(
+            orphan.get("ACCTNAME") or header.get("ACCTNAME") or ""
+        ).strip(),
+        "noteno": note,
+        "voucno": vno,
+        "voucdate": voucdate,
+        "jourmode": jourmode,
+        "billamt": billamt,
+        "discount": disc_f,
+        "netamt": netamt,
+        "cash_amt": float(cashamt or 0),
+        "brdet_count": 0,
+        "allocations": [],
+        "stamped_bills": [str(b.get("BILLNO") or "").strip() for b in note_bills],
+        "idempotent": True,
+        "adopted": True,
+    }
+
+
 def _insert_brdet_lines(
     conn,
     *,
@@ -749,9 +1025,36 @@ def create_receipt_voucher(
     by_no = {str(b.get("BILLNO") or "").strip(): b for b in bills}
     if len(by_no) != len(set(billnos)):
         missing = [b for b in billnos if b not in by_no]
+        # PARTS9-native CR may have stamped SIMAS without updating our BN/BNN note.
+        existing_vo = existing_voucno_for_note_bills(
+            site, acct, note, billnos, engine=engine
+        )
+        if existing_vo:
+            return adopt_existing_receipt_onto_note(
+                settings=settings,
+                acctno=acct,
+                noteno=note,
+                voucno=existing_vo,
+                engine=engine,
+            )
+        # Surface stamp detail so UI does not look like a generic save failure.
+        from src.receive_notes.parts9 import list_note_bills as _list_note_bills
+
+        stamp_bits: list[str] = []
+        try:
+            for row in _list_note_bills(site, acct, note, engine=engine):
+                bno = str(row.get("BILLNO") or "").strip()
+                if bno not in missing:
+                    continue
+                vo = str(row.get("VOUCNO2") or "").strip()
+                if vo:
+                    stamp_bits.append(f"{bno}→{vo}")
+        except Exception:
+            stamp_bits = []
+        detail = f" (already stamped {', '.join(stamp_bits)})" if stamp_bits else ""
         raise ReceiveNoteWriteError(
-            f"bills unavailable: {', '.join(missing)}",
-            code="bill_invalid",
+            f"bills unavailable: {', '.join(missing)}{detail}",
+            code="already_paid" if stamp_bits else "bill_invalid",
         )
 
     jourmodes = {str(b.get("JOURMODE") or "1").strip() or "1" for b in bills}
