@@ -2953,8 +2953,13 @@ def test_page_shows_track_tab_for_everyone_and_audit_for_admin():
     assert "/hq-po/api/track" in plain
     assert 'id="trackStatus"' in plain
     assert 'data-status="waiting"' in plain
+    assert 'id="trackRange"' in plain
+    assert 'data-range="7"' in plain
+    assert 'id="trackVendor"' in plain
     assert "trackPageSize" in plain
     assert "page_size" in plain
+    assert "refresh" in plain
+    assert "truncated" in plain
     assert 'id="auditAdmin"' in plain
     assert "auditAdmin" in plain
     admin = page(user_name="Admin", stamp_enabled=True, is_admin=True)
@@ -3171,6 +3176,7 @@ def test_build_track_row_partial_and_pack_units():
 def test_track_search_payload_filters_status(monkeypatch):
     from src.hq_po import track_history as th
 
+    th.clear_track_search_cache()
     monkeypatch.setattr(th, "get_hq_po_supabase_client", lambda: object())
     monkeypatch.setattr(
         th,
@@ -3216,17 +3222,19 @@ def test_track_search_payload_filters_status(monkeypatch):
     monkeypatch.setattr(th, "receive_lines_for_iclows", lambda _ids: {10: []})
     monkeypatch.setattr(th, "ledger_for_iclows", lambda _ids: {})
     monkeypatch.setattr(th, "fetch_vendor_names", lambda _v: {"7A": "Alpha"})
-    monkeypatch.setattr(th, "list_waiting_action_audit", lambda *_a, **_k: [])
+    monkeypatch.setattr(th, "list_dismiss_waiting_actions_by_bcodes", lambda *_a, **_k: {})
 
-    open_only = th.track_search_payload(status="open", page_size=25)
+    open_only = th.track_search_payload(status="open", page_size=25, refresh=True)
     assert open_only["count"] == 1
     assert open_only["total"] == 1
     assert open_only["page"] == 1
     assert open_only["page_size"] == 25
     assert open_only["items"][0]["docno"] == "HP6912-OLD1"
     assert open_only["ledger_empty"] is True
+    assert open_only["truncated"] is False
+    assert open_only["candidate_cap"] == 5000
 
-    received_only = th.track_search_payload(status="received", page_size=25)
+    received_only = th.track_search_payload(status="received", page_size=25, refresh=True)
     assert received_only["count"] == 0
     assert received_only["total"] == 0
 
@@ -3234,6 +3242,7 @@ def test_track_search_payload_filters_status(monkeypatch):
 def test_track_search_payload_paginates_after_full_filter(monkeypatch):
     from src.hq_po import track_history as th
 
+    th.clear_track_search_cache()
     po_rows = []
     live = {}
     for i in range(1, 61):
@@ -3268,14 +3277,17 @@ def test_track_search_payload_paginates_after_full_filter(monkeypatch):
             "docdate": f"2026-11-{(i % 28) + 1:02d}",
         }
 
-    captured = {}
+    captured = {"po_calls": 0, "waiting_calls": 0, "build_calls": 0}
 
     def fake_po(_client, **kwargs):
+        captured["po_calls"] += 1
         captured["po_limit"] = kwargs.get("limit")
         return list(po_rows)
 
     def fake_waiting(**kwargs):
+        captured["waiting_calls"] += 1
         captured["waiting_limit"] = kwargs.get("limit")
+        captured["waiting_date_from"] = kwargs.get("date_from")
         return []
 
     monkeypatch.setattr(th, "get_hq_po_supabase_client", lambda: object())
@@ -3285,14 +3297,15 @@ def test_track_search_payload_paginates_after_full_filter(monkeypatch):
     monkeypatch.setattr(th, "receive_lines_for_iclows", lambda _ids: {})
     monkeypatch.setattr(th, "ledger_for_iclows", lambda _ids: {})
     monkeypatch.setattr(th, "fetch_vendor_names", lambda _v: {"7A": "Alpha"})
-    monkeypatch.setattr(th, "list_waiting_action_audit", lambda *_a, **_k: [])
+    monkeypatch.setattr(th, "list_dismiss_waiting_actions_by_bcodes", lambda *_a, **_k: {})
 
-    page1 = th.track_search_payload(status="open", page=1, page_size=25)
-    page2 = th.track_search_payload(status="open", page=2, page_size=25)
-    page3 = th.track_search_payload(status="open", page=3, page_size=25)
+    page1 = th.track_search_payload(status="open", page=1, page_size=25, refresh=True)
+    page2 = th.track_search_payload(status="open", page=2, page_size=25, refresh=False)
+    page3 = th.track_search_payload(status="open", page=3, page_size=25, refresh=False)
 
     assert captured["po_limit"] == 5000
-    assert "waiting_limit" not in captured  # status=open skips waiting fetch
+    assert captured["po_calls"] == 1  # page flips reuse short TTL cache
+    assert captured["waiting_calls"] == 0  # status=open skips waiting fetch
 
     assert page1["total"] == 60
     assert page1["pages"] == 3
@@ -3308,6 +3321,86 @@ def test_track_search_payload_paginates_after_full_filter(monkeypatch):
     assert not (ids2 & ids3)
     assert ids1 | ids2 | ids3 == set(range(1, 61))
 
-    all_statuses = th.track_search_payload(page=1, page_size=50)
+    all_statuses = th.track_search_payload(page=1, page_size=50, refresh=True)
     assert captured["waiting_limit"] == 5000
     assert all_statuses["page_size"] == 50
+
+
+def test_track_search_payload_batches_audit_and_flags_truncation(monkeypatch):
+    from src.hq_po import track_history as th
+
+    th.clear_track_search_cache()
+    po_rows = [
+        {
+            "iclow_id": i,
+            "bcode": f"9{i:03d}",
+            "descr": "nut",
+            "qty": 1,
+            "ui": "ชิ้น",
+            "order_id": f"x{i}",
+            "docno": f"HP6912-X{i:04d}",
+            "vendor_acctno": "7B",
+            "vendor_name": "Beta",
+            "ordered_by": "Bee",
+            "ordered_at": "2026-12-01T00:00:00+00:00",
+            "order_status": "ordered",
+            "cancel_reason": None,
+            "canceled_at": None,
+        }
+        for i in range(1, 6)
+    ]
+    live = {
+        i: {
+            "iclow_id": i,
+            "ordered": "Y",
+            "received": "N",
+            "canceled": "N",
+            "qty": 1,
+            "mtp": 1,
+            "bcode": f"9{i:03d}",
+            "docno": f"HP6912-X{i:04d}",
+            "billdate": "2026-11-28",
+            "docdate": "2026-12-01",
+        }
+        for i in range(1, 6)
+    }
+    audit_calls = {"n": 0}
+
+    def fake_batch(_client, *, bcodes):
+        audit_calls["n"] += 1
+        audit_calls["codes"] = list(bcodes)
+        return {}
+
+    monkeypatch.setattr(th, "get_hq_po_supabase_client", lambda: object())
+    monkeypatch.setattr(th, "search_track_po_lines", lambda *_a, **_k: list(po_rows))
+    # Force truncation via waiting cap (5,000 rows).
+    monkeypatch.setattr(
+        th,
+        "search_waiting_rows",
+        lambda **_k: [
+            {
+                "iclow_id": 9000 + i,
+                "bcode": f"w{i}",
+                "ordered": "N",
+                "received": "N",
+                "canceled": "N",
+                "qty": 1,
+                "mtp": 1,
+                "vendor": "7B",
+                "billdate": "2026-12-01",
+                "descr": "wait",
+            }
+            for i in range(th._CANDIDATE_FETCH)
+        ],
+    )
+    monkeypatch.setattr(th, "fetch_iclow_by_ids", lambda _ids: live)
+    monkeypatch.setattr(th, "receive_lines_for_iclows", lambda _ids: {})
+    monkeypatch.setattr(th, "ledger_for_iclows", lambda _ids: {})
+    monkeypatch.setattr(th, "fetch_vendor_names", lambda _v: {"7B": "Beta"})
+    monkeypatch.setattr(th, "list_dismiss_waiting_actions_by_bcodes", fake_batch)
+
+    out = th.track_search_payload(page=1, page_size=25, refresh=True)
+    assert audit_calls["n"] == 1
+    assert out["truncated"] is True
+    assert out["truncated_message"]
+    assert "5,000" in out["truncated_message"] or "5000" in out["truncated_message"]

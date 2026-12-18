@@ -726,6 +726,7 @@ def track_search_payload(
     limit: int | None = None,
     page: int = 1,
     page_size: int | None = None,
+    refresh: bool | str = False,
 ) -> dict[str, Any]:
     """Full PO lifecycle search for the ประวัติ tab (read-only)."""
     from src.hq_po.track_history import track_search_payload as _search
@@ -741,6 +742,7 @@ def track_search_payload(
         limit=limit,
         page=page,
         page_size=page_size,
+        refresh=refresh,
     )
 
 

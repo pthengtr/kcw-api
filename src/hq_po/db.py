@@ -737,6 +737,45 @@ def list_waiting_action_audit(
     )
 
 
+def list_dismiss_waiting_actions_by_bcodes(
+    client: Client,
+    *,
+    bcodes: list[str],
+) -> dict[str, list[str]]:
+    """Batch-load dismiss_waiting actions for track-list status (avoids N+1).
+
+    Detail views still use ``list_waiting_action_audit`` for the full trail.
+    """
+    codes: list[str] = []
+    seen: set[str] = set()
+    for raw in bcodes:
+        code = str(raw or "").strip()
+        if code and code not in seen:
+            seen.add(code)
+            codes.append(code)
+    if not codes:
+        return {}
+    out: dict[str, list[str]] = {c: [] for c in codes}
+    try:
+        table = _table(client, "waiting_action_audit")
+        for start in range(0, len(codes), 80):
+            chunk = codes[start : start + 80]
+            rows = _rows(
+                table.select("bcode,action")
+                .in_("bcode", chunk)
+                .eq("action", "dismiss_waiting")
+                .execute()
+            )
+            for row in rows:
+                code = str(row.get("bcode") or "").strip()
+                action = str(row.get("action") or "").strip()
+                if code in out and action and action not in out[code]:
+                    out[code].append(action)
+    except Exception:
+        return {c: [] for c in codes}
+    return out
+
+
 def token_hash(token: str) -> str:
     """SHA-256 hex of a share token. Only the hash is ever persisted."""
     import hashlib

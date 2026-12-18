@@ -57,6 +57,11 @@ body.has-dock main{padding-bottom:calc(92px + env(safe-area-inset-bottom))}
 .track-filters .span2{grid-column:1 / -1}
 .track-filters label{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:650;color:var(--muted)}
 .track-filters input{min-height:40px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:14px;background:#fff;color:var(--text)}
+.track-filters input:disabled{background:#F3F4F6;color:var(--muted)}
+.track-range{display:flex;flex-wrap:wrap;gap:6px;width:100%}
+.track-range button{min-height:34px;border:1px solid var(--line);background:#fff;border-radius:999px;padding:5px 10px;font-size:12px;font-weight:650;color:var(--muted)}
+.track-range button.on{border-color:var(--blue);background:var(--blue);color:#fff}
+.track-warn{margin:0 0 8px;padding:10px 12px;border-radius:12px;background:#FEF3C7;color:#92400E;font-size:13px;font-weight:650;line-height:1.35}
 .track-status{display:flex;flex-wrap:wrap;gap:6px;width:100%}
 .track-status button{min-height:34px;border:1px solid var(--line);background:#fff;border-radius:999px;padding:5px 10px;font-size:12px;font-weight:650;color:var(--muted)}
 .track-status button.on{border-color:var(--blue);background:var(--blue);color:#fff}
@@ -466,7 +471,7 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
   </section>
   <section id="auditView" hidden>
     <div class="toolbar">
-      <p class="view-hint">ติดตามประวัติสั่งซื้อ–รับสินค้าครบวงจร · ค้นรหัส ชื่อสินค้า บริษัท เลข PO และช่วงวันที่</p>
+      <p class="view-hint">ติดตามประวัติสั่งซื้อ–รับสินค้าครบวงจร · ค้นรหัส ชื่อสินค้า เลข PO บริษัท/เจ้าหนี้ และช่วงวันที่</p>
       <div class="track-status" id="trackStatus" role="group" aria-label="ตัวกรองสถานะ">
         <button type="button" data-status="" class="on">ทั้งหมด</button>
         <button type="button" data-status="waiting" class="st-wait">รอสั่ง</button>
@@ -478,8 +483,16 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
         <button type="button" data-status="dismissed" class="st-dismissed">นำออก</button>
         <button type="button" data-status="unknown" class="st-unknown">ไม่ทราบสถานะ</button>
       </div>
+      <div class="track-range" id="trackRange" role="group" aria-label="ช่วงวันที่">
+        <button type="button" data-range="today">วันนี้</button>
+        <button type="button" data-range="7" class="on">7 วันล่าสุด</button>
+        <button type="button" data-range="30">30 วันล่าสุด</button>
+        <button type="button" data-range="custom">กำหนดเอง</button>
+        <button type="button" data-range="all">ทั้งหมด</button>
+      </div>
       <div class="track-filters">
-        <label class="span2">ค้นหา<input id="trackQ" type="search" placeholder="รหัส / ชื่อสินค้า / บริษัท / เลข PO" enterkeyhint="search" autocomplete="off"/></label>
+        <label class="span2">ค้นหาสินค้า<input id="trackQ" type="search" placeholder="รหัส / ชื่อสินค้า / เลข PO" enterkeyhint="search" autocomplete="off"/></label>
+        <label class="span2">บริษัท / เจ้าหนี้<input id="trackVendor" type="search" placeholder="รหัสหรือชื่อเจ้าหนี้" enterkeyhint="search" autocomplete="off"/></label>
         <label>จากวันที่<input id="trackFrom" type="date"/></label>
         <label>ถึงวันที่<input id="trackTo" type="date"/></label>
       </div>
@@ -588,7 +601,7 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
 const USER = __USER_JSON__;
 const STAMP = __STAMP__;
 const IS_ADMIN = __IS_ADMIN__;
-const state = {items:[], view:"vendor", tab:"order", doneMode:"bill", orderSort:"new", holdSort:"old", vendorKey:null, vendorName:"", vendorSort:"count", historyOnly:false, vendorHits:[], vendorQuery:"", historyLoaded:{}, historyLoading:false, vendorInsight:"", source:"all", q:"", orders:[], ordersLoaded:false, doneQ:"", hold:[], holdLoaded:false, busy:false, loading:true, sheet:[], forms:null, variant:"simple", lastShareUrl:"", lastShareExpires:604800, sheetSaved:false, insightLoaded:false, insightLoading:false, catalogQ:"", catalogHits:[], catalogQuery:"", catalogLoading:false, catalogPick:null, catalogVendor:"", catalogVendorName:"", catalogPeerPick:false, catalogPeerOrigin:"", auditRows:[], auditQ:"", auditLoaded:false, trackRows:[], trackLoaded:false, trackDetail:null, trackStatus:"", trackPage:1, trackPageSize:50, trackTotal:0, trackPages:1};
+const state = {items:[], view:"vendor", tab:"order", doneMode:"bill", orderSort:"new", holdSort:"old", vendorKey:null, vendorName:"", vendorSort:"count", historyOnly:false, vendorHits:[], vendorQuery:"", historyLoaded:{}, historyLoading:false, vendorInsight:"", source:"all", q:"", orders:[], ordersLoaded:false, doneQ:"", hold:[], holdLoaded:false, busy:false, loading:true, sheet:[], forms:null, variant:"simple", lastShareUrl:"", lastShareExpires:604800, sheetSaved:false, insightLoaded:false, insightLoading:false, catalogQ:"", catalogHits:[], catalogQuery:"", catalogLoading:false, catalogPick:null, catalogVendor:"", catalogVendorName:"", catalogPeerPick:false, catalogPeerOrigin:"", auditRows:[], auditQ:"", auditLoaded:false, trackRows:[], trackLoaded:false, trackDetail:null, trackStatus:"", trackPage:1, trackPageSize:50, trackTotal:0, trackPages:1, trackRange:"7", trackTruncated:false, trackTruncatedMessage:""};
 if(IS_ADMIN){
   const admin = document.getElementById("auditAdmin");
   if(admin) admin.hidden = false;
@@ -2199,7 +2212,10 @@ function setTab(name){
   if(auditView) auditView.hidden = name !== "audit";
   syncDock();
   if(name === "done") setDoneMode(state.doneMode);
-  if(name === "audit") renderTrack();
+  if(name === "audit"){
+    if(!state.trackLoaded) searchTrack({resetPage:true});
+    else renderTrack();
+  }
 }
 document.getElementById("tabOrder").onclick = () => setTab("order");
 document.getElementById("tabDone").onclick = () => setTab("done");
@@ -2283,6 +2299,50 @@ function syncTrackStatusButtons(){
     btn.classList.toggle("on", (btn.getAttribute("data-status") || "") === cur);
   });
 }
+function isoDay(d){
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+function syncTrackRangeButtons(){
+  const host = document.getElementById("trackRange");
+  if(!host) return;
+  const cur = String(state.trackRange || "7");
+  host.querySelectorAll("button[data-range]").forEach(btn => {
+    btn.classList.toggle("on", (btn.getAttribute("data-range") || "") === cur);
+  });
+  // Preset buttons own the dates; only "กำหนดเอง" edits the inputs.
+  const fromEl = document.getElementById("trackFrom");
+  const toEl = document.getElementById("trackTo");
+  if(fromEl) fromEl.disabled = cur !== "custom";
+  if(toEl) toEl.disabled = cur !== "custom";
+}
+function applyTrackRange(range, opts){
+  const mode = String(range || "7");
+  state.trackRange = mode;
+  const fromEl = document.getElementById("trackFrom");
+  const toEl = document.getElementById("trackTo");
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  if(mode === "all"){
+    if(fromEl) fromEl.value = "";
+    if(toEl) toEl.value = "";
+  } else if(mode === "today"){
+    const day = isoDay(today);
+    if(fromEl) fromEl.value = day;
+    if(toEl) toEl.value = day;
+  } else if(mode === "7" || mode === "30"){
+    const days = mode === "7" ? 6 : 29;
+    const from = new Date(today);
+    from.setDate(from.getDate() - days);
+    if(fromEl) fromEl.value = isoDay(from);
+    if(toEl) toEl.value = isoDay(today);
+  }
+  // custom: leave current date inputs as-is
+  syncTrackRangeButtons();
+  if(opts && opts.search) searchTrack({resetPage:true});
+}
 function renderTrackPager(){
   const total = Number(state.trackTotal || 0);
   const size = Number(state.trackPageSize || 50) || 50;
@@ -2314,18 +2374,22 @@ function renderTrack(){
   const host = document.getElementById("trackList");
   if(!host) return;
   syncTrackStatusButtons();
+  syncTrackRangeButtons();
   if(!state.trackLoaded){
-    host.innerHTML = '<div class="empty">ใส่คำค้นหรือเลือกสถานะแล้วกดค้นหา — ค้นได้ย้อนหลังเกิน 80 PO ล่าสุด</div>';
+    host.innerHTML = '<div class="empty">เลือกช่วงวันที่หรือใส่คำค้นแล้วกดค้นหา — ค่าเริ่มต้น 7 วันล่าสุด</div>';
     if(IS_ADMIN) renderAudit();
     return;
   }
+  const warn = state.trackTruncated
+    ? `<div class="track-warn">${esc(state.trackTruncatedMessage || "ผลค้นหาถูกจำกัด — อาจมีรายการที่ยังไม่ถูกดึง")}</div>`
+    : "";
   const rows = state.trackRows || [];
   if(!rows.length){
-    host.innerHTML = `<div class="empty">ไม่พบรายการตามเงื่อนไข</div>${renderTrackPager()}`;
+    host.innerHTML = `${warn}<div class="empty">ไม่พบรายการตามเงื่อนไข</div>${renderTrackPager()}`;
     if(IS_ADMIN) renderAudit();
     return;
   }
-  host.innerHTML = `<div class="card">${rows.map(row => {
+  host.innerHTML = `${warn}<div class="card">${rows.map(row => {
     const badge = TRACK_BADGE[row.status] || "wait";
     const meta = trackMetaLines(row);
     const qty = trackQtyLine(row);
@@ -2347,24 +2411,30 @@ async function searchTrack(opts){
   const resetPage = !opts || opts.resetPage !== false;
   if(resetPage) state.trackPage = 1;
   const q = String(document.getElementById("trackQ").value || "").trim();
+  const vendor = String((document.getElementById("trackVendor") || {}).value || "").trim();
   const status = String(state.trackStatus || "").trim();
   const dateFrom = String(document.getElementById("trackFrom").value || "").trim();
   const dateTo = String(document.getElementById("trackTo").value || "").trim();
-  if(!q && !status && !dateFrom && !dateTo){
+  if(!q && !vendor && !status && !dateFrom && !dateTo){
     state.trackRows = [];
     state.trackLoaded = false;
     state.trackTotal = 0;
     state.trackPages = 1;
+    state.trackTruncated = false;
+    state.trackTruncatedMessage = "";
     renderTrack();
     return;
   }
   const params = new URLSearchParams();
   if(q) params.set("q", q);
+  if(vendor) params.set("vendor", vendor);
   if(status) params.set("status", status);
   if(dateFrom) params.set("date_from", dateFrom);
   if(dateTo) params.set("date_to", dateTo);
   params.set("page", String(state.trackPage || 1));
   params.set("page_size", String(state.trackPageSize || 50));
+  // Bust short server cache when filters change; reuse it for page flips.
+  params.set("refresh", resetPage ? "1" : "0");
   setBusy(true, "กำลังค้นประวัติ…");
   let failed = null;
   try {
@@ -2377,6 +2447,8 @@ async function searchTrack(opts){
       state.trackPage = Number(data.page || state.trackPage || 1);
       state.trackPageSize = Number(data.page_size || state.trackPageSize || 50) || 50;
       state.trackPages = Number(data.pages || Math.max(1, Math.ceil(state.trackTotal / state.trackPageSize) || 1));
+      state.trackTruncated = !!data.truncated;
+      state.trackTruncatedMessage = String(data.truncated_message || "");
       state.trackLoaded = true;
     }
   } catch (err) {
@@ -2457,19 +2529,37 @@ document.getElementById("trackStatus").addEventListener("click", (e) => {
   syncTrackStatusButtons();
   searchTrack({resetPage:true});
 });
+document.getElementById("trackRange").addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-range]");
+  if(!btn) return;
+  applyTrackRange(btn.getAttribute("data-range") || "7", {search:true});
+});
 document.getElementById("trackSearch").onclick = () => searchTrack({resetPage:true});
 document.getElementById("trackQ").addEventListener("keydown", (e) => {
   if(e.key !== "Enter") return;
   e.preventDefault();
   searchTrack({resetPage:true});
 });
+const trackVendorEl = document.getElementById("trackVendor");
+if(trackVendorEl){
+  trackVendorEl.addEventListener("keydown", (e) => {
+    if(e.key !== "Enter") return;
+    e.preventDefault();
+    searchTrack({resetPage:true});
+  });
+}
 ["trackFrom","trackTo"].forEach(id => {
   const el = document.getElementById(id);
   if(!el) return;
   el.addEventListener("change", () => {
+    if(state.trackRange !== "custom"){
+      state.trackRange = "custom";
+      syncTrackRangeButtons();
+    }
     if(state.trackLoaded) searchTrack({resetPage:true});
   });
 });
+applyTrackRange("7");
 function renderAudit(){
   const host = document.getElementById("auditList");
   if(!host || !IS_ADMIN) return;
