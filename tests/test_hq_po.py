@@ -2956,12 +2956,19 @@ def test_page_shows_track_tab_for_everyone_and_audit_for_admin():
     assert 'id="trackRange"' in plain
     assert 'data-range="7"' in plain
     assert 'id="trackVendor"' in plain
+    assert 'id="trackFilterBtn"' in plain
+    assert 'id="trackFilterPanel"' in plain
+    assert 'id="trackCustomDates"' in plain
+    assert 'id="trackActiveFilters"' in plain
+    assert "track-search-row" in plain
     assert "trackPageSize" in plain
     assert "page_size" in plain
     assert "refresh" in plain
     assert "truncated" in plain
     assert 'id="auditAdmin"' in plain
     assert "auditAdmin" in plain
+    # Compact history filters: no long hint; vendor lives in the filter panel.
+    assert "ติดตามประวัติสั่งซื้อ–รับสินค้าครบวงจร" not in plain
     admin = page(user_name="Admin", stamp_enabled=True, is_admin=True)
     assert "const IS_ADMIN = true;" in admin
     assert "/hq-po/api/audit/" in admin
