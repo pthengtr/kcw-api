@@ -52,12 +52,38 @@ body.has-dock main{padding-bottom:calc(92px + env(safe-area-inset-bottom))}
 .toggle button.on{background:var(--blue);color:#fff}
 .bar{display:flex;gap:8px;width:100%;align-items:stretch}
 .bar input[type=search]{flex:1;width:auto;min-width:0}
-#addProduct,#auditSearch{flex:none;min-height:44px;border:0;border-radius:12px;background:var(--blue);color:#fff;font-weight:700;padding:8px 12px;font-size:14px}
+#addProduct,#auditSearch,#trackSearch{flex:none;min-height:44px;border:0;border-radius:12px;background:var(--blue);color:#fff;font-weight:700;padding:8px 12px;font-size:14px}
+.track-filters{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%}
+.track-filters .span2{grid-column:1 / -1}
+.track-filters label{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:650;color:var(--muted)}
+.track-filters input,.track-filters select{min-height:40px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:14px;background:#fff;color:var(--text)}
+.track-row{padding:12px;border-top:1px solid var(--line);cursor:pointer}
+.track-row:first-child{border-top:0}
+.track-row:active,.track-row:hover{background:var(--blue-soft)}
+.track-row .top{display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
+.track-row .code{font-weight:700;color:var(--blue-deep);overflow-wrap:anywhere}
+.track-row .meta{color:var(--muted);font-size:12px;margin-top:2px;line-height:1.35;overflow-wrap:anywhere}
+.track-row .qtyline{margin-top:6px;font-size:13px;font-weight:650;color:var(--text);overflow-wrap:anywhere}
+.badge.open{background:#FEF3C7;color:#92400E}
+.badge.partial{background:#DBEAFE;color:#1E40AF}
+.badge.received{background:var(--ok-bg);color:var(--ok)}
+.badge.closed{background:#E5E7EB;color:#374151}
+.badge.canceled,.badge.dismissed{background:#FEE2E2;color:#991B1B}
+.badge.unknown{background:#F3F4F6;color:#6B7280}
+.timeline{padding:4px 0 8px}
+.timeline .ev{position:relative;padding:10px 12px 10px 28px;border-top:1px solid var(--line)}
+.timeline .ev:first-child{border-top:0}
+.timeline .ev::before{content:"";position:absolute;left:12px;top:16px;width:8px;height:8px;border-radius:50%;background:var(--blue)}
+.timeline .ev .when{font-size:12px;color:var(--muted);font-weight:650}
+.timeline .ev .label{font-weight:700;color:var(--blue-deep);margin-top:2px}
+.timeline .ev .detail{font-size:13px;margin-top:2px;line-height:1.35;overflow-wrap:anywhere}
+.audit-box{margin-top:12px}
 .audit-row{padding:12px;border-top:1px solid var(--line)}
 .audit-row:first-child{border-top:0}
 .audit-row .who{font-weight:700;color:var(--blue-deep)}
 .audit-row .meta{color:var(--muted);font-size:12px;margin-top:2px}
 .audit-row .diff{margin-top:6px;font-size:13px;line-height:1.4;overflow-wrap:anywhere}
+@media (max-width:560px){.track-filters{grid-template-columns:1fr}}
 .search-status{display:flex;align-items:center;gap:8px;margin:0;color:var(--blue-deep);font-size:13px;font-weight:650}
 .search-status[hidden]{display:none}
 .today{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0 0 12px}
@@ -371,7 +397,7 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
   <div class="tabs">
     <button type="button" id="tabOrder" class="on">รอสั่ง</button>
     <button type="button" id="tabDone">สั่งแล้ว</button>
-    <button type="button" id="tabAudit" hidden>ประวัติ</button>
+    <button type="button" id="tabAudit">ประวัติ</button>
   </div>
 </header>
 <main>
@@ -416,15 +442,54 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
   </section>
   <section id="auditView" hidden>
     <div class="toolbar">
-      <p class="view-hint">ค้นประวัติผู้ดำเนินการตามรหัสสินค้า — นำออก / ยกเลิกรอสั่ง / แก้ไขค่า L</p>
+      <p class="view-hint">ติดตามประวัติสั่งซื้อ–รับสินค้าครบวงจร · ค้นรหัส ชื่อสินค้า บริษัท เลข PO และช่วงวันที่</p>
+      <div class="track-filters">
+        <label class="span2">ค้นหา<input id="trackQ" type="search" placeholder="รหัส / ชื่อสินค้า / บริษัท / เลข PO" enterkeyhint="search" autocomplete="off"/></label>
+        <label>จากวันที่<input id="trackFrom" type="date"/></label>
+        <label>ถึงวันที่<input id="trackTo" type="date"/></label>
+        <label class="span2">สถานะ
+          <select id="trackStatus">
+            <option value="">ทั้งหมด</option>
+            <option value="waiting">รอสั่ง</option>
+            <option value="open">ค้างรับ</option>
+            <option value="partial">รับบางส่วน</option>
+            <option value="received">รับครบ</option>
+            <option value="closed">ปิดค้างรับ</option>
+            <option value="canceled">ยกเลิก</option>
+            <option value="dismissed">นำออก</option>
+            <option value="unknown">ไม่ทราบสถานะ</option>
+          </select>
+        </label>
+      </div>
       <div class="bar">
-        <input id="auditQ" type="search" placeholder="รหัสสินค้า เช่น 14010966" enterkeyhint="search" autocomplete="off" aria-label="ค้นประวัติตามรหัสสินค้า"/>
-        <button type="button" id="auditSearch">ค้นหา</button>
+        <button type="button" id="trackSearch">ค้นหา</button>
       </div>
     </div>
-    <div id="auditList"></div>
+    <div id="trackList"></div>
+    <div id="auditAdmin" class="audit-box" hidden>
+      <div class="card">
+        <h2><span class="title">Audit Trail (Admin)</span></h2>
+        <div style="padding:12px">
+          <p class="view-hint">ค้นประวัติผู้ดำเนินการตามรหัสสินค้า — นำออก / ยกเลิกรอสั่ง / แก้ไขค่า L</p>
+          <div class="bar">
+            <input id="auditQ" type="search" placeholder="รหัสสินค้า เช่น 14010966" enterkeyhint="search" autocomplete="off" aria-label="ค้นประวัติตามรหัสสินค้า"/>
+            <button type="button" id="auditSearch">ค้นหา</button>
+          </div>
+        </div>
+        <div id="auditList"></div>
+      </div>
+    </div>
   </section>
 </main>
+<div id="trackDetail" class="kcw-doc-overlay" hidden>
+  <div class="sheet-card" style="max-width:720px;margin:24px auto;background:#fff;border-radius:16px;overflow:hidden">
+    <div class="hist-top" style="display:flex;justify-content:space-between;gap:8px;padding:12px;background:var(--blue-soft)">
+      <div><strong id="trackDetailTitle">รายละเอียด</strong><div id="trackDetailSub" class="meta"></div></div>
+      <button type="button" id="trackDetailClose">ปิด</button>
+    </div>
+    <div id="trackDetailBody" class="timeline"></div>
+  </div>
+</div>
 <div id="dock" hidden><button type="button" id="dockConfirm">ดูใบส่งเจ้าหนี้</button></div>
 <div id="sheet" class="kcw-doc-overlay" hidden>
   <div class="kcw-doc-toolbar" role="toolbar" aria-label="เครื่องมือใบสั่งซื้อ">
@@ -501,10 +566,10 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
 const USER = __USER_JSON__;
 const STAMP = __STAMP__;
 const IS_ADMIN = __IS_ADMIN__;
-const state = {items:[], view:"vendor", tab:"order", doneMode:"bill", orderSort:"new", holdSort:"old", vendorKey:null, vendorName:"", vendorSort:"count", historyOnly:false, vendorHits:[], vendorQuery:"", historyLoaded:{}, historyLoading:false, vendorInsight:"", source:"all", q:"", orders:[], ordersLoaded:false, doneQ:"", hold:[], holdLoaded:false, busy:false, loading:true, sheet:[], forms:null, variant:"simple", lastShareUrl:"", lastShareExpires:604800, sheetSaved:false, insightLoaded:false, insightLoading:false, catalogQ:"", catalogHits:[], catalogQuery:"", catalogLoading:false, catalogPick:null, catalogVendor:"", catalogVendorName:"", catalogPeerPick:false, catalogPeerOrigin:"", auditRows:[], auditQ:"", auditLoaded:false};
+const state = {items:[], view:"vendor", tab:"order", doneMode:"bill", orderSort:"new", holdSort:"old", vendorKey:null, vendorName:"", vendorSort:"count", historyOnly:false, vendorHits:[], vendorQuery:"", historyLoaded:{}, historyLoading:false, vendorInsight:"", source:"all", q:"", orders:[], ordersLoaded:false, doneQ:"", hold:[], holdLoaded:false, busy:false, loading:true, sheet:[], forms:null, variant:"simple", lastShareUrl:"", lastShareExpires:604800, sheetSaved:false, insightLoaded:false, insightLoading:false, catalogQ:"", catalogHits:[], catalogQuery:"", catalogLoading:false, catalogPick:null, catalogVendor:"", catalogVendorName:"", catalogPeerPick:false, catalogPeerOrigin:"", auditRows:[], auditQ:"", auditLoaded:false, trackRows:[], trackLoaded:false, trackDetail:null};
 if(IS_ADMIN){
-  const tab = document.getElementById("tabAudit");
-  if(tab) tab.hidden = false;
+  const admin = document.getElementById("auditAdmin");
+  if(admin) admin.hidden = false;
 }
 let insightGen = 0;
 let searchTimer = 0;
@@ -2112,17 +2177,27 @@ function setTab(name){
   if(auditView) auditView.hidden = name !== "audit";
   syncDock();
   if(name === "done") setDoneMode(state.doneMode);
-  if(name === "audit") renderAudit();
+  if(name === "audit") renderTrack();
 }
 document.getElementById("tabOrder").onclick = () => setTab("order");
 document.getElementById("tabDone").onclick = () => setTab("done");
-document.getElementById("tabAudit").onclick = () => { if(IS_ADMIN) setTab("audit"); };
+document.getElementById("tabAudit").onclick = () => setTab("audit");
 document.getElementById("doneBill").onclick = () => setDoneMode("bill");
 document.getElementById("doneProduct").onclick = () => setDoneMode("product");
 const AUDIT_ACTION = {
   dismiss_waiting: "นำออกจากรอสั่งซื้อ",
   cancel_waiting: "ยกเลิกรายการรอสั่งซื้อ",
   edit_qtymin: "แก้ไขค่า L"
+};
+const TRACK_BADGE = {
+  waiting: "wait",
+  open: "open",
+  partial: "partial",
+  received: "received",
+  closed: "closed",
+  canceled: "canceled",
+  dismissed: "dismissed",
+  unknown: "unknown"
 };
 function auditDiff(before, after){
   const b = before && typeof before === "object" ? before : {};
@@ -2131,9 +2206,136 @@ function auditDiff(before, after){
   if(!keys.length) return "";
   return keys.map(k => `${esc(k)}: ${esc(b[k] == null ? "—" : b[k])} → ${esc(a[k] == null ? "—" : a[k])}`).join(" · ");
 }
+function qtyPair(n, ui){
+  const v = (n == null || n === "") ? "—" : String(n);
+  return ui ? `${esc(v)} ${esc(ui)}` : esc(v);
+}
+function dayText(v){
+  if(!v) return "—";
+  const s = String(v).slice(0, 10);
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : esc(s);
+}
+function renderTrack(){
+  const host = document.getElementById("trackList");
+  if(!host) return;
+  if(!state.trackLoaded){
+    host.innerHTML = '<div class="empty">ใส่คำค้นหรือเลือกสถานะแล้วกดค้นหา — ค้นได้ย้อนหลังเกิน 80 PO ล่าสุด</div>';
+    if(IS_ADMIN) renderAudit();
+    return;
+  }
+  const rows = state.trackRows || [];
+  if(!rows.length){
+    host.innerHTML = '<div class="empty">ไม่พบรายการตามเงื่อนไข</div>';
+    if(IS_ADMIN) renderAudit();
+    return;
+  }
+  host.innerHTML = `<div class="card">${rows.map(row => {
+    const badge = TRACK_BADGE[row.status] || "wait";
+    const vendor = row.vendor_name ? `${row.vendor_name} · ${row.vendor_acctno || ""}` : (row.vendor_acctno || "—");
+    const days = row.outstanding_days != null ? ` · ค้าง ${esc(row.outstanding_days)} วัน` : "";
+    const recv = row.receive_date
+      ? `รับ ${dayText(row.receive_date)} · ${esc(row.receiver || "—")} · บิล ${esc(row.receive_billno || "—")}`
+      : "";
+    return `<div class="track-row" data-track-id="${esc(String(row.iclow_id || ""))}">
+      <div class="top"><div class="code"><span class="sku">${esc(row.bcode || "—")}</span> ${esc(row.descr || "")}</div><span class="badge ${badge}">${esc(row.status_label || row.status || "")}</span></div>
+      <div class="meta">รอสั่ง ${dayText(row.waiting_at)} · สั่ง ${dayText(row.ordered_at)} · ผู้สั่ง ${esc(row.ordered_by || "—")}</div>
+      <div class="meta">เจ้าหนี้ ${esc(vendor)} · PO ${esc(row.docno || "—")}${days}</div>
+      <div class="qtyline">สั่ง ${qtyPair(row.ordered_qty, row.ui)} · รับแล้ว ${qtyPair(row.received_qty, row.ui)} · ค้างรับ ${qtyPair(row.open_qty, row.ui)}</div>
+      ${recv ? `<div class="meta">${recv}</div>` : ""}
+    </div>`;
+  }).join("")}</div>`;
+  if(IS_ADMIN) renderAudit();
+}
+async function searchTrack(){
+  if(state.busy) return;
+  const q = String(document.getElementById("trackQ").value || "").trim();
+  const status = String(document.getElementById("trackStatus").value || "").trim();
+  const dateFrom = String(document.getElementById("trackFrom").value || "").trim();
+  const dateTo = String(document.getElementById("trackTo").value || "").trim();
+  if(!q && !status && !dateFrom && !dateTo){
+    state.trackRows = [];
+    state.trackLoaded = false;
+    renderTrack();
+    return;
+  }
+  const params = new URLSearchParams();
+  if(q) params.set("q", q);
+  if(status) params.set("status", status);
+  if(dateFrom) params.set("date_from", dateFrom);
+  if(dateTo) params.set("date_to", dateTo);
+  params.set("limit", "150");
+  setBusy(true, "กำลังค้นประวัติ…");
+  let failed = null;
+  try {
+    const res = await fetch("/hq-po/api/track?" + params.toString());
+    const data = await res.json().catch(()=>({}));
+    if(!res.ok) failed = new Error(data.message || "ค้นประวัติไม่สำเร็จ");
+    else {
+      state.trackRows = data.items || [];
+      state.trackLoaded = true;
+    }
+  } catch (err) {
+    failed = err;
+  } finally {
+    setBusy(false);
+  }
+  if(failed){ alert(failed.message || "ค้นประวัติไม่สำเร็จ"); return; }
+  renderTrack();
+}
+async function openTrackDetail(iclowId){
+  if(!iclowId || state.busy) return;
+  setBusy(true, "กำลังโหลดไทม์ไลน์…");
+  let failed = null;
+  let data = null;
+  try {
+    const res = await fetch("/hq-po/api/track/" + encodeURIComponent(iclowId));
+    data = await res.json().catch(()=>({}));
+    if(!res.ok) failed = new Error(data.message || "โหลดรายละเอียดไม่สำเร็จ");
+  } catch (err) {
+    failed = err;
+  } finally {
+    setBusy(false);
+  }
+  if(failed){ alert(failed.message || "โหลดรายละเอียดไม่สำเร็จ"); return; }
+  state.trackDetail = data;
+  const item = data.item || {};
+  document.getElementById("trackDetailTitle").textContent = `${item.bcode || "—"} · ${item.status_label || ""}`;
+  document.getElementById("trackDetailSub").textContent = `${item.docno || "—"} · ${item.vendor_name || item.vendor_acctno || ""}`;
+  const events = data.timeline || [];
+  const audits = data.audits || [];
+  let html = events.map(ev => `<div class="ev"><div class="when">${dayText(ev.at)}</div><div class="label">${esc(ev.label || "")}</div><div class="detail">${esc(ev.detail || "")}</div></div>`).join("");
+  if(!events.length) html = '<div class="empty">ยังไม่มีไทม์ไลน์</div>';
+  if(IS_ADMIN && audits.length){
+    html += `<div class="ev"><div class="when">Admin</div><div class="label">Audit Trail</div><div class="detail">${audits.map(row => {
+      const when = row.acted_at ? new Date(row.acted_at).toLocaleString("th-TH", {hour12:false}) : "—";
+      const action = AUDIT_ACTION[row.action] || row.action || "—";
+      return `${esc(when)} · ${esc(action)} · ${esc(row.display_name || row.line_user_id || "—")}`;
+    }).join("<br/>")}</div></div>`;
+  }
+  document.getElementById("trackDetailBody").innerHTML = html;
+  document.getElementById("trackDetail").hidden = false;
+}
+document.getElementById("trackDetailClose").onclick = () => {
+  document.getElementById("trackDetail").hidden = true;
+};
+document.getElementById("trackDetail").addEventListener("click", (e) => {
+  if(e.target.id === "trackDetail") document.getElementById("trackDetail").hidden = true;
+});
+document.getElementById("trackList").addEventListener("click", (e) => {
+  const row = e.target.closest("[data-track-id]");
+  if(!row) return;
+  openTrackDetail(row.getAttribute("data-track-id"));
+});
+document.getElementById("trackSearch").onclick = () => searchTrack();
+document.getElementById("trackQ").addEventListener("keydown", (e) => {
+  if(e.key !== "Enter") return;
+  e.preventDefault();
+  searchTrack();
+});
 function renderAudit(){
   const host = document.getElementById("auditList");
-  if(!host) return;
+  if(!host || !IS_ADMIN) return;
   if(!state.auditLoaded && !state.auditQ){
     host.innerHTML = '<div class="empty">ใส่รหัสสินค้าแล้วกดค้นหา</div>';
     return;
@@ -2143,14 +2345,14 @@ function renderAudit(){
     host.innerHTML = `<div class="empty">ไม่พบประวัติสำหรับ ${esc(state.auditQ || "")}</div>`;
     return;
   }
-  host.innerHTML = `<div class="card">${rows.map(row => {
+  host.innerHTML = rows.map(row => {
     const when = row.acted_at ? new Date(row.acted_at).toLocaleString("th-TH", {hour12:false}) : "—";
     const who = row.display_name || row.line_user_id || "—";
     const uid = row.line_user_id && row.display_name ? row.line_user_id : "";
     const action = AUDIT_ACTION[row.action] || row.action || "—";
     const diff = auditDiff(row.before, row.after);
     return `<div class="audit-row"><div class="who">${esc(who)}${uid ? ` <span class="meta">(${esc(uid)})</span>` : ""}</div><div class="meta">${esc(when)} · ${esc(action)}${row.source ? ` · ${esc(row.source)}` : ""}${row.iclow_id ? ` · ICLOW ${esc(row.iclow_id)}` : ""}</div>${diff ? `<div class="diff">${diff}</div>` : ""}</div>`;
-  }).join("")}</div>`;
+  }).join("");
 }
 async function searchAudit(){
   if(!IS_ADMIN || state.busy) return;

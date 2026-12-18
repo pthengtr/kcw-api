@@ -19,6 +19,11 @@ _QTY = (
     "THEN CONVERT(decimal(18,4), REPLACE(CONVERT(varchar(40), QTY), ',', '')) "
     "ELSE 0 END"
 )
+_MTP = (
+    "CASE WHEN ISNUMERIC(REPLACE(CONVERT(varchar(40), MTP), ',', '')) = 1 "
+    "THEN CONVERT(decimal(18,4), REPLACE(CONVERT(varchar(40), MTP), ',', '')) "
+    "ELSE 1 END"
+)
 _NOT_CANCELED = f"{_NV('CANCELED', 10)} <> 'Y'"
 _ORDERED_N = f"{_NV('ORDERED', 10)} <> 'Y'"
 
@@ -39,12 +44,15 @@ def _row_from_mapping(row: Any) -> dict[str, Any]:
         "mcode": str(row.get("MCODE") or "").strip(),
         "qty": _qty(row.get("QTY")),
         "ui": str(row.get("UI") or "").strip(),
+        "mtp": _qty(row.get("MTP")) or 1.0,
         "ordered": str(row.get("ORDERED") or "").strip().upper(),
         "received": str(row.get("RECEIVED") or "").strip().upper(),
         "canceled": str(row.get("CANCELED") or "").strip().upper(),
         "docno": str(row.get("DOCNO") or "").strip(),
         "rcvdno": str(row.get("RCVDNO") or "").strip(),
         "rcvddate": str(row.get("RCVDDATE") or "").strip()[:10],
+        "billdate": str(row.get("BILLDATE") or "").strip()[:10],
+        "docdate": str(row.get("DOCDATE") or "").strip()[:10],
     }
 
 
@@ -56,12 +64,15 @@ _SELECT = f"""
     {_NV('MCODE', 80)} AS MCODE,
     {_QTY} AS QTY,
     {_NV('UI', 20)} AS UI,
+    {_MTP} AS MTP,
     {_NV('ORDERED', 10)} AS ORDERED,
     {_NV('RECEIVED', 10)} AS RECEIVED,
     {_NV('CANCELED', 10)} AS CANCELED,
     {_NV('DOCNO', 80)} AS DOCNO,
     {_NV('RCVDNO', 40)} AS RCVDNO,
-    CONVERT(varchar(10), RCVDDATE, 23) AS RCVDDATE
+    CONVERT(varchar(10), RCVDDATE, 23) AS RCVDDATE,
+    CONVERT(varchar(10), BILLDATE, 23) AS BILLDATE,
+    CONVERT(varchar(10), DOCDATE, 23) AS DOCDATE
 """
 
 
@@ -165,8 +176,7 @@ def fetch_incoming_lines() -> list[dict[str, Any]]:
     offset = 0
     sql = text(
         f"""
-        SELECT {_SELECT},
-          CONVERT(varchar(10), DOCDATE, 23) AS DOCDATE
+        SELECT {_SELECT}
         FROM dbo.ICLOW WITH (NOLOCK)
         WHERE {_NV('ORDERED', 10)} = 'Y'
           AND {_NV('RECEIVED', 10)} <> 'Y'
@@ -182,9 +192,7 @@ def fetch_incoming_lines() -> list[dict[str, Any]]:
             if not batch:
                 break
             for row in batch:
-                parsed = _row_from_mapping(row)
-                parsed["docdate"] = str(row.get("DOCDATE") or "")[:10]
-                rows.append(parsed)
+                rows.append(_row_from_mapping(row))
             if len(batch) < _PAGE:
                 break
             offset += _PAGE
@@ -884,3 +892,44 @@ def fetch_vendor_names(acctnos: list[str]) -> dict[str, str]:
                 if acct and name:
                     out[acct] = name
     return out
+
+
+def search_waiting_rows(
+    *,
+    q: str = "",
+    bcode: str = "",
+    vendor: str = "",
+    limit: int = 80,
+) -> list[dict[str, Any]]:
+    """Unordered ICLOW rows for track-history (รอสั่ง). Read-only."""
+    engine = get_site_engine("hq")
+    code = str(bcode or "").strip()
+    text_q = str(q or "").strip()
+    acct = str(vendor or "").strip()
+    lim = max(1, min(int(limit or 80), 200))
+    clauses = [f"{_NOT_CANCELED}", f"{_ORDERED_N}", f"{_NV('BCODE', 40)} LIKE '%[0-9]%'"]
+    params: dict[str, Any] = {"lim": lim}
+    if code:
+        clauses.append(f"{_NV('BCODE', 40)} LIKE :bcode")
+        params["bcode"] = f"{code}%"
+    if acct:
+        clauses.append(f"{_NV('VENDOR', 40)} = :vendor")
+        params["vendor"] = acct
+    if text_q and not code:
+        clauses.append(
+            f"({_NV('BCODE', 40)} LIKE :qq OR {_NV('DESCR', 400)} LIKE :qq "
+            f"OR {_NV('DOCNO', 80)} LIKE :qq OR {_NV('VENDOR', 40)} LIKE :qq)"
+        )
+        params["qq"] = f"%{text_q}%"
+    where = " AND ".join(clauses)
+    sql = text(
+        f"""
+        SELECT TOP (:lim) {_SELECT}
+        FROM dbo.ICLOW WITH (NOLOCK)
+        WHERE {where}
+        ORDER BY BILLDATE DESC, ID DESC
+        """
+    )
+    with engine.connect() as conn:
+        rows = conn.execute(sql, params).mappings().all()
+    return [_row_from_mapping(row) for row in rows]

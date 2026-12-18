@@ -42,6 +42,8 @@ from src.hq_po.service import (
     vendor_ordered_payload,
     vendor_search_payload,
     waiting_audit_payload,
+    track_search_payload,
+    track_detail_payload,
 )
 from src.hq_po.pdf import (
     build_sheet_pdf,
@@ -730,6 +732,52 @@ def api_update_qtymin(bcode: str, body: QtyminBody, request: Request):
         )
     except HqPoError as exc:
         return _error(exc, 400 if exc.code == "missing" else 409)
+
+
+@router.get("/api/track")
+def api_track_search(
+    request: Request,
+    q: str = "",
+    bcode: str = "",
+    vendor: str = "",
+    docno: str = "",
+    status: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    limit: int = 100,
+):
+    _, err = _require_api(request)
+    if err:
+        return err
+    try:
+        return track_search_payload(
+            q=q,
+            bcode=bcode,
+            vendor=vendor,
+            docno=docno,
+            status=status,
+            date_from=date_from,
+            date_to=date_to,
+            limit=limit,
+        )
+    except HqPoError as exc:
+        return _error(exc, 400 if exc.code == "missing" else 502)
+    except Exception as exc:
+        return JSONResponse({"error": "track_failed", "message": str(exc)}, status_code=502)
+
+
+@router.get("/api/track/{iclow_id}")
+def api_track_detail(iclow_id: int, request: Request):
+    ident, err = _require_api(request)
+    if err:
+        return err
+    include_audit = can_search_waiting_audit(getattr(ident, "line_user_id", None))
+    try:
+        return track_detail_payload(iclow_id, include_audit=include_audit)
+    except HqPoError as exc:
+        return _error(exc, 400 if exc.code == "missing" else 502)
+    except Exception as exc:
+        return JSONResponse({"error": "track_failed", "message": str(exc)}, status_code=502)
 
 
 @router.get("/api/audit/{bcode}")
