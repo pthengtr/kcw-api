@@ -2068,3 +2068,21 @@ def test_ui_includes_cash_buy_tab():
     assert 'id="panelCashBuy"' in html
     assert "cash-buy/settle" in html
     assert "cashbuy" in html
+    assert "จ่ายบิลซื้อสด" in html
+    # Tools (cash-buy + AP search) sit outside numbered steps 1–4.
+    flow_nav = '<nav class="tabs tabs-flow"'
+    tools_nav = '<nav class="tabs tabs-tools"'
+    assert flow_nav in html
+    assert tools_nav in html
+    flow_idx = html.index(flow_nav)
+    tools_idx = html.index(tools_nav)
+    assert flow_idx < tools_idx
+    assert (
+        html.index('id="tabCreate"')
+        < html.index('id="tabPending"')
+        < html.index('id="tabAwaitProof"')
+        < html.index('id="tabVoucher"')
+        < tools_idx
+        < html.index('id="tabCashBuy"')
+        < html.index('id="tabByAp"')
+    )

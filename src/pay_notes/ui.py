@@ -115,8 +115,12 @@ h1 { margin:0; font-size:1.2rem; font-weight:700; letter-spacing:-.01em; color:v
   flex:0 0 auto;
 }
 html[data-theme="dark"] .avatar { background:var(--acc-soft); color:#8eb0d0; }
+.tabs-wrap {
+  display:flex; flex-direction:column; gap:.35rem;
+  margin-top:.7rem; width:100%;
+}
 .tabs {
-  display:flex; gap:.5rem; margin-top:.7rem; width:100%;
+  display:flex; gap:.5rem; width:100%;
   overflow-x:visible; scroll-snap-type:none;
 }
 .tabs::-webkit-scrollbar { display:none; }
@@ -128,6 +132,10 @@ html[data-theme="dark"] .avatar { background:var(--acc-soft); color:#8eb0d0; }
 }
 .tabs .t-short { display:none; }
 .tabs button.on { color:var(--acc); font-weight:600; border-bottom-color:var(--acc); }
+.tabs-tools {
+  border-top:1px solid var(--line); padding-top:.2rem;
+}
+.tabs-tools button { font-size:.88rem; padding:.4rem .45rem .55rem; }
 main { max-width:1120px; margin:0 auto; padding:var(--space-page-y) var(--space-page-x) var(--space-page-b); }
 .panel { display:none; }
 .panel.on { display:block; }
@@ -426,9 +434,14 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
 .muted { color:var(--muted); font-size:.82rem; }
 .toggle { display:flex; align-items:center; gap:.35rem; font-size:.82rem; color:var(--muted); }
 @media (max-width: 834px) {
-  .tabs {
+  .tabs-wrap { margin-top:.6rem; gap:.3rem; }
+  .tabs-flow {
     display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:.35rem;
-    margin-top:.6rem; overflow-x:visible; scroll-snap-type:none;
+    overflow-x:visible; scroll-snap-type:none;
+  }
+  .tabs-tools {
+    display:grid; grid-template-columns:1fr 1fr; gap:.35rem;
+    border-top:0; padding-top:0;
   }
   .tabs button {
     flex:unset; min-width:0; text-align:center; white-space:normal;
@@ -440,16 +453,14 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
     background:var(--acc-soft); color:var(--acc); font-weight:600;
     box-shadow:inset 0 0 0 1px rgba(47,107,255,.25);
   }
-  .tabs button#tabByAp {
-    grid-column:1 / -1; margin-top:.1rem; min-height:2.1rem;
-    font-size:.76rem;
-  }
+  .tabs-tools button { font-size:.76rem; min-height:2.1rem; }
   .tabs .t-full { display:none; }
   .tabs .t-short { display:inline; }
 }
 @media (min-width: 835px) and (max-width: 1399px) {
+  .tabs-wrap { margin-top:.6rem; gap:.3rem; }
   .tabs {
-    display:flex; gap:.4rem; margin-top:.6rem;
+    display:flex; gap:.4rem;
     overflow-x:visible; scroll-snap-type:none;
   }
   .tabs button {
@@ -462,11 +473,13 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
     background:var(--acc-soft); color:var(--acc); font-weight:600;
     box-shadow:inset 0 0 0 1px rgba(47,107,255,.25);
   }
+  .tabs-tools { border-top:0; padding-top:0; }
   .tabs .t-full { display:none; }
   .tabs .t-short { display:inline; }
 }
 @media (min-width: 1000px) and (max-width: 1399px) {
   .tabs button { font-size:.84rem; padding:.5rem .45rem; }
+  .tabs-tools button { font-size:.82rem; }
   .tabs .t-full { display:inline; }
   .tabs .t-short { display:none; }
 }
@@ -487,9 +500,10 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
     display:-webkit-box; -webkit-line-clamp:1; -webkit-box-orient:vertical;
     overflow:hidden; line-height:1.3; max-height:1.3em; font-size:.72rem;
   }
-  .tabs { gap:.25rem; margin-top:.45rem; }
+  .tabs-wrap { gap:.25rem; margin-top:.45rem; }
+  .tabs { gap:.25rem; }
   .tabs button { font-size:.72rem; padding:.42rem .2rem; min-height:2.05rem; border-radius:.5rem; }
-  .tabs button#tabByAp { min-height:1.95rem; font-size:.7rem; }
+  .tabs-tools button { min-height:1.95rem; font-size:.7rem; }
   .panel-intro { margin:0 0 .35rem; font-size:.74rem; line-height:1.35; }
   .card { padding:.55rem .6rem; border-radius:.65rem; }
   .card.card-table { padding:0; }
@@ -689,14 +703,18 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
     </div>
     <button type="button" class="avatar" id="themeBtn" title="สลับธีม" aria-label="สลับธีม">__INITIALS__</button>
   </div>
-  <nav class="tabs" aria-label="ขั้นตอนงาน">
-    <button type="button" id="tabCreate" class="on"><span class="t-full">1. สร้าง</span><span class="t-short">1. สร้าง</span></button>
-    <button type="button" id="tabCashBuy"><span class="t-full">ซื้อสด</span><span class="t-short">ซื้อสด</span></button>
-    <button type="button" id="tabPending"><span class="t-full">2. รอชำระ</span><span class="t-short">2. รอจ่าย</span></button>
-    <button type="button" id="tabAwaitProof"><span class="t-full">3. รอแนบหลักฐาน</span><span class="t-short">3. หลักฐาน</span></button>
-    <button type="button" id="tabVoucher"><span class="t-full">4. ใบสำคัญจ่าย</span><span class="t-short">4. สำคัญจ่าย</span></button>
-    <button type="button" id="tabByAp"><span class="t-full">ค้นหาตามเจ้าหนี้</span><span class="t-short">ค้นหาเจ้าหนี้</span></button>
-  </nav>
+  <div class="tabs-wrap">
+    <nav class="tabs tabs-flow" aria-label="ขั้นตอนงาน">
+      <button type="button" id="tabCreate" class="on"><span class="t-full">1. สร้าง</span><span class="t-short">1. สร้าง</span></button>
+      <button type="button" id="tabPending"><span class="t-full">2. รอชำระ</span><span class="t-short">2. รอจ่าย</span></button>
+      <button type="button" id="tabAwaitProof"><span class="t-full">3. รอแนบหลักฐาน</span><span class="t-short">3. หลักฐาน</span></button>
+      <button type="button" id="tabVoucher"><span class="t-full">4. ใบสำคัญจ่าย</span><span class="t-short">4. สำคัญจ่าย</span></button>
+    </nav>
+    <nav class="tabs tabs-tools" aria-label="เมนูเสริม">
+      <button type="button" id="tabCashBuy"><span class="t-full">จ่ายบิลซื้อสด</span><span class="t-short">จ่ายซื้อสด</span></button>
+      <button type="button" id="tabByAp"><span class="t-full">ค้นหาตามเจ้าหนี้</span><span class="t-short">ค้นหาเจ้าหนี้</span></button>
+    </nav>
+  </div>
 </header>
 <main>
   <section id="panelCreate" class="panel on">
@@ -1316,7 +1334,7 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
 
 <dialog id="dlgCashBuy" class="dlg">
   <div class="dlg-head">
-    <h2>บันทึกซื้อสด</h2>
+    <h2>บันทึกจ่ายบิลซื้อสด</h2>
     <button type="button" class="dlg-x" id="btnCloseCashBuy" aria-label="ปิด">×</button>
   </div>
   <div class="dlg-body">
@@ -1809,7 +1827,7 @@ function setCrumb(tab, extra) {
   const base = `${USER_NAME} · HQ only · ${flow}`;
   const labels = {
     create: 'สร้างใบวางบิล',
-    cashbuy: 'ซื้อสด',
+    cashbuy: 'จ่ายบิลซื้อสด',
     pending: 'รอชำระ',
     awaitproof: 'รอแนบหลักฐาน',
     voucher: 'ใบสำคัญจ่าย',
