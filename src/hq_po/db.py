@@ -285,6 +285,143 @@ def list_orders(client: Client, *, limit: int = 80) -> list[dict[str, Any]]:
     return headers
 
 
+def search_track_po_lines(
+    client: Client,
+    *,
+    q: str = "",
+    bcode: str = "",
+    vendor: str = "",
+    docno: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    iclow_id: int | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """PO lines + order header fields for track history (beyond the 80-PO list).
+
+    Includes canceled lines/orders so ประวัติ can show ยกเลิก / นำออก.
+    """
+    lim = max(1, min(int(limit or 100), 500))
+    code = str(bcode or "").strip()
+    acct = str(vendor or "").strip()
+    po = str(docno or "").strip()
+    text_q = str(q or "").strip()
+    d0 = str(date_from or "").strip()[:10]
+    d1 = str(date_to or "").strip()[:10]
+
+    order_ids: list[str] | None = None
+    if po or acct or d0 or d1 or (text_q and text_q.upper().startswith("HP")):
+        oq = _table(client, "orders").select(
+            "order_id,docno,vendor_acctno,vendor_name,ordered_by,ordered_at,status,cancel_reason"
+        )
+        if po:
+            oq = oq.ilike("docno", f"%{po}%")
+        elif text_q and text_q.upper().startswith("HP"):
+            oq = oq.ilike("docno", f"%{text_q}%")
+        if acct:
+            oq = oq.or_(f"vendor_acctno.ilike.%{acct}%,vendor_name.ilike.%{acct}%")
+        if d0:
+            oq = oq.gte("ordered_at", f"{d0}T00:00:00+00:00")
+        if d1:
+            oq = oq.lte("ordered_at", f"{d1}T23:59:59.999+00:00")
+        headers = _rows(oq.order("ordered_at", desc=True).limit(min(lim * 3, 800)).execute())
+        order_ids = [str(h["order_id"]) for h in headers if h.get("order_id")]
+        if not order_ids and (po or (text_q and text_q.upper().startswith("HP"))):
+            return []
+        by_order = {str(h["order_id"]): h for h in headers}
+    else:
+        by_order = {}
+
+    lq = _table(client, "lines").select(
+        "line_id,order_id,iclow_id,bcode,descr,qty,ui,canceled_at,created_at"
+    )
+    if iclow_id:
+        lq = lq.eq("iclow_id", int(iclow_id))
+    if code:
+        lq = lq.ilike("bcode", f"{code}%")
+    elif text_q and not text_q.upper().startswith("HP"):
+        # Product code / name / model-ish text on the line.
+        lq = lq.or_(f"bcode.ilike.%{text_q}%,descr.ilike.%{text_q}%")
+    if order_ids is not None:
+        if not order_ids:
+            return []
+        lines: list[dict[str, Any]] = []
+        for start in range(0, len(order_ids), 80):
+            chunk = order_ids[start : start + 80]
+            lines.extend(_rows(lq.in_("order_id", chunk).execute()))
+    else:
+        lines = _rows(lq.order("created_at", desc=True).limit(lim).execute())
+
+    missing = [
+        str(line.get("order_id") or "")
+        for line in lines
+        if line.get("order_id") and str(line.get("order_id")) not in by_order
+    ]
+    missing = list(dict.fromkeys(missing))
+    for start in range(0, len(missing), 80):
+        chunk = missing[start : start + 80]
+        for header in _rows(
+            _table(client, "orders")
+            .select(
+                "order_id,docno,vendor_acctno,vendor_name,ordered_by,ordered_at,status,cancel_reason"
+            )
+            .in_("order_id", chunk)
+            .execute()
+        ):
+            by_order[str(header["order_id"])] = header
+
+    # Optional free-text vendor match when the user typed a company name into q
+    # and we did not already filter orders by vendor.
+    if text_q and not acct and not text_q.upper().startswith("HP") and not code:
+        needle = text_q.lower()
+        filtered: list[dict[str, Any]] = []
+        for line in lines:
+            header = by_order.get(str(line.get("order_id") or "")) or {}
+            blob = " ".join(
+                [
+                    str(line.get("bcode") or ""),
+                    str(line.get("descr") or ""),
+                    str(header.get("docno") or ""),
+                    str(header.get("vendor_acctno") or ""),
+                    str(header.get("vendor_name") or ""),
+                ]
+            ).lower()
+            if needle in blob:
+                filtered.append(line)
+        lines = filtered
+
+    out: list[dict[str, Any]] = []
+    for line in lines:
+        header = by_order.get(str(line.get("order_id") or "")) or {}
+        if not header:
+            continue
+        if acct:
+            hay = f"{header.get('vendor_acctno') or ''} {header.get('vendor_name') or ''}".lower()
+            if acct.lower() not in hay:
+                continue
+        if d0 or d1:
+            ordered_at = str(header.get("ordered_at") or "")[:10]
+            if d0 and ordered_at and ordered_at < d0:
+                continue
+            if d1 and ordered_at and ordered_at > d1:
+                continue
+        out.append(
+            {
+                **line,
+                "docno": header.get("docno"),
+                "vendor_acctno": header.get("vendor_acctno"),
+                "vendor_name": header.get("vendor_name"),
+                "ordered_by": header.get("ordered_by"),
+                "ordered_at": header.get("ordered_at"),
+                "order_status": header.get("status"),
+                "cancel_reason": header.get("cancel_reason"),
+            }
+        )
+        if len(out) >= lim:
+            break
+    return out
+
+
 def release_marks_for(client: Client, iclow_ids: list[int]) -> dict[int, dict[str, Any]]:
     """Cancel decisions that send a ค้างรับ line back to รอสั่ง."""
     ids: list[int] = []

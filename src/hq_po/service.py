@@ -714,6 +714,38 @@ def waiting_audit_payload(bcode: str, *, limit: int = 100) -> dict[str, Any]:
     return {"bcode": code, "rows": rows}
 
 
+def track_search_payload(
+    *,
+    q: str = "",
+    bcode: str = "",
+    vendor: str = "",
+    docno: str = "",
+    status: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    limit: int = 100,
+) -> dict[str, Any]:
+    """Full PO lifecycle search for the ประวัติ tab (read-only)."""
+    from src.hq_po.track_history import track_search_payload as _search
+
+    return _search(
+        q=q,
+        bcode=bcode,
+        vendor=vendor,
+        docno=docno,
+        status=status,
+        date_from=date_from,
+        date_to=date_to,
+        limit=limit,
+    )
+
+
+def track_detail_payload(iclow_id: int, *, include_audit: bool = False) -> dict[str, Any]:
+    """One ICLOW track row + timeline (admin may include waiting-action audit)."""
+    from src.hq_po.track_history import track_detail_payload as _detail
+
+    return _detail(iclow_id, include_audit=include_audit)
+
 def _apply_confirm_qtymin(
     lines: list[dict[str, Any]],
     *,

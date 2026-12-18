@@ -2946,11 +2946,278 @@ def test_waiting_audit_payload_lists_rows(monkeypatch):
     assert payload["rows"][0]["action"] == "dismiss_waiting"
 
 
-def test_page_shows_audit_tab_for_admin_only():
+def test_page_shows_track_tab_for_everyone_and_audit_for_admin():
     plain = page(user_name="Staff", stamp_enabled=True, is_admin=False)
     assert "const IS_ADMIN = false;" in plain
-    assert 'id="tabAudit" hidden' in plain
+    assert 'id="tabAudit"' in plain
+    assert "/hq-po/api/track" in plain
+    assert 'id="auditAdmin"' in plain
+    assert "auditAdmin" in plain
     admin = page(user_name="Admin", stamp_enabled=True, is_admin=True)
     assert "const IS_ADMIN = true;" in admin
     assert "/hq-po/api/audit/" in admin
     assert "นำออกจากรอสั่งซื้อ" in admin
+    assert "Audit Trail (Admin)" in admin
+
+
+def test_derive_status_keeps_unknown_separate_from_open():
+    from src.hq_po.track_history import (
+        STATUS_CLOSED,
+        STATUS_DISMISSED,
+        STATUS_OPEN,
+        STATUS_PARTIAL,
+        STATUS_RECEIVED,
+        STATUS_UNKNOWN,
+        STATUS_WAITING,
+        derive_status,
+    )
+
+    assert (
+        derive_status(
+            iclow=None,
+            ordered_qty=5,
+            received_qty=0,
+            open_qty=0,
+            close_remaining=False,
+            po_canceled=False,
+            cancel_reason=None,
+        )
+        == STATUS_UNKNOWN
+    )
+    assert (
+        derive_status(
+            iclow={"ordered": "N", "received": "N", "canceled": "N"},
+            ordered_qty=0,
+            received_qty=0,
+            open_qty=2,
+            close_remaining=False,
+            po_canceled=False,
+            cancel_reason=None,
+        )
+        == STATUS_WAITING
+    )
+    assert (
+        derive_status(
+            iclow={"ordered": "Y", "received": "N", "canceled": "N"},
+            ordered_qty=10,
+            received_qty=0,
+            open_qty=10,
+            close_remaining=False,
+            po_canceled=False,
+            cancel_reason=None,
+        )
+        == STATUS_OPEN
+    )
+    assert (
+        derive_status(
+            iclow={"ordered": "Y", "received": "N", "canceled": "N"},
+            ordered_qty=10,
+            received_qty=4,
+            open_qty=6,
+            close_remaining=False,
+            po_canceled=False,
+            cancel_reason=None,
+        )
+        == STATUS_PARTIAL
+    )
+    assert (
+        derive_status(
+            iclow={"ordered": "Y", "received": "Y", "canceled": "N"},
+            ordered_qty=10,
+            received_qty=10,
+            open_qty=0,
+            close_remaining=False,
+            po_canceled=False,
+            cancel_reason=None,
+        )
+        == STATUS_RECEIVED
+    )
+    assert (
+        derive_status(
+            iclow={"ordered": "Y", "received": "Y", "canceled": "N"},
+            ordered_qty=10,
+            received_qty=6,
+            open_qty=4,
+            close_remaining=True,
+            po_canceled=False,
+            cancel_reason=None,
+        )
+        == STATUS_CLOSED
+    )
+    assert (
+        derive_status(
+            iclow={"ordered": "Y", "received": "N", "canceled": "Y"},
+            ordered_qty=10,
+            received_qty=3,
+            open_qty=0,
+            close_remaining=False,
+            po_canceled=True,
+            cancel_reason="dropped",
+        )
+        == STATUS_DISMISSED
+    )
+
+
+def test_build_track_row_legacy_received_without_overlay_is_received_not_closed():
+    from src.hq_po.track_history import STATUS_RECEIVED, build_track_row
+
+    row = build_track_row(
+        po_line={"iclow_id": 9, "bcode": "L9", "qty": 3, "ui": "ชิ้น"},
+        order={
+            "docno": "HP6911-LEG",
+            "vendor_acctno": "7Z",
+            "ordered_at": "2026-11-01T00:00:00+00:00",
+            "status": "ordered",
+        },
+        iclow={
+            "iclow_id": 9,
+            "ordered": "Y",
+            "received": "Y",
+            "canceled": "N",
+            "qty": 3,
+            "mtp": 1,
+            "rcvdno": "OLD1",
+            "docno": "HP6911-LEG",
+        },
+        receives=[],
+    )
+    assert row["status"] == STATUS_RECEIVED
+    assert row["received_qty"] == 3
+    assert row["open_qty"] == 0
+
+
+def test_build_track_row_partial_and_pack_units():
+    from src.hq_po.track_history import STATUS_PARTIAL, STATUS_RECEIVED, build_track_row
+
+    partial = build_track_row(
+        po_line={"iclow_id": 1, "bcode": "A1", "descr": "x", "qty": 6, "ui": "ชิ้น"},
+        order={
+            "docno": "HP6912-AAAA",
+            "vendor_acctno": "7X",
+            "vendor_name": "Vendor",
+            "ordered_by": "Ann",
+            "ordered_at": "2026-12-01T00:00:00+00:00",
+            "status": "ordered",
+        },
+        iclow={
+            "iclow_id": 1,
+            "ordered": "Y",
+            "received": "N",
+            "canceled": "N",
+            "qty": 1,
+            "mtp": 1,
+            "billdate": "2026-11-28",
+            "docdate": "2026-12-01",
+            "docno": "HP6912-AAAA",
+        },
+        receives=[
+            {
+                "received_qty": 5,
+                "mtp": 1,
+                "ui": "ชิ้น",
+                "receive_date": "2026-12-10",
+                "receiver": "Benz",
+                "vendor_billno": "BN1",
+                "po_close_remaining": False,
+            }
+        ],
+    )
+    assert partial["status"] == STATUS_PARTIAL
+    assert partial["ordered_qty"] == 6
+    assert partial["received_qty"] == 5
+    assert partial["open_qty"] == 1
+    assert partial["receive_billno"] == "BN1"
+
+    pack = build_track_row(
+        po_line={"iclow_id": 2, "bcode": "B2", "descr": "y", "qty": 4, "ui": "ลัง"},
+        order={
+            "docno": "HP6912-BBBB",
+            "vendor_acctno": "7Y",
+            "ordered_at": "2026-12-14T00:00:00+00:00",
+            "status": "ordered",
+        },
+        iclow={
+            "iclow_id": 2,
+            "ordered": "Y",
+            "received": "Y",
+            "canceled": "N",
+            "qty": 4,
+            "mtp": 10,
+            "docno": "HP6912-BBBB",
+            "rcvdno": "DO1",
+        },
+        receives=[
+            {
+                "received_qty": 4,
+                "mtp": 10,
+                "ui": "ลัง",
+                "receive_date": "2026-12-14",
+                "receiver": "Im",
+                "vendor_billno": "DO1",
+                "po_close_remaining": False,
+            }
+        ],
+    )
+    assert pack["status"] == STATUS_RECEIVED
+    assert pack["ordered_qty"] == 4
+    assert pack["received_qty"] == 4
+    assert pack["open_qty"] == 0
+
+
+def test_track_search_payload_filters_status(monkeypatch):
+    from src.hq_po import track_history as th
+
+    monkeypatch.setattr(th, "get_hq_po_supabase_client", lambda: object())
+    monkeypatch.setattr(
+        th,
+        "search_track_po_lines",
+        lambda *_a, **_k: [
+            {
+                "iclow_id": 10,
+                "bcode": "1001",
+                "descr": "bolt",
+                "qty": 3,
+                "ui": "ชิ้น",
+                "order_id": "o1",
+                "docno": "HP6912-OLD1",
+                "vendor_acctno": "7A",
+                "vendor_name": "Alpha",
+                "ordered_by": "Ann",
+                "ordered_at": "2026-11-01T00:00:00+00:00",
+                "order_status": "ordered",
+                "cancel_reason": None,
+                "canceled_at": None,
+            }
+        ],
+    )
+    monkeypatch.setattr(th, "search_waiting_rows", lambda **_k: [])
+    monkeypatch.setattr(
+        th,
+        "fetch_iclow_by_ids",
+        lambda _ids: {
+            10: {
+                "iclow_id": 10,
+                "ordered": "Y",
+                "received": "N",
+                "canceled": "N",
+                "qty": 3,
+                "mtp": 1,
+                "bcode": "1001",
+                "docno": "HP6912-OLD1",
+                "billdate": "2026-10-28",
+                "docdate": "2026-11-01",
+            }
+        },
+    )
+    monkeypatch.setattr(th, "receive_lines_for_iclows", lambda _ids: {10: []})
+    monkeypatch.setattr(th, "ledger_for_iclows", lambda _ids: {})
+    monkeypatch.setattr(th, "fetch_vendor_names", lambda _v: {"7A": "Alpha"})
+    monkeypatch.setattr(th, "list_waiting_action_audit", lambda *_a, **_k: [])
+
+    open_only = th.track_search_payload(status="open", limit=20)
+    assert open_only["count"] == 1
+    assert open_only["items"][0]["docno"] == "HP6912-OLD1"
+    assert open_only["ledger_empty"] is True
+
+    received_only = th.track_search_payload(status="received", limit=20)
+    assert received_only["count"] == 0
