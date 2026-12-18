@@ -285,6 +285,26 @@ def list_orders(client: Client, *, limit: int = 80) -> list[dict[str, Any]]:
     return headers
 
 
+_TRACK_FETCH_PAGE = 1000
+_TRACK_FETCH_MAX = 5000
+
+
+def _fetch_range(query, *, limit: int) -> list[dict[str, Any]]:
+    """Page through PostgREST results so a high limit is not silently capped at 1000."""
+    lim = max(1, min(int(limit or 1), _TRACK_FETCH_MAX))
+    out: list[dict[str, Any]] = []
+    while len(out) < lim:
+        start = len(out)
+        end = min(start + _TRACK_FETCH_PAGE, lim) - 1
+        batch = _rows(query.range(start, end).execute())
+        if not batch:
+            break
+        out.extend(batch)
+        if len(batch) < (end - start + 1):
+            break
+    return out
+
+
 def search_track_po_lines(
     client: Client,
     *,
@@ -300,8 +320,9 @@ def search_track_po_lines(
     """PO lines + order header fields for track history (beyond the 80-PO list).
 
     Includes canceled lines/orders so ประวัติ can show ยกเลิก / นำออก.
+    Caller should request a high ``limit`` when filtering/paginating in memory.
     """
-    lim = max(1, min(int(limit or 100), 500))
+    lim = max(1, min(int(limit or 100), _TRACK_FETCH_MAX))
     code = str(bcode or "").strip()
     acct = str(vendor or "").strip()
     po = str(docno or "").strip()
@@ -324,7 +345,8 @@ def search_track_po_lines(
             oq = oq.gte("ordered_at", f"{d0}T00:00:00+00:00")
         if d1:
             oq = oq.lte("ordered_at", f"{d1}T23:59:59.999+00:00")
-        headers = _rows(oq.order("ordered_at", desc=True).limit(min(lim * 3, 800)).execute())
+        header_cap = min(max(lim * 3, lim), _TRACK_FETCH_MAX)
+        headers = _fetch_range(oq.order("ordered_at", desc=True), limit=header_cap)
         order_ids = [str(h["order_id"]) for h in headers if h.get("order_id")]
         if not order_ids and (po or (text_q and text_q.upper().startswith("HP"))):
             return []
@@ -348,9 +370,14 @@ def search_track_po_lines(
         lines: list[dict[str, Any]] = []
         for start in range(0, len(order_ids), 80):
             chunk = order_ids[start : start + 80]
-            lines.extend(_rows(lq.in_("order_id", chunk).execute()))
+            lines.extend(
+                _fetch_range(
+                    lq.in_("order_id", chunk).order("created_at", desc=True),
+                    limit=_TRACK_FETCH_MAX,
+                )
+            )
     else:
-        lines = _rows(lq.order("created_at", desc=True).limit(lim).execute())
+        lines = _fetch_range(lq.order("created_at", desc=True), limit=lim)
 
     missing = [
         str(line.get("order_id") or "")
