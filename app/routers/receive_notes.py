@@ -54,6 +54,7 @@ from src.receive_notes.service import (
 )
 from src.receive_notes.parts9 import (
     assess_receive_edit_gate,
+    bill_open_amount,
     debtor_summary,
     get_debtor,
     get_note_header,
@@ -79,10 +80,12 @@ from src.receive_notes.storage import (
 from src.receive_notes.ui import APP, SESSION_COOKIE, page
 from src.receive_notes.writer import (
     ReceiveNoteWriteError,
+    adopt_existing_receipt_onto_note,
     cancel_receipt_voucher,
     cancel_unvouchered_receive_note,
     create_receipt_voucher,
     create_receive_note,
+    existing_voucno_for_note_bills,
     proof_required,
     update_receive_note,
 )
@@ -1922,6 +1925,45 @@ def api_create_voucher(request: Request, body: VoucherCreate):
     acctname = str(header.get("acctname") or header.get("ACCTNAME") or "").strip()
     operator = ident.display_name if ident else None
 
+    # PARTS9-native receive may have stamped SIMAS (VOUCNO2/PAID) while leaving our
+    # BN/BNN note unvouchered — adopt that CR instead of cutting AR again.
+    billnos_on_note = [
+        str(b.get("BILLNO") or "").strip() for b in bills if str(b.get("BILLNO") or "").strip()
+    ]
+    existing_vo = existing_voucno_for_note_bills(
+        settings.site, acct, note, billnos_on_note
+    )
+    if existing_vo and net >= -1e-9:
+        try:
+            adopted = adopt_existing_receipt_onto_note(
+                settings=settings,
+                acctno=acct,
+                noteno=note,
+                voucno=existing_vo,
+            )
+        except ReceiveNoteWriteError as exc:
+            status = 409 if exc.code in ("already_vouchered", "already_paid") else 400
+            if exc.code == "write_disabled":
+                status = 403
+            return JSONResponse({"error": str(exc), "code": exc.code}, status_code=status)
+        payments = list_brdet(settings.site, existing_vo)
+        adopt_method = infer_settle_method(
+            (payments[0] or {}).get("CHKNO") if payments else None,
+            bankname=(payments[0] or {}).get("BANKNAME") if payments else None,
+        ) if payments else method
+        rem = patch_note(
+            client,
+            acct,
+            note,
+            {"status": "received", "settle_method": adopt_method or method},
+        )
+        return _voucher_response_from_kss(
+            result=adopted,
+            rem=rem,
+            method=adopt_method or method,
+            pay_bank_key=pay_bank_key,
+        )
+
     # ---- Customer credit refund (negative BN/BNN) ----
     if net < -1e-9:
         if use_multi:
@@ -1963,10 +2005,11 @@ def api_create_voucher(request: Request, body: VoucherCreate):
         )
 
     # ---- Normal receive (positive / zero net) ----
+    # Allocate remaining open AR (DUEAMT/OPENAMT), not full AFTERTAX — matches writer cap.
     bill_allocations = [
         {
             "billno": str(b.get("BILLNO") or "").strip(),
-            "allocate_amt": float(b.get("AFTERTAX") or 0),
+            "allocate_amt": bill_open_amount(b),
         }
         for b in bills
         if str(b.get("BILLNO") or "").strip()
@@ -2105,7 +2148,7 @@ def api_create_voucher(request: Request, body: VoucherCreate):
             operator=operator,
         )
     except ReceiveNoteWriteError as exc:
-        status = 409 if exc.code == "already_vouchered" else 400
+        status = 409 if exc.code in ("already_vouchered", "already_paid") else 400
         if exc.code == "write_disabled":
             status = 403
         return JSONResponse({"error": str(exc), "code": exc.code}, status_code=status)

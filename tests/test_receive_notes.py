@@ -2064,3 +2064,103 @@ def test_api_notes_canceled_voucno_returns_snapshot_detail():
     assert body["header"]["voucno"] == "RC6912-011"
     assert body["totals"]["netamt"] == 35073.5
     assert body["stage"] == "canceled"
+
+
+def test_existing_voucno_for_note_bills_requires_uniform_stamp(monkeypatch):
+    from src.receive_notes import writer as rn_writer
+
+    monkeypatch.setattr(
+        "src.receive_notes.parts9.list_note_bills",
+        lambda *_a, **_k: [
+            {
+                "BILLNO": "TD6911-072",
+                "VOUCNO2": "RC6912-022",
+                "PAID": "Y",
+            }
+        ],
+    )
+    assert (
+        rn_writer.existing_voucno_for_note_bills(
+            "HQ", "7บผ", "BN6912-008", ["TD6911-072"]
+        )
+        == "RC6912-022"
+    )
+
+    monkeypatch.setattr(
+        "src.receive_notes.parts9.list_note_bills",
+        lambda *_a, **_k: [
+            {"BILLNO": "A", "VOUCNO2": "RC1", "PAID": "Y"},
+            {"BILLNO": "B", "VOUCNO2": "RC2", "PAID": "Y"},
+        ],
+    )
+    assert (
+        rn_writer.existing_voucno_for_note_bills("HQ", "X", "BN1", ["A", "B"]) is None
+    )
+
+    monkeypatch.setattr(
+        "src.receive_notes.parts9.list_note_bills",
+        lambda *_a, **_k: [
+            {"BILLNO": "TD6911-072", "VOUCNO2": "", "PAID": "N"},
+        ],
+    )
+    assert (
+        rn_writer.existing_voucno_for_note_bills(
+            "HQ", "7บผ", "BN6912-008", ["TD6911-072"]
+        )
+        is None
+    )
+
+
+def test_create_receipt_voucher_adopts_orphan_parts9_stamp(monkeypatch):
+    """When SIMAS is already stamped by a PARTS9-native CR, adopt instead of failing."""
+    from src.receive_notes import writer as rn_writer
+    from src.receive_notes.config import ReceiveNotesSettings
+
+    settings = ReceiveNotesSettings(
+        RECEIVE_NOTES_ENABLED=True,
+        RECEIVE_NOTES_WRITE_ENABLED=True,
+        RECEIVE_NOTES_SITE="HQ",
+        POS_MSSQL_WRITER_USERNAME="writer",
+    )
+    calls: dict[str, object] = {}
+
+    monkeypatch.setattr(
+        "src.receive_notes.parts9.fetch_bills_for_receive",
+        lambda *_a, **_k: [],  # stamped → unavailable for fresh cut
+    )
+    monkeypatch.setattr(
+        rn_writer,
+        "existing_voucno_for_note_bills",
+        lambda *_a, **_k: "RC6912-022",
+    )
+
+    def fake_adopt(**kwargs):
+        calls["adopt"] = kwargs
+        return {
+            "acctno": kwargs["acctno"],
+            "noteno": kwargs["noteno"],
+            "voucno": kwargs["voucno"],
+            "billamt": 2789.49,
+            "discount": -0.51,
+            "netamt": 2790.0,
+            "idempotent": True,
+            "adopted": True,
+            "stamped_bills": ["TD6911-072"],
+        }
+
+    monkeypatch.setattr(rn_writer, "adopt_existing_receipt_onto_note", fake_adopt)
+
+    out = rn_writer.create_receipt_voucher(
+        settings=settings,
+        acctno="7บผ",
+        acctname="คุณ บุบผา",
+        bill_allocations=[{"billno": "TD6911-072", "allocate_amt": 2789.49}],
+        brdet_lines=[
+            {"chkamt": 2790.0, "chkno": "โอน", "settle_method": "transfer", "chkdate": "2026-12-12"}
+        ],
+        noteno="BN6912-008",
+    )
+    assert out["adopted"] is True
+    assert out["voucno"] == "RC6912-022"
+    assert calls["adopt"]["voucno"] == "RC6912-022"
+    assert calls["adopt"]["noteno"] == "BN6912-008"
