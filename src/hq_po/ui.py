@@ -53,11 +53,19 @@ body.has-dock main{padding-bottom:calc(92px + env(safe-area-inset-bottom))}
 .bar{display:flex;gap:8px;width:100%;align-items:stretch}
 .bar input[type=search]{flex:1;width:auto;min-width:0}
 #addProduct,#auditSearch,#trackSearch{flex:none;min-height:44px;border:0;border-radius:12px;background:var(--blue);color:#fff;font-weight:700;padding:8px 12px;font-size:14px}
-.track-filters{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%}
-.track-filters .span2{grid-column:1 / -1}
-.track-filters label{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:650;color:var(--muted)}
-.track-filters input{min-height:40px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:14px;background:#fff;color:var(--text)}
-.track-filters input:disabled{background:#F3F4F6;color:var(--muted)}
+.track-toolbar{gap:6px;margin-bottom:8px}
+.track-search-row{display:flex;gap:8px;width:100%;align-items:stretch}
+.track-search-row input[type=search]{flex:1;min-width:0;width:auto}
+#trackFilterBtn{flex:none;min-height:44px;border:1px solid var(--line);border-radius:12px;background:#fff;color:var(--blue-deep);font-weight:700;padding:8px 12px;font-size:14px;white-space:nowrap}
+#trackFilterBtn[aria-expanded="true"],#trackFilterBtn.has-filters{border-color:var(--blue);background:var(--blue-soft)}
+#trackFilterBtn .n{display:inline-block;margin-left:4px;min-width:18px;height:18px;line-height:18px;border-radius:999px;background:var(--blue);color:#fff;font-size:11px;font-weight:700;padding:0 5px;vertical-align:middle}
+.track-filter-panel{width:100%;padding:10px;border:1px solid var(--line);border-radius:12px;background:#fff}
+.track-filter-panel label,.track-custom-dates label{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:650;color:var(--muted)}
+.track-filter-panel input,.track-custom-dates input{min-height:40px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:14px;background:#fff;color:var(--text)}
+.track-custom-dates{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%}
+.track-active{display:flex;flex-wrap:wrap;gap:6px;width:100%;min-height:0}
+.track-active[hidden]{display:none}
+.track-active .chip{display:inline-flex;align-items:center;gap:4px;min-height:28px;border:1px solid var(--line);border-radius:999px;padding:3px 10px;background:#fff;color:var(--muted);font-size:12px;font-weight:650;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .track-range{display:flex;flex-wrap:wrap;gap:6px;width:100%}
 .track-range button{min-height:34px;border:1px solid var(--line);background:#fff;border-radius:999px;padding:5px 10px;font-size:12px;font-weight:650;color:var(--muted)}
 .track-range button.on{border-color:var(--blue);background:var(--blue);color:#fff}
@@ -112,7 +120,13 @@ body.has-dock main{padding-bottom:calc(92px + env(safe-area-inset-bottom))}
 .audit-row .who{font-weight:700;color:var(--blue-deep)}
 .audit-row .meta{color:var(--muted);font-size:12px;margin-top:2px}
 .audit-row .diff{margin-top:6px;font-size:13px;line-height:1.4;overflow-wrap:anywhere}
-@media (max-width:560px){.track-filters{grid-template-columns:1fr}}
+@media (max-width:560px){
+  .track-search-row{flex-wrap:wrap}
+  .track-search-row input[type=search]{flex:1 1 calc(100% - 96px)}
+  #trackFilterBtn{flex:0 0 auto}
+  #trackSearch{flex:1 1 100%}
+  .track-custom-dates{grid-template-columns:1fr}
+}
 .search-status{display:flex;align-items:center;gap:8px;margin:0;color:var(--blue-deep);font-size:13px;font-weight:650}
 .search-status[hidden]{display:none}
 .today{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0 0 12px}
@@ -470,8 +484,7 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
     <div id="holdList" hidden></div>
   </section>
   <section id="auditView" hidden>
-    <div class="toolbar">
-      <p class="view-hint">ติดตามประวัติสั่งซื้อ–รับสินค้าครบวงจร · ค้นรหัส ชื่อสินค้า เลข PO บริษัท/เจ้าหนี้ และช่วงวันที่</p>
+    <div class="toolbar track-toolbar">
       <div class="track-status" id="trackStatus" role="group" aria-label="ตัวกรองสถานะ">
         <button type="button" data-status="" class="on">ทั้งหมด</button>
         <button type="button" data-status="waiting" class="st-wait">รอสั่ง</button>
@@ -490,15 +503,19 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
         <button type="button" data-range="custom">กำหนดเอง</button>
         <button type="button" data-range="all">ทั้งหมด</button>
       </div>
-      <div class="track-filters">
-        <label class="span2">ค้นหาสินค้า<input id="trackQ" type="search" placeholder="รหัส / ชื่อสินค้า / เลข PO" enterkeyhint="search" autocomplete="off"/></label>
-        <label class="span2">บริษัท / เจ้าหนี้<input id="trackVendor" type="search" placeholder="รหัสหรือชื่อเจ้าหนี้" enterkeyhint="search" autocomplete="off"/></label>
+      <div id="trackCustomDates" class="track-custom-dates" hidden>
         <label>จากวันที่<input id="trackFrom" type="date"/></label>
         <label>ถึงวันที่<input id="trackTo" type="date"/></label>
       </div>
-      <div class="bar">
+      <div class="track-search-row">
+        <input id="trackQ" type="search" placeholder="รหัส / ชื่อสินค้า / เลข PO" enterkeyhint="search" autocomplete="off" aria-label="ค้นหาสินค้า"/>
+        <button type="button" id="trackFilterBtn" aria-expanded="false" aria-controls="trackFilterPanel">ตัวกรอง</button>
         <button type="button" id="trackSearch">ค้นหา</button>
       </div>
+      <div id="trackFilterPanel" class="track-filter-panel" hidden>
+        <label>บริษัท / เจ้าหนี้<input id="trackVendor" type="search" placeholder="รหัสหรือชื่อเจ้าหนี้" enterkeyhint="search" autocomplete="off"/></label>
+      </div>
+      <div id="trackActiveFilters" class="track-active" hidden></div>
     </div>
     <div id="trackList"></div>
     <div id="auditAdmin" class="audit-box" hidden>
@@ -2305,6 +2322,41 @@ function isoDay(d){
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
 }
+const TRACK_RANGE_LABEL = {today:"วันนี้", "7":"7 วันล่าสุด", "30":"30 วันล่าสุด", custom:"กำหนดเอง", all:"ทั้งหมด"};
+const TRACK_STATUS_LABEL = {waiting:"รอสั่ง", open:"ค้างรับ", partial:"รับบางส่วน", received:"รับครบ", closed:"ปิดค้างรับ", canceled:"ยกเลิก", dismissed:"นำออก", unknown:"ไม่ทราบสถานะ"};
+function setTrackFilterPanel(open){
+  const panel = document.getElementById("trackFilterPanel");
+  const btn = document.getElementById("trackFilterBtn");
+  if(!panel || !btn) return;
+  panel.hidden = !open;
+  btn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+function syncTrackActiveFilters(){
+  const host = document.getElementById("trackActiveFilters");
+  const btn = document.getElementById("trackFilterBtn");
+  if(!host) return;
+  const chips = [];
+  const status = String(state.trackStatus || "").trim();
+  if(status) chips.push(`สถานะ: ${TRACK_STATUS_LABEL[status] || status}`);
+  const range = String(state.trackRange || "7");
+  if(range === "custom"){
+    const from = String((document.getElementById("trackFrom") || {}).value || "").trim();
+    const to = String((document.getElementById("trackTo") || {}).value || "").trim();
+    const span = [from, to].filter(Boolean).join(" – ");
+    chips.push(span ? `วันที่: ${span}` : "วันที่: กำหนดเอง");
+  } else if(range && range !== "7"){
+    chips.push(`ช่วง: ${TRACK_RANGE_LABEL[range] || range}`);
+  }
+  const vendor = String((document.getElementById("trackVendor") || {}).value || "").trim();
+  if(vendor) chips.push(`บริษัท: ${vendor}`);
+  host.innerHTML = chips.map(t => `<span class="chip">${esc(t)}</span>`).join("");
+  host.hidden = !chips.length;
+  if(btn){
+    btn.classList.toggle("has-filters", !!vendor);
+    const badge = vendor ? `<span class="n">1</span>` : "";
+    btn.innerHTML = `ตัวกรอง${badge}`;
+  }
+}
 function syncTrackRangeButtons(){
   const host = document.getElementById("trackRange");
   if(!host) return;
@@ -2312,11 +2364,14 @@ function syncTrackRangeButtons(){
   host.querySelectorAll("button[data-range]").forEach(btn => {
     btn.classList.toggle("on", (btn.getAttribute("data-range") || "") === cur);
   });
-  // Preset buttons own the dates; only "กำหนดเอง" edits the inputs.
+  // Preset buttons own the dates; only "กำหนดเอง" shows/edits the inputs.
+  const customBox = document.getElementById("trackCustomDates");
+  if(customBox) customBox.hidden = cur !== "custom";
   const fromEl = document.getElementById("trackFrom");
   const toEl = document.getElementById("trackTo");
   if(fromEl) fromEl.disabled = cur !== "custom";
   if(toEl) toEl.disabled = cur !== "custom";
+  syncTrackActiveFilters();
 }
 function applyTrackRange(range, opts){
   const mode = String(range || "7");
@@ -2375,6 +2430,7 @@ function renderTrack(){
   if(!host) return;
   syncTrackStatusButtons();
   syncTrackRangeButtons();
+  syncTrackActiveFilters();
   if(!state.trackLoaded){
     host.innerHTML = '<div class="empty">เลือกช่วงวันที่หรือใส่คำค้นแล้วกดค้นหา — ค่าเริ่มต้น 7 วันล่าสุด</div>';
     if(IS_ADMIN) renderAudit();
@@ -2527,6 +2583,7 @@ document.getElementById("trackStatus").addEventListener("click", (e) => {
   if(!btn) return;
   state.trackStatus = btn.getAttribute("data-status") || "";
   syncTrackStatusButtons();
+  syncTrackActiveFilters();
   searchTrack({resetPage:true});
 });
 document.getElementById("trackRange").addEventListener("click", (e) => {
@@ -2534,17 +2591,29 @@ document.getElementById("trackRange").addEventListener("click", (e) => {
   if(!btn) return;
   applyTrackRange(btn.getAttribute("data-range") || "7", {search:true});
 });
-document.getElementById("trackSearch").onclick = () => searchTrack({resetPage:true});
+document.getElementById("trackFilterBtn").onclick = () => {
+  const panel = document.getElementById("trackFilterPanel");
+  setTrackFilterPanel(!!(panel && panel.hidden));
+};
+document.getElementById("trackSearch").onclick = () => {
+  setTrackFilterPanel(false);
+  syncTrackActiveFilters();
+  searchTrack({resetPage:true});
+};
 document.getElementById("trackQ").addEventListener("keydown", (e) => {
   if(e.key !== "Enter") return;
   e.preventDefault();
+  setTrackFilterPanel(false);
   searchTrack({resetPage:true});
 });
 const trackVendorEl = document.getElementById("trackVendor");
 if(trackVendorEl){
+  trackVendorEl.addEventListener("input", () => syncTrackActiveFilters());
   trackVendorEl.addEventListener("keydown", (e) => {
     if(e.key !== "Enter") return;
     e.preventDefault();
+    setTrackFilterPanel(false);
+    syncTrackActiveFilters();
     searchTrack({resetPage:true});
   });
 }
@@ -2555,9 +2624,22 @@ if(trackVendorEl){
     if(state.trackRange !== "custom"){
       state.trackRange = "custom";
       syncTrackRangeButtons();
+    } else {
+      syncTrackActiveFilters();
     }
     if(state.trackLoaded) searchTrack({resetPage:true});
   });
+});
+document.addEventListener("click", (e) => {
+  const panel = document.getElementById("trackFilterPanel");
+  const btn = document.getElementById("trackFilterBtn");
+  if(!panel || panel.hidden) return;
+  if(panel.contains(e.target) || (btn && btn.contains(e.target))) return;
+  setTrackFilterPanel(false);
+});
+document.addEventListener("keydown", (e) => {
+  if(e.key !== "Escape") return;
+  setTrackFilterPanel(false);
 });
 applyTrackRange("7");
 function renderAudit(){
