@@ -15,13 +15,18 @@ Guards (row skipped, not proposed):
 ``COSTSET1`` is always printed in a **separate review list** and is never
 written by ``--apply`` (needs explicit approval; discounts / ราคาตั้ง impact).
 
+``--apply`` always writes a backup CSV of old values first, then re-reads each
+ICMAS row immediately before UPDATE (COSTLAST guard + still-stale COSTNET/
+DATELAST). Rows that drifted since dry-run are skipped.
+
 Usage (from repo root, with kcw-api .env):
   /home/hqadmin/projects/kcw-api/.venv/bin/python \\
     scripts/remediate_hq_receive_icmas_costs.py
   /home/hqadmin/projects/kcw-api/.venv/bin/python \\
     scripts/remediate_hq_receive_icmas_costs.py --bcode 22010026
   /home/hqadmin/projects/kcw-api/.venv/bin/python \\
-    scripts/remediate_hq_receive_icmas_costs.py --apply   # COSTNET+DATELAST only
+    scripts/remediate_hq_receive_icmas_costs.py --apply \\
+      --backup-dir /tmp/hq_receive_cost_backup   # COSTNET+DATELAST only
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from __future__ import annotations
 import argparse
 import csv
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +46,7 @@ sys.path.insert(0, str(REPO))
 load_dotenv(REPO / ".env")
 load_dotenv(Path("/home/hqadmin/projects/kcw-api/.env"))
 
-from src.hq_receive.cost_remediate import classify_cost_row  # noqa: E402
+from src.hq_receive.cost_remediate import as_date, classify_cost_row  # noqa: E402
 from src.transfer.writers._engine import writer_engine_for_branch  # noqa: E402
 
 
@@ -100,6 +106,19 @@ _LAST_BUY_SQL = text(
     """
 )
 
+_READ_ICMAS_SQL = text(
+    """
+    SELECT
+      LTRIM(RTRIM(BCODE)) AS BCODE,
+      CONVERT(float, COALESCE(COSTLAST, 0)) AS COSTLAST,
+      CONVERT(float, COALESCE(COSTNET, 0)) AS COSTNET,
+      CONVERT(float, COALESCE(COSTSET1, 0)) AS COSTSET1,
+      DATELAST
+    FROM dbo.ICMAS WITH (UPDLOCK, ROWLOCK)
+    WHERE LTRIM(RTRIM(BCODE)) = :bcode
+    """
+)
+
 _UPDATE_NET_DATE_SQL = text(
     """
     UPDATE dbo.ICMAS
@@ -107,8 +126,32 @@ _UPDATE_NET_DATE_SQL = text(
         DATELAST = :datelast
     WHERE LTRIM(RTRIM(BCODE)) = :bcode
       AND ABS(CONVERT(float, COALESCE(COSTLAST, 0)) - :costlast) < 0.021
+      AND (
+        ABS(CONVERT(float, COALESCE(COSTNET, 0)) - :costnet) >= 0.02
+        OR CONVERT(date, DATELAST) <> CONVERT(date, :datelast)
+        OR DATELAST IS NULL
+      )
     """
 )
+
+_CSV_FIELDS = [
+    "bcode",
+    "last_billno",
+    "last_billdate",
+    "costlast",
+    "costnet_old",
+    "costnet_new",
+    "datelast_old",
+    "datelast_new",
+    "costset1_old",
+    "costset1_new",
+    "discount_or_free",
+    "remarks",
+    "reason",
+    "costset1_reason",
+    "action",
+    "apply_status",
+]
 
 
 def _unit_cost(amount: float, qty: float, mtp: float) -> float:
@@ -180,37 +223,9 @@ def _write_csv(path: Path, rows: list[dict[str, Any]], fieldnames: list[str]) ->
             w.writerow(row)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--apply",
-        action="store_true",
-        help="Write COSTNET + DATELAST only (never COSTSET1)",
-    )
-    parser.add_argument("--bcode", default="", help="Limit to one BCODE")
-    parser.add_argument(
-        "--since",
-        default="2026-11-01",
-        help="Earliest PIMAS.BILLDATE to scan (YYYY-MM-DD)",
-    )
-    parser.add_argument("--limit-print", type=int, default=40, help="Rows to print")
-    parser.add_argument(
-        "--csv-dir",
-        default="",
-        help="Optional directory for net_date.csv and costset1_review.csv",
-    )
-    args = parser.parse_args()
-
-    engine = writer_engine_for_branch("hq")
-    with engine.connect() as conn:
-        raw = list(
-            conn.execute(
-                _LAST_BUY_SQL,
-                {"since": args.since, "bcode": str(args.bcode or "").strip()},
-            ).mappings()
-        )
-
-    hints = _overlay_line_hints({str(r["BCODE"]).strip() for r in raw})
+def _plan_rows(raw: list[Any], hints: dict[str, dict[str, Any]]) -> tuple[
+    list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]
+]:
     planned: list[dict[str, Any]] = []
     costset1_review: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
@@ -248,6 +263,117 @@ def main() -> int:
             skipped.append(row)
         if row.get("costset1_action") == "review":
             costset1_review.append(row)
+    return planned, costset1_review, skipped, already_ok
+
+
+def _apply_with_recheck(
+    engine, planned: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], int, int, int]:
+    """Re-read ICMAS under lock, re-check guards, then UPDATE COSTNET+DATELAST."""
+    results: list[dict[str, Any]] = []
+    updated = 0
+    skipped = 0
+    failed = 0
+    with engine.begin() as conn:
+        for row in planned:
+            out = dict(row)
+            bcode = row["bcode"]
+            try:
+                cur = conn.execute(_READ_ICMAS_SQL, {"bcode": bcode}).mappings().first()
+                if not cur:
+                    out["apply_status"] = "miss_icmas"
+                    skipped += 1
+                    results.append(out)
+                    print(f"  SKIP {bcode} (ICMAS missing)")
+                    continue
+                live_last = _f(cur["COSTLAST"])
+                live_net = _f(cur["COSTNET"])
+                live_date = as_date(cur["DATELAST"])
+                out["costnet_old"] = round(live_net, 2)
+                out["datelast_old"] = live_date
+                out["costset1_old"] = round(_f(cur["COSTSET1"]), 4)
+                if abs(live_last - _f(row["costlast"])) > 0.021:
+                    out["apply_status"] = "skip_costlast_drift"
+                    skipped += 1
+                    results.append(out)
+                    print(
+                        f"  SKIP {bcode} (COSTLAST {live_last:.4f} "
+                        f"≠ planned {row['costlast']:.4f})"
+                    )
+                    continue
+                net_ok = abs(live_net - _f(row["costnet_new"])) < 0.02
+                date_ok = live_date == as_date(row["datelast_new"])
+                if net_ok and date_ok:
+                    out["apply_status"] = "already_ok"
+                    skipped += 1
+                    results.append(out)
+                    continue
+                res = conn.execute(
+                    _UPDATE_NET_DATE_SQL,
+                    {
+                        "bcode": bcode,
+                        "costnet": row["costnet_new"],
+                        "datelast": row["datelast_new"],
+                        "costlast": row["costlast"],
+                    },
+                )
+                if res.rowcount:
+                    out["apply_status"] = "updated"
+                    updated += 1
+                else:
+                    out["apply_status"] = "miss_guard"
+                    failed += 1
+                    print(f"  MISS {bcode} (UPDATE guard)")
+                results.append(out)
+            except Exception as exc:
+                out["apply_status"] = f"fail:{exc}"
+                failed += 1
+                results.append(out)
+                print(f"  FAIL {bcode}: {exc}")
+    return results, updated, skipped, failed
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write COSTNET + DATELAST only (never COSTSET1); requires --backup-dir",
+    )
+    parser.add_argument("--bcode", default="", help="Limit to one BCODE")
+    parser.add_argument(
+        "--since",
+        default="2026-11-01",
+        help="Earliest PIMAS.BILLDATE to scan (YYYY-MM-DD)",
+    )
+    parser.add_argument("--limit-print", type=int, default=40, help="Rows to print")
+    parser.add_argument(
+        "--csv-dir",
+        default="",
+        help="Optional directory for net_date.csv and costset1_review.csv",
+    )
+    parser.add_argument(
+        "--backup-dir",
+        default="",
+        help="Directory for before/after CSVs (required with --apply)",
+    )
+    args = parser.parse_args()
+
+    if args.apply and not str(args.backup_dir or "").strip():
+        print("ERROR: --apply requires --backup-dir (สำรองค่าเดิม before writes).")
+        return 2
+
+    engine = writer_engine_for_branch("hq")
+    with engine.connect() as conn:
+        raw = list(
+            conn.execute(
+                _LAST_BUY_SQL,
+                {"since": args.since, "bcode": str(args.bcode or "").strip()},
+            ).mappings()
+        )
+
+    hints = _overlay_line_hints({str(r["BCODE"]).strip() for r in raw})
+    planned, costset1_review, skipped, already_ok = _plan_rows(raw, hints)
 
     mode = "APPLY COSTNET+DATELAST" if args.apply else "DRY RUN"
     print(
@@ -273,33 +399,16 @@ def main() -> int:
             f"NET→{row.get('costnet_new')}{disc}  | {row.get('costset1_reason')}"
         )
 
-    if args.csv_dir:
-        out_dir = Path(args.csv_dir)
-        fields = [
-            "bcode",
-            "last_billno",
-            "last_billdate",
-            "costlast",
-            "costnet_old",
-            "costnet_new",
-            "datelast_old",
-            "datelast_new",
-            "costset1_old",
-            "costset1_new",
-            "discount_or_free",
-            "remarks",
-            "reason",
-            "costset1_reason",
-            "action",
-        ]
-        _write_csv(out_dir / "net_date.csv", planned, fields)
-        _write_csv(out_dir / "costset1_review.csv", costset1_review, fields)
-        print(f"\nWrote {out_dir / 'net_date.csv'} and {out_dir / 'costset1_review.csv'}")
+    csv_dir = Path(args.csv_dir) if args.csv_dir else None
+    if csv_dir:
+        _write_csv(csv_dir / "net_date.csv", planned, _CSV_FIELDS)
+        _write_csv(csv_dir / "costset1_review.csv", costset1_review, _CSV_FIELDS)
+        print(f"\nWrote {csv_dir / 'net_date.csv'} and {csv_dir / 'costset1_review.csv'}")
 
     if not args.apply:
         print(
-            "\nNo writes. Re-run with --apply to update COSTNET+DATELAST only "
-            "after approval. COSTSET1 stays review-only."
+            "\nNo writes. Re-run with --apply --backup-dir DIR to update "
+            "COSTNET+DATELAST only after approval. COSTSET1 stays review-only."
         )
         return 0
 
@@ -307,29 +416,23 @@ def main() -> int:
         print("Nothing to apply.")
         return 0
 
-    updated = 0
-    failed = 0
-    with engine.begin() as conn:
-        for row in planned:
-            try:
-                res = conn.execute(
-                    _UPDATE_NET_DATE_SQL,
-                    {
-                        "bcode": row["bcode"],
-                        "costnet": row["costnet_new"],
-                        "datelast": row["datelast_new"],
-                        "costlast": row["costlast"],
-                    },
-                )
-                if res.rowcount:
-                    updated += 1
-                else:
-                    failed += 1
-                    print(f"  MISS {row['bcode']} (COSTLAST guard)")
-            except Exception as exc:
-                failed += 1
-                print(f"  FAIL {row['bcode']}: {exc}")
-    print(f"Applied COSTNET+DATELAST: updated={updated} failed={failed}")
+    backup_dir = Path(args.backup_dir)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    before_path = backup_dir / f"before_net_date_{stamp}.csv"
+    after_path = backup_dir / f"after_net_date_{stamp}.csv"
+    review_path = backup_dir / f"costset1_review_held_{stamp}.csv"
+    _write_csv(before_path, planned, _CSV_FIELDS)
+    _write_csv(review_path, costset1_review, _CSV_FIELDS)
+    print(f"\nBackup written: {before_path}")
+    print(f"COSTSET1 held (not applied): {review_path} ({len(costset1_review)} rows)")
+
+    results, updated, skipped_n, failed = _apply_with_recheck(engine, planned)
+    _write_csv(after_path, results, _CSV_FIELDS)
+    print(f"After report: {after_path}")
+    print(
+        f"Applied COSTNET+DATELAST: updated={updated} "
+        f"skipped={skipped_n} failed={failed}"
+    )
     return 0 if failed == 0 else 1
 
 

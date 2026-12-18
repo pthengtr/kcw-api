@@ -225,12 +225,25 @@ def _money(line: dict[str, Any]) -> tuple[float, float, float]:
 def _pidet_ui_mtp_price(
     line: dict[str, Any], product: dict[str, Any]
 ) -> tuple[str, float, float]:
-    """PIDET UI/MTP and PRICE for the chosen pack. COSTLAST stays per primary unit."""
+    """PIDET UI/MTP and PRICE for the chosen pack. COSTLAST stays per primary unit.
+
+    Native Kacc9 keeps ``PIDET.PRICE`` = keyed bill unit in the bill's money
+    basis (inc-VAT when inclusive), and ``ICMAS.COSTSET1`` tracks that same
+    figure per primary unit. Prefer ``bill_price`` when present; fall back to
+    blended ``cost × MTP`` for legacy lines without a bill unit.
+    """
     ui = (line.get("ui") or product.get("UI1") or "")[:10]
     mtp = resolve_line_mtp(line, product)
-    unit_cost = float(line.get("cost") or 0)
-    # PRICE is per the line UI (pack price when MTP>1); ICMAS.COSTLAST uses unit_cost.
-    price = round(unit_cost * mtp, 4) if mtp > 1 else unit_cost
+    try:
+        bill_price = float(line.get("bill_price") or 0)
+    except (TypeError, ValueError):
+        bill_price = 0.0
+    if bill_price > 0:
+        # Per line UI (pack price when MTP>1) — same basis as COSTSET1 × MTP.
+        price = round(bill_price, 4)
+    else:
+        unit_cost = float(line.get("cost") or 0)
+        price = round(unit_cost * mtp, 4) if mtp > 1 else unit_cost
     return ui, mtp, price
 
 
