@@ -747,6 +747,7 @@ def api_track_search(
     limit: int | None = None,
     page: int = 1,
     page_size: int | None = None,
+    refresh: bool = False,
 ):
     _, err = _require_api(request)
     if err:
@@ -763,6 +764,7 @@ def api_track_search(
             limit=limit,
             page=page,
             page_size=page_size,
+            refresh=refresh,
         )
     except HqPoError as exc:
         return _error(exc, 400 if exc.code == "missing" else 502)

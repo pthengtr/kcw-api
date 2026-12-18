@@ -899,6 +899,8 @@ def search_waiting_rows(
     q: str = "",
     bcode: str = "",
     vendor: str = "",
+    date_from: str = "",
+    date_to: str = "",
     limit: int = 80,
 ) -> list[dict[str, Any]]:
     """Unordered ICLOW rows for track-history (รอสั่ง). Read-only."""
@@ -906,6 +908,8 @@ def search_waiting_rows(
     code = str(bcode or "").strip()
     text_q = str(q or "").strip()
     acct = str(vendor or "").strip()
+    d0 = str(date_from or "").strip()[:10]
+    d1 = str(date_to or "").strip()[:10]
     lim = max(1, min(int(limit or 80), 5000))
     clauses = [f"{_NOT_CANCELED}", f"{_ORDERED_N}", f"{_NV('BCODE', 40)} LIKE '%[0-9]%'"]
     params: dict[str, Any] = {"lim": lim}
@@ -913,14 +917,21 @@ def search_waiting_rows(
         clauses.append(f"{_NV('BCODE', 40)} LIKE :bcode")
         params["bcode"] = f"{code}%"
     if acct:
-        clauses.append(f"{_NV('VENDOR', 40)} = :vendor")
-        params["vendor"] = acct
+        # Match acctno or partial name the same way PO track search does.
+        clauses.append(f"{_NV('VENDOR', 40)} LIKE :vendor")
+        params["vendor"] = f"%{acct}%"
     if text_q and not code:
         clauses.append(
             f"({_NV('BCODE', 40)} LIKE :qq OR {_NV('DESCR', 400)} LIKE :qq "
             f"OR {_NV('DOCNO', 80)} LIKE :qq OR {_NV('VENDOR', 40)} LIKE :qq)"
         )
         params["qq"] = f"%{text_q}%"
+    if d0:
+        clauses.append("CONVERT(varchar(10), BILLDATE, 23) >= :date_from")
+        params["date_from"] = d0
+    if d1:
+        clauses.append("CONVERT(varchar(10), BILLDATE, 23) <= :date_to")
+        params["date_to"] = d1
     where = " AND ".join(clauses)
     sql = text(
         f"""

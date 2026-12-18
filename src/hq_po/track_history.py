@@ -7,11 +7,14 @@ and remains optional when a row exists).
 
 from __future__ import annotations
 
+import threading
+import time
 from datetime import date, datetime, timezone
 from typing import Any
 
 from src.hq_po.db import (
     get_hq_po_supabase_client,
+    list_dismiss_waiting_actions_by_bcodes,
     list_waiting_action_audit,
     search_track_po_lines,
 )
@@ -527,6 +530,10 @@ def _status_wanted(raw: str | None) -> set[str] | None:
 
 _PAGE_SIZES = frozenset({25, 50, 100})
 _CANDIDATE_FETCH = 5000
+_TRACK_CACHE_TTL_SEC = 20.0
+_TRACK_CACHE_MAX = 32
+_track_cache_lock = threading.Lock()
+_track_cache: dict[str, tuple[float, list[dict[str, Any]], bool]] = {}
 
 
 def _page_size(page_size: int | None, limit: int | None) -> int:
@@ -545,50 +552,107 @@ def _page_size(page_size: int | None, limit: int | None) -> int:
     return 100
 
 
-def track_search_payload(
+def _truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    text = str(value or "").strip().lower()
+    return text in ("1", "true", "yes", "y", "on")
+
+
+def _track_cache_key(
     *,
-    q: str = "",
-    bcode: str = "",
-    vendor: str = "",
-    docno: str = "",
-    status: str = "",
-    date_from: str = "",
-    date_to: str = "",
-    limit: int | None = None,
-    page: int = 1,
-    page_size: int | None = None,
-    include_waiting: bool = True,
-) -> dict[str, Any]:
-    """Search PO lifecycle rows beyond the สั่งแล้ว 80-PO window.
-
-    Filters and sorts the full candidate set first, then slices for the page.
-    """
-    size = _page_size(page_size, limit)
-    try:
-        page_n = max(1, int(page or 1))
-    except (TypeError, ValueError):
-        page_n = 1
-    wanted = _status_wanted(status)
-    try:
-        client = get_hq_po_supabase_client()
-    except Exception as exc:
-        raise HqPoError("supabase_missing", str(exc)) from exc
-
-    # Pull a wide candidate window so status / text filters are not applied on a
-    # truncated page-sized sample (UI used to stop at 150 / waiting 100).
-    po_rows = search_track_po_lines(
-        client,
-        q=q,
-        bcode=bcode,
-        vendor=vendor,
-        docno=docno,
-        date_from=date_from,
-        date_to=date_to,
-        limit=_CANDIDATE_FETCH,
+    q: str,
+    bcode: str,
+    vendor: str,
+    docno: str,
+    status: str,
+    date_from: str,
+    date_to: str,
+    include_waiting: bool,
+) -> str:
+    return "|".join(
+        [
+            str(q or "").strip().lower(),
+            str(bcode or "").strip().lower(),
+            str(vendor or "").strip().lower(),
+            str(docno or "").strip().lower(),
+            str(status or "").strip().lower(),
+            str(date_from or "").strip()[:10],
+            str(date_to or "").strip()[:10],
+            "1" if include_waiting else "0",
+        ]
     )
 
+
+def _track_cache_get(key: str) -> tuple[list[dict[str, Any]], bool] | None:
+    now = time.monotonic()
+    with _track_cache_lock:
+        hit = _track_cache.get(key)
+        if not hit:
+            return None
+        ts, items, truncated = hit
+        if now - ts > _TRACK_CACHE_TTL_SEC:
+            _track_cache.pop(key, None)
+            return None
+        return items, truncated
+
+
+def _track_cache_set(key: str, items: list[dict[str, Any]], truncated: bool) -> None:
+    now = time.monotonic()
+    with _track_cache_lock:
+        if len(_track_cache) >= _TRACK_CACHE_MAX:
+            oldest_key = min(_track_cache.items(), key=lambda kv: kv[1][0])[0]
+            _track_cache.pop(oldest_key, None)
+        _track_cache[key] = (now, items, truncated)
+
+
+def _track_cache_drop(key: str) -> None:
+    with _track_cache_lock:
+        _track_cache.pop(key, None)
+
+
+def clear_track_search_cache() -> None:
+    """Test helper: drop short-lived track list cache."""
+    with _track_cache_lock:
+        _track_cache.clear()
+
+
+def _build_track_items(
+    *,
+    client: Any,
+    q: str,
+    bcode: str,
+    vendor: str,
+    docno: str,
+    date_from: str,
+    date_to: str,
+    wanted: set[str] | None,
+    include_waiting: bool,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Fetch candidates with DB filters, enrich, status-filter, and sort."""
+    need_po = wanted is None or any(
+        s != STATUS_WAITING for s in wanted
+    )
+    # Pull a wide candidate window so status filters are not applied on a
+    # truncated page-sized sample. Prefer DB date/vendor/text filters first.
+    po_rows: list[dict[str, Any]] = []
+    if need_po:
+        po_rows = search_track_po_lines(
+            client,
+            q=q,
+            bcode=bcode,
+            vendor=vendor,
+            docno=docno,
+            date_from=date_from,
+            date_to=date_to,
+            limit=_CANDIDATE_FETCH,
+        )
+
     need_waiting = include_waiting and (
-        wanted is None or STATUS_WAITING in wanted or STATUS_DISMISSED in wanted or STATUS_CANCELED in wanted
+        wanted is None
+        or STATUS_WAITING in wanted
+        or STATUS_DISMISSED in wanted
+        or STATUS_CANCELED in wanted
     )
     waiting: list[dict[str, Any]] = []
     if need_waiting:
@@ -597,47 +661,58 @@ def track_search_payload(
                 q=q,
                 bcode=bcode or (q if q and q[:1].isdigit() else ""),
                 vendor=vendor,
+                date_from=date_from,
+                date_to=date_to,
                 limit=_CANDIDATE_FETCH,
             )
         except Exception:
             waiting = []
 
-    iclow_ids = []
+    truncated = len(po_rows) >= _CANDIDATE_FETCH or len(waiting) >= _CANDIDATE_FETCH
+
+    po_iclow_ids: list[int] = []
     for row in po_rows:
         try:
-            iclow_ids.append(int(row.get("iclow_id")))
+            iclow_id = int(row.get("iclow_id"))
         except (TypeError, ValueError):
-            pass
-    for row in waiting:
-        try:
-            iclow_ids.append(int(row.get("iclow_id")))
-        except (TypeError, ValueError):
-            pass
+            continue
+        if iclow_id > 0:
+            po_iclow_ids.append(iclow_id)
 
-    live = fetch_iclow_by_ids(iclow_ids) if iclow_ids else {}
-    receives = receive_lines_for_iclows(iclow_ids) if iclow_ids else {}
-    ledgers = ledger_for_iclows(iclow_ids) if iclow_ids else {}
+    # Waiting rows already carry ICLOW fields; only refresh PO lines + overlays.
+    live = fetch_iclow_by_ids(po_iclow_ids) if po_iclow_ids else {}
+    receives = receive_lines_for_iclows(po_iclow_ids) if po_iclow_ids else {}
+    ledgers = ledger_for_iclows(po_iclow_ids) if po_iclow_ids else {}
 
-    vendors = [
-        str(r.get("vendor_acctno") or "").strip()
-        for r in po_rows
-    ] + [str(r.get("vendor") or "").strip() for r in waiting]
+    vendors = [str(r.get("vendor_acctno") or "").strip() for r in po_rows] + [
+        str(r.get("vendor") or "").strip() for r in waiting
+    ]
     try:
         names = fetch_vendor_names(vendors)
     except Exception:
         names = {}
 
-    # Audit actions (นำออก) by bcode — used only to classify dismissed waiting.
+    # List view only needs dismiss_waiting to classify นำออก — batch, not N+1.
+    need_audit = wanted is None or bool(
+        wanted
+        & {
+            STATUS_DISMISSED,
+            STATUS_WAITING,
+            STATUS_CANCELED,
+            STATUS_UNKNOWN,
+        }
+    )
     audit_by_bcode: dict[str, list[str]] = {}
-    codes = {str(r.get("bcode") or "").strip() for r in po_rows + waiting}
-    for code in list(codes)[:40]:
-        if not code:
-            continue
+    if need_audit:
+        codes = [
+            str(r.get("bcode") or "").strip()
+            for r in po_rows + waiting
+            if str(r.get("bcode") or "").strip()
+        ]
         try:
-            rows = list_waiting_action_audit(client, bcode=code, limit=20)
+            audit_by_bcode = list_dismiss_waiting_actions_by_bcodes(client, bcodes=codes)
         except Exception:
-            rows = []
-        audit_by_bcode[code] = [str(a.get("action") or "") for a in rows]
+            audit_by_bcode = {}
 
     items: list[dict[str, Any]] = []
     seen_iclow: set[int] = set()
@@ -679,11 +754,10 @@ def track_search_payload(
             continue
         if iclow_id in seen_iclow:
             continue
-        # Skip waiting rows already covered by an open PO search hit.
         built = build_track_row(
             iclow=row,
-            receives=receives.get(iclow_id) or [],
-            ledger=ledgers.get(iclow_id) or {},
+            receives=[],
+            ledger={},
             audit_actions=audit_by_bcode.get(str(row.get("bcode") or "").strip()),
             vendor_names=names,
         )
@@ -695,7 +769,6 @@ def track_search_payload(
                 continue
         if wanted and built["status"] not in wanted:
             continue
-        # Text filter already applied in SQL when possible; re-check vendor name.
         needle = str(q or "").strip().lower()
         if needle:
             blob = " ".join(
@@ -720,12 +793,83 @@ def track_search_payload(
         ),
         reverse=True,
     )
+    return items, truncated
+
+
+def track_search_payload(
+    *,
+    q: str = "",
+    bcode: str = "",
+    vendor: str = "",
+    docno: str = "",
+    status: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    limit: int | None = None,
+    page: int = 1,
+    page_size: int | None = None,
+    include_waiting: bool = True,
+    refresh: bool | str = False,
+) -> dict[str, Any]:
+    """Search PO lifecycle rows beyond the สั่งแล้ว 80-PO window.
+
+    Filters as much as possible in the DB, builds the filtered set, then slices
+    for the page. A short TTL cache avoids rebuilding on page flips; pass
+    ``refresh=true`` when filters change so PO/receive status stays current.
+    """
+    size = _page_size(page_size, limit)
+    try:
+        page_n = max(1, int(page or 1))
+    except (TypeError, ValueError):
+        page_n = 1
+    wanted = _status_wanted(status)
+    try:
+        client = get_hq_po_supabase_client()
+    except Exception as exc:
+        raise HqPoError("supabase_missing", str(exc)) from exc
+
+    cache_key = _track_cache_key(
+        q=q,
+        bcode=bcode,
+        vendor=vendor,
+        docno=docno,
+        status=status,
+        date_from=date_from,
+        date_to=date_to,
+        include_waiting=include_waiting,
+    )
+    do_refresh = _truthy(refresh)
+    cached = None if do_refresh else _track_cache_get(cache_key)
+    if cached is not None:
+        items, truncated = cached
+    else:
+        if do_refresh:
+            _track_cache_drop(cache_key)
+        items, truncated = _build_track_items(
+            client=client,
+            q=q,
+            bcode=bcode,
+            vendor=vendor,
+            docno=docno,
+            date_from=date_from,
+            date_to=date_to,
+            wanted=wanted,
+            include_waiting=include_waiting,
+        )
+        _track_cache_set(cache_key, items, truncated)
+
     total = len(items)
     pages = max(1, (total + size - 1) // size) if total else 1
     if page_n > pages:
         page_n = pages
     start = (page_n - 1) * size
     page_items = items[start : start + size]
+    truncated_message = None
+    if truncated:
+        truncated_message = (
+            f"แสดงผลจากตัวกรองสูงสุด {_CANDIDATE_FETCH:,} รายการ "
+            "— อาจมีรายการเก่ากว่านี้ที่ยังไม่ถูกดึง กรุณาแคบช่วงวันที่หรือเงื่อนไขค้นหา"
+        )
     return {
         "items": page_items,
         "count": total,
@@ -735,6 +879,9 @@ def track_search_payload(
         "pages": pages,
         "status_labels": STATUS_LABELS,
         "ledger_empty": not any(r.get("ledger_used") for r in page_items),
+        "truncated": truncated,
+        "candidate_cap": _CANDIDATE_FETCH,
+        "truncated_message": truncated_message,
     }
 
 
