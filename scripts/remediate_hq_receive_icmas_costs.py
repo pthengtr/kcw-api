@@ -162,10 +162,15 @@ def _unit_cost(amount: float, qty: float, mtp: float) -> float:
 
 
 def _overlay_line_hints(bcodes: set[str]) -> dict[str, dict[str, Any]]:
-    """Best-effort bill_price / free / discount from Supabase overlay lines."""
+    """Best-effort bill_price / free / discount from Supabase overlay lines.
+
+    Overlay has no ``bill_price`` column — derive keyed unit from
+    ``entry_total_*`` + discount (same as ``resolve_bill_unit_price``).
+    """
     if not bcodes:
         return {}
     try:
+        from src.hq_receive.calc import resolve_bill_unit_price
         from src.hq_receive.db import _rows, _table, get_hq_receive_supabase_client
     except Exception:
         return {}
@@ -181,7 +186,8 @@ def _overlay_line_hints(bcodes: set[str]) -> dict[str, dict[str, Any]]:
             rows = _rows(
                 _table(client, "lines")
                 .select(
-                    "bcode,bill_price,free_qty,line_discount_value,cost,mtp,receipt_id"
+                    "bcode,entry_total_inc_vat,entry_total_ex_vat,discount,"
+                    "free_qty,line_discount_value,cost,mtp,bill_qty,qty,receipt_id"
                 )
                 .in_("bcode", chunk)
                 .execute()
@@ -192,8 +198,9 @@ def _overlay_line_hints(bcodes: set[str]) -> dict[str, dict[str, Any]]:
             bcode = str(row.get("bcode") or "").strip()
             if not bcode or bcode in out:
                 continue
+            bill_price = resolve_bill_unit_price(row)
             out[bcode] = {
-                "bill_price": row.get("bill_price"),
+                "bill_price": bill_price if bill_price > 0 else None,
                 "free_qty": _f(row.get("free_qty")),
                 "line_discount": _f(row.get("line_discount_value")),
                 "mtp": _f(row.get("mtp") or 1) or 1.0,

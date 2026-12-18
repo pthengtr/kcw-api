@@ -159,6 +159,9 @@ def _normalize_line(
         row["entry_total_inc_vat"] = entry["total"] if inclusive else None
         row["entry_total_ex_vat"] = None if inclusive else entry["total"]
         row["discount"] = entry["discount"]
+        # Keep keyed unit in memory for COSTSET1 / PIDET.PRICE (overlay has no column).
+        if entry.get("price"):
+            row["bill_price"] = float(entry["price"])
     else:
         row["amount"] = _line_amount(row)
     if not row["bcode"] and status != "hold":
@@ -233,6 +236,11 @@ def _totals(lines: list[dict[str, Any]], payload: dict[str, Any]) -> dict[str, f
             # Canonical cost for ICMAS.COSTLAST is the blended primary-unit cost (4dp).
             if cl.get("unit_cost_4dp"):
                 lines[i]["cost"] = float(cl["unit_cost_4dp"])
+            # Keep keyed bill unit in memory for COSTSET1 / PIDET.PRICE (not a DB column).
+            if cl.get("bill_price") is not None:
+                lines[i]["bill_price"] = cl.get("bill_price")
+            if cl.get("line_total") is not None:
+                lines[i]["line_total"] = cl.get("line_total")
     return {
         "subtotal": float(calc.get("subtotal") or 0),
         "discount": float(calc.get("discount") or 0),

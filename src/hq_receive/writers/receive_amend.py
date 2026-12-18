@@ -46,7 +46,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 
-from src.hq_receive.calc import icmas_purchase_costs
+from src.hq_receive.calc import icmas_purchase_costs, resolve_bill_unit_price
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.legacy_text import (
@@ -1012,9 +1012,10 @@ def amend_vendor_receive(
                     if old_c is None or abs(last - old_c) <= 0.0051:
                         ln = new_line_by_bcode.get(bcode) or {}
                         mtp = float(ln.get("mtp") or 1) or 1.0
+                        bill_unit = resolve_bill_unit_price(ln)
                         costs = icmas_purchase_costs(
                             unit_cost=new_c,
-                            bill_price=ln.get("bill_price"),
+                            bill_price=bill_unit if bill_unit > 0 else None,
                             mtp=mtp,
                             vat_mode=vat_mode,
                             billdate=billdate,
