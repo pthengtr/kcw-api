@@ -52,6 +52,60 @@ def r2(v: Any) -> float:
     return float(d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
+def icmas_purchase_costs(
+    *,
+    unit_cost: float,
+    bill_price: float | None = None,
+    mtp: float = 1.0,
+    vat_mode: str = "inclusive",
+    billdate: Any = None,
+) -> dict[str, Any]:
+    """ICMAS cost stamps for a vendor receive — native Kacc9 / PARTS9 parity.
+
+    Observed on HQ PARTS9 VAT receives where ``DATELAST = BILLDATE``:
+
+    - ``COSTLAST`` — blended primary-unit cost after line discount / same-SKU
+      free (ex-VAT when the bill has VAT). Same value hq-receive already wrote.
+    - ``COSTNET`` — ทุนสุทธิ = ``COSTLAST × 1.07`` on VAT bills (2dp), else
+      ``COSTLAST``.
+    - ``COSTSET1`` — ราคาตั้ง = bill unit price in primary units on the same
+      money basis as ``COSTLAST`` (strip VAT when the bill is inclusive; divide
+      by MTP when the line is a pack). Falls back to ``COSTLAST`` when
+      ``bill_price`` is missing (legacy / no-discount lines).
+    - ``DATELAST`` — receive / bill date.
+
+    Does not touch sell prices (``PRICE1``…). Returns ``{}`` when ``unit_cost``
+    is not positive so callers skip the cost columns.
+    """
+    costlast = round(_f(unit_cost), 4)
+    if costlast <= 0:
+        return {}
+    mode = str(vat_mode or "").lower()
+    has_vat = mode not in {"non_vat", "nonvat", "none"}
+    inclusive = is_inclusive_vat(mode, has_vat)
+    costnet = r2(costlast * (1.0 + VAT_RATE)) if has_vat else r2(costlast)
+
+    mtp_f = _f(mtp)
+    if mtp_f <= 0:
+        mtp_f = 1.0
+    if bill_price is not None and _f(bill_price) > 0:
+        per_ui = _f(bill_price) / mtp_f
+        if inclusive:
+            per_ui = per_ui / (1.0 + VAT_RATE)
+        costset1 = round(per_ui, 4)
+    else:
+        costset1 = costlast
+
+    out: dict[str, Any] = {
+        "costlast": costlast,
+        "costnet": costnet,
+        "costset1": costset1,
+    }
+    if billdate is not None:
+        out["datelast"] = billdate
+    return out
+
+
 def _is_pct(kind: Any) -> bool:
     return str(kind or "").lower() in {"pct", "percent", "%"}
 

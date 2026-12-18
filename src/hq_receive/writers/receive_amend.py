@@ -24,9 +24,10 @@ PO consumption are untouched when only the vendor bill number changes:
   (un-stamp ``RECEIVED``/``RCVDNO`` = this BN, or add the consumed qty back to
   ``QTY``) and the new one applied with the confirm rule, so a PO line is never
   consumed twice. Refused when another bill / manual close took the line since.
-- ``ICMAS.COSTLAST`` follows the new cost only while this bill is still the one
-  that set it. When COSTLAST moves, ``ICMAS.VENDOR`` is set to this bill's
-  account (same last-purchase rule as confirm).
+- ``ICMAS.COSTLAST`` / ``COSTNET`` / ``COSTSET1`` / ``DATELAST`` follow the new
+  cost only while this bill is still the one that set ``COSTLAST``. When cost
+  moves, ``ICMAS.VENDOR`` is set to this bill's account (same last-purchase
+  rule as confirm).
 - AP (``AFTERTAX``/``DUEAMT``) is rewritten on the same invoice, never added.
 
 Refused (nothing written): paid / pay-noted bill, posted or closed period,
@@ -45,6 +46,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 
+from src.hq_receive.calc import icmas_purchase_costs
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.legacy_text import (
@@ -948,9 +950,19 @@ def amend_vendor_receive(
                     {"billno": effective_billno, "billtype": BILLTYPE, "line": line_no},
                 )
 
-            # ---- ICMAS: stock by DELTA only; COSTLAST/VENDOR only while this bill set cost ----
+            # ---- ICMAS: stock by DELTA only; cost stamp/VENDOR only while this bill set cost ----
             new_cost = _cost_by_bcode(new_lines)
             vendor_acct = (acctno or "")[:10] or None
+            vat_mode = str(
+                new_receipt.get("vat_mode")
+                or old_receipt.get("vat_mode")
+                or ("non_vat" if not is_vat_bill else "inclusive")
+            ).lower()
+            new_line_by_bcode = {
+                str(ln.get("bcode") or "").strip(): ln
+                for ln in new_lines
+                if str(ln.get("bcode") or "").strip()
+            }
             for bcode in sorted(set(old_stock) | set(new_stock)):
                 delta = round(new_stock.get(bcode, 0.0) - old_stock.get(bcode, 0.0), 4)
                 cost_moved = abs((old_cost.get(bcode) or 0.0) - (new_cost.get(bcode) or 0.0)) > 0.00005
@@ -998,8 +1010,26 @@ def amend_vendor_receive(
                 if has_cost and cost_moved and new_c and new_c > 0:
                     last = _num(cur.get("COSTLAST"))
                     if old_c is None or abs(last - old_c) <= 0.0051:
+                        ln = new_line_by_bcode.get(bcode) or {}
+                        mtp = float(ln.get("mtp") or 1) or 1.0
+                        costs = icmas_purchase_costs(
+                            unit_cost=new_c,
+                            bill_price=ln.get("bill_price"),
+                            mtp=mtp,
+                            vat_mode=vat_mode,
+                            billdate=billdate,
+                        )
                         sets.append("COSTLAST = :cost")
-                        params["cost"] = new_c
+                        params["cost"] = costs.get("costlast", new_c)
+                        if costs.get("costnet") is not None:
+                            sets.append("COSTNET = :costnet")
+                            params["costnet"] = costs["costnet"]
+                        if costs.get("costset1") is not None:
+                            sets.append("COSTSET1 = :costset1")
+                            params["costset1"] = costs["costset1"]
+                        if costs.get("datelast") is not None:
+                            sets.append("DATELAST = :datelast")
+                            params["datelast"] = costs["datelast"]
                         if vendor_acct:
                             sets.append("VENDOR = :vendor")
                             params["vendor"] = vendor_acct
