@@ -52,6 +52,39 @@ def r2(v: Any) -> float:
     return float(d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
+def resolve_bill_unit_price(line: dict[str, Any]) -> float:
+    """Keyed bill unit in the bill's own money basis (per line UI).
+
+    Prefer explicit ``bill_price``. Overlay persists entry as
+    ``entry_total_inc_vat`` / ``entry_total_ex_vat`` (no ``bill_price``
+    column), so rebuild as ``(line total after discount + discount) /
+    bill_qty`` — same figure ``compute_line`` exposes as ``bill_price``.
+    """
+    try:
+        explicit = float(line.get("bill_price") or 0)
+    except (TypeError, ValueError):
+        explicit = 0.0
+    if explicit > 0:
+        return round(explicit, 4)
+
+    qty = _f(line.get("bill_qty", line.get("qty")))
+    if qty <= 0:
+        return 0.0
+    disc = _f(line.get("line_discount_amount"))
+    if disc <= 0:
+        disc = _f(line.get("discount"))
+
+    total = None
+    for key in ("entry_total_inc_vat", "entry_total_ex_vat", "line_total"):
+        raw = line.get(key)
+        if raw is not None and str(raw).strip() != "":
+            total = _f(raw)
+            break
+    if total is None:
+        return 0.0
+    return round((max(0.0, total) + max(0.0, disc)) / qty, 4)
+
+
 def icmas_purchase_costs(
     *,
     unit_cost: float,

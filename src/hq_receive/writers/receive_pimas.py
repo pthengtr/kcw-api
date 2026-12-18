@@ -12,7 +12,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 
-from src.hq_receive.calc import icmas_purchase_costs
+from src.hq_receive.calc import icmas_purchase_costs, resolve_bill_unit_price
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.docno import bn_prefix, format_bn
 from src.hq_receive.guards import HqReceiveError
@@ -229,15 +229,12 @@ def _pidet_ui_mtp_price(
 
     Native Kacc9 keeps ``PIDET.PRICE`` = keyed bill unit in the bill's money
     basis (inc-VAT when inclusive), and ``ICMAS.COSTSET1`` tracks that same
-    figure per primary unit. Prefer ``bill_price`` when present; fall back to
-    blended ``cost × MTP`` for legacy lines without a bill unit.
+    figure per primary unit. Prefer ``bill_price`` / derived entry total;
+    fall back to blended ``cost × MTP`` only for legacy lines with neither.
     """
     ui = (line.get("ui") or product.get("UI1") or "")[:10]
     mtp = resolve_line_mtp(line, product)
-    try:
-        bill_price = float(line.get("bill_price") or 0)
-    except (TypeError, ValueError):
-        bill_price = 0.0
+    bill_price = resolve_bill_unit_price(line)
     if bill_price > 0:
         # Per line UI (pack price when MTP>1) — same basis as COSTSET1 × MTP.
         price = round(bill_price, 4)
@@ -668,9 +665,10 @@ def post_vendor_receive(
                 new_qty = float(product.get("QTYOH2") or 0) + stock_qty
                 # Cost stamp: COSTLAST + COSTNET + COSTSET1 + DATELAST (never 0).
                 # VENDOR tracks the same last-purchase bill's creditor.
+                bill_unit = resolve_bill_unit_price(working)
                 costs = icmas_purchase_costs(
                     unit_cost=cost,
-                    bill_price=working.get("bill_price"),
+                    bill_price=bill_unit if bill_unit > 0 else None,
                     mtp=mtp,
                     vat_mode=vat_mode,
                     billdate=billdate,

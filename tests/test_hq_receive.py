@@ -1147,3 +1147,36 @@ def test_post_vendor_receive_stamps_costnet_costset1_datelast_for_vat(monkeypatc
     assert pidet_inserts
     assert pidet_inserts[0]["price"] == 5100.0
     assert pidet_inserts[0]["xprice"] == 5100.0
+
+    # Overlay shape: entry_total_inc_vat only (no bill_price column) still stamps PRICE.
+    conn.log.clear()
+    conn.icmas["22010026"].update(
+        {
+            "QTYOH2": 0.0,
+            "COSTLAST": 4532.71,
+            "COSTNET": 4850.01,
+            "COSTSET1": 4850.0,
+            "DATELAST": "2026-08-25",
+        }
+    )
+    receipt_entry = {
+        **receipt,
+        "lines": [
+            {
+                "bcode": "22010026",
+                "descr": "น้ำยาแอร์",
+                "ui": "ถัง",
+                "qty": 2,
+                "bill_qty": 2,
+                "received_qty": 2,
+                "entry_total_inc_vat": 10200.0,
+                "discount": 0,
+                "status": "ok",
+            }
+        ],
+    }
+    out2 = receive_pimas.post_vendor_receive(receipt_entry, operator="tester")
+    assert out2["status"] == "confirmed"
+    assert conn.icmas["22010026"]["COSTSET1"] == 5100.0
+    pidet2 = [p for s, p in conn.log if "INSERT INTO dbo.PIDET" in s]
+    assert pidet2 and pidet2[0]["price"] == 5100.0

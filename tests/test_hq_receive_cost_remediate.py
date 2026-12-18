@@ -61,6 +61,7 @@ def test_already_ok_net_date():
 
 def test_pidet_price_uses_bill_price_not_costlast():
     """Native COSTSET1 ≈ PIDET.PRICE = keyed bill unit (not blended COSTLAST)."""
+    from src.hq_receive.calc import resolve_bill_unit_price
     from src.hq_receive.writers.receive_pimas import _pidet_ui_mtp_price
 
     ui, mtp, price = _pidet_ui_mtp_price(
@@ -79,7 +80,20 @@ def test_pidet_price_uses_bill_price_not_costlast():
     assert mtp2 == 10
     assert price2 == 500.0
 
-    # Legacy without bill_price falls back to cost × MTP.
+    # Overlay shape (no bill_price column): derive from entry_total_inc_vat.
+    ticket = {
+        "ui": "ถัง",
+        "bill_qty": 2,
+        "entry_total_inc_vat": 10200.0,
+        "discount": 0,
+        "cost": 4766.3551,
+        "mtp": 1,
+    }
+    assert resolve_bill_unit_price(ticket) == 5100.0
+    _, _, price_entry = _pidet_ui_mtp_price(ticket, {"UI1": "ถัง", "MTP2": 1})
+    assert price_entry == 5100.0
+
+    # Legacy without bill_price or entry total falls back to cost × MTP.
     _, _, price3 = _pidet_ui_mtp_price(
         {"ui": "ลัง", "cost": 50.0, "mtp": 10},
         {"UI1": "หน่วย", "UI2": "ลัง", "MTP2": 10},
