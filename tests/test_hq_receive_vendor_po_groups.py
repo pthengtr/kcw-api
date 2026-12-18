@@ -14,6 +14,15 @@ def test_po_vendor_pool_singleton_and_group():
     db_v2.set_vendor_po_groups_for_tests(None)
 
 
+def test_po_vendor_pool_kcy_vat_pair_both_directions():
+    """KCY (non-VAT) and 7KCY (VAT) share PO pool; bill acct stays the selection."""
+    db_v2.set_vendor_po_groups_for_tests({"KCY": "7KCY", "7KCY": "7KCY"})
+    assert db_v2.po_vendor_pool("KCY") == ["7KCY", "KCY"]
+    assert db_v2.po_vendor_pool("7KCY") == ["7KCY", "KCY"]
+    assert db_v2.po_vendor_pool("kcy") == ["7KCY", "KCY"]
+    db_v2.set_vendor_po_groups_for_tests(None)
+
+
 def test_list_open_lines_includes_sibling_vendor_pos(monkeypatch):
     db_v2.set_vendor_po_groups_for_tests({"7SCL": "7SCL", "7SCL5": "7SCL"})
     monkeypatch.setattr(
@@ -35,6 +44,58 @@ def test_list_open_lines_includes_sibling_vendor_pos(monkeypatch):
 
     only = iclow_open.list_open_lines(acctno="7TYI")
     assert [r["iclow_id"] for r in only] == [3]
+    db_v2.set_vendor_po_groups_for_tests(None)
+
+
+def test_list_open_lines_kcy_cross_code_both_directions(monkeypatch):
+    """Example POs: 7KCY HP6912-9522; KCY HP6912-0A2A / HP6912-41BA."""
+    db_v2.set_vendor_po_groups_for_tests({"KCY": "7KCY", "7KCY": "7KCY"})
+    monkeypatch.setattr(
+        iclow_open,
+        "fetch_incoming_lines",
+        lambda: [
+            {"iclow_id": 10, "vendor": "7KCY", "docno": "HP6912-9522", "bcode": "A", "qty": 1},
+            {"iclow_id": 11, "vendor": "KCY", "docno": "HP6912-0A2A", "bcode": "B", "qty": 2},
+            {"iclow_id": 12, "vendor": "KCY", "docno": "HP6912-41BA", "bcode": "C", "qty": 3},
+            {"iclow_id": 99, "vendor": "OTHER", "docno": "HP9", "bcode": "Z", "qty": 9},
+        ],
+    )
+    monkeypatch.setattr(iclow_open, "fetch_vendor_cards", lambda accts: {})
+    monkeypatch.setattr(iclow_open, "_enrich_costs", lambda rows: rows)
+
+    as_7kcy = iclow_open.list_open_lines(acctno="7KCY")
+    assert sorted(r["iclow_id"] for r in as_7kcy) == [10, 11, 12]
+    assert {r["docno"] for r in as_7kcy} == {"HP6912-9522", "HP6912-0A2A", "HP6912-41BA"}
+
+    as_kcy = iclow_open.list_open_lines(acctno="KCY")
+    assert sorted(r["iclow_id"] for r in as_kcy) == [10, 11, 12]
+    assert {r["vendor"] for r in as_kcy} == {"7KCY", "KCY"}
+    db_v2.set_vendor_po_groups_for_tests(None)
+
+
+def test_open_pos_payload_kcy_reports_pool_both_directions(monkeypatch):
+    db_v2.set_vendor_po_groups_for_tests({"KCY": "7KCY", "7KCY": "7KCY"})
+    monkeypatch.setattr(
+        service,
+        "list_open_pos",
+        lambda acctno="": [{"po_docno": "HP6912-9522", "vendor": "7KCY", "line_count": 1}],
+    )
+    from_kcy = service.open_pos_payload(acctno="KCY")
+    assert from_kcy["bill_vendor"] == "KCY"
+    assert from_kcy["po_vendor_pool"] == ["7KCY", "KCY"]
+
+    monkeypatch.setattr(
+        service,
+        "list_open_pos",
+        lambda acctno="": [
+            {"po_docno": "HP6912-0A2A", "vendor": "KCY", "line_count": 1},
+            {"po_docno": "HP6912-41BA", "vendor": "KCY", "line_count": 1},
+        ],
+    )
+    from_7 = service.open_pos_payload(acctno="7KCY")
+    assert from_7["bill_vendor"] == "7KCY"
+    assert from_7["po_vendor_pool"] == ["7KCY", "KCY"]
+    assert from_7["count"] == 2
     db_v2.set_vendor_po_groups_for_tests(None)
 
 
