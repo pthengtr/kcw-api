@@ -113,6 +113,50 @@ def test_pack_unit_converts_stock_and_primary_unit_cost():
     assert out["net"] == 1070.0
 
 
+def test_icmas_purchase_costs_vat_inclusive_ticket_case():
+    """22010026-style: 5,100 inc-VAT → COSTLAST 4766.3551, COSTNET 5100, COSTSET1=COSTLAST."""
+    from datetime import datetime
+
+    from src.hq_receive.calc import icmas_purchase_costs
+
+    costs = icmas_purchase_costs(
+        unit_cost=4766.3551,
+        bill_price=5100.0,
+        mtp=1,
+        vat_mode="inclusive",
+        billdate=datetime(2026, 12, 18),
+    )
+    assert costs["costlast"] == 4766.3551
+    assert costs["costnet"] == 5100.0
+    assert costs["costset1"] == 4766.3551
+    assert costs["datelast"] == datetime(2026, 12, 18)
+
+
+def test_icmas_purchase_costs_free_blend_keeps_costset1_at_bill_price():
+    """Same-SKU free: COSTLAST blends; COSTSET1 stays at pre-blend bill unit (ex-VAT)."""
+    from src.hq_receive.calc import icmas_purchase_costs
+
+    # 23+1 at 1661.75 inc-VAT → unit 64.7099; bill_price ≈ 72.25 inc before free.
+    costs = icmas_purchase_costs(
+        unit_cost=64.7099,
+        bill_price=72.25,
+        mtp=1,
+        vat_mode="inclusive",
+    )
+    assert costs["costlast"] == 64.7099
+    assert costs["costnet"] == 69.24  # 64.7099 * 1.07 → 2dp
+    assert abs(costs["costset1"] - round(72.25 / 1.07, 4)) < 0.0002
+
+
+def test_icmas_purchase_costs_non_vat_and_pack():
+    from src.hq_receive.calc import icmas_purchase_costs
+
+    costs = icmas_purchase_costs(
+        unit_cost=50.0, bill_price=500.0, mtp=10, vat_mode="non_vat"
+    )
+    assert costs == {"costlast": 50.0, "costnet": 50.0, "costset1": 50.0}
+
+
 def test_enrich_lines_keeps_parts9_unit_name(monkeypatch):
     """PARTS9 UI1='หน่วย' must surface as-is; pack UI2 must not overwrite UI1."""
     from src.hq_receive import service as svc

@@ -710,10 +710,16 @@ class FakeConn:
         if sql.startswith("UPDATE dbo.PIMAS") and "SET BILLNO" in sql and "JOURMODE" not in sql:
             self.pimas["BILLNO"] = params.get("new_bn")
             return _Res([], rowcount=1)
-        if sql.startswith("UPDATE dbo.ICMAS SET QTYOH2") and params.get("bcode") in self.icmas:
+        if sql.startswith("UPDATE dbo.ICMAS SET") and params.get("bcode") in self.icmas:
             self.icmas[params["bcode"]]["QTYOH2"] = params["qty"]
             if "cost" in params:
                 self.icmas[params["bcode"]]["COSTLAST"] = params["cost"]
+            if "costnet" in params:
+                self.icmas[params["bcode"]]["COSTNET"] = params["costnet"]
+            if "costset1" in params:
+                self.icmas[params["bcode"]]["COSTSET1"] = params["costset1"]
+            if "datelast" in params:
+                self.icmas[params["bcode"]]["DATELAST"] = params["datelast"]
             if "vendor" in params:
                 self.icmas[params["bcode"]]["VENDOR"] = params["vendor"]
         return _Res([], rowcount=1)

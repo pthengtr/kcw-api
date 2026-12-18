@@ -946,6 +946,12 @@ def test_post_vendor_receive_updates_icmas_vendor_with_costlast(monkeypatch):
                 row["QTYOH2"] = params.get("qty", row["QTYOH2"])
                 if "cost" in params:
                     row["COSTLAST"] = params["cost"]
+                if "costnet" in params:
+                    row["COSTNET"] = params["costnet"]
+                if "costset1" in params:
+                    row["COSTSET1"] = params["costset1"]
+                if "datelast" in params:
+                    row["DATELAST"] = params["datelast"]
                 if "vendor" in params:
                     row["VENDOR"] = params["vendor"]
             return _Res([], rowcount=1)
@@ -1009,8 +1015,130 @@ def test_post_vendor_receive_updates_icmas_vendor_with_costlast(monkeypatch):
     assert icmas_updates[0]["bcode"] == "30050833"
     assert conn.icmas["30050833"]["VENDOR"] == "CRRK"
     assert conn.icmas["30050833"]["COSTLAST"] == 100.0
+    # Non-VAT: COSTNET / COSTSET1 follow COSTLAST; DATELAST = receive date.
+    assert conn.icmas["30050833"]["COSTNET"] == 100.0
+    assert conn.icmas["30050833"]["COSTSET1"] == 100.0
+    assert str(conn.icmas["30050833"]["DATELAST"]).startswith("2026-12-01")
+    assert icmas_updates[0]["costnet"] == 100.0
+    assert "COSTNET" in next(s for s, _ in conn.log if "UPDATE dbo.ICMAS" in s and "COSTLAST" in s)
     # PARTS9 purchase-history "Supp No." reads PIDET.ACCTNO (not only PIMAS).
     pidet_inserts = [p for s, p in conn.log if "INSERT INTO dbo.PIDET" in s]
     assert pidet_inserts
     assert pidet_inserts[0]["acctno"] == "CRRK"
     assert "ACCTNO" in next(s for s, _ in conn.log if "INSERT INTO dbo.PIDET" in s)
+
+
+def test_post_vendor_receive_stamps_costnet_costset1_datelast_for_vat(monkeypatch):
+    """VAT confirm: COSTNET = COSTLAST×1.07, COSTSET1 from bill_price, DATELAST set."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from src.hq_receive.writers import receive_pimas
+
+    class _Res:
+        def __init__(self, rows=None, rowcount=1):
+            self._rows = rows or []
+            self.rowcount = rowcount
+
+        def mappings(self):
+            return self
+
+        def first(self):
+            return self._rows[0] if self._rows else None
+
+    class _Conn:
+        def __init__(self):
+            self.log = []
+            self.icmas = {
+                "22010026": {
+                    "MCODE": "",
+                    "PCODE": "",
+                    "DESCR": "น้ำยาแอร์",
+                    "UI1": "ถัง",
+                    "UI2": "",
+                    "MTP2": 1,
+                    "LOCATION1": "A1",
+                    "QTYOH2": 0.0,
+                    "VENDOR": "OLD",
+                    "COSTLAST": 4532.71,
+                    "COSTNET": 4850.01,
+                    "COSTSET1": 4850.0,
+                    "DATELAST": "2026-08-25",
+                }
+            }
+
+        def execute(self, stmt, params=None):
+            sql = " ".join(str(stmt).split())
+            params = dict(params or {})
+            self.log.append((sql, params))
+            if "FROM dbo.APMAS" in sql:
+                return _Res([{"ACCTNAME": "7MTECH"}])
+            if "FROM dbo.ICMAS" in sql and "SELECT" in sql:
+                row = self.icmas.get(params.get("bcode"))
+                return _Res([dict(row)] if row else [])
+            if "FROM dbo.PIMAS" in sql:
+                return _Res([])
+            if "UPDATE dbo.ICMAS" in sql and params.get("bcode") in self.icmas:
+                row = self.icmas[params["bcode"]]
+                row["QTYOH2"] = params.get("qty", row["QTYOH2"])
+                for key, col in (
+                    ("cost", "COSTLAST"),
+                    ("costnet", "COSTNET"),
+                    ("costset1", "COSTSET1"),
+                    ("datelast", "DATELAST"),
+                    ("vendor", "VENDOR"),
+                ):
+                    if key in params:
+                        row[col] = params[key]
+            return _Res([], rowcount=1)
+
+    conn = _Conn()
+
+    @contextmanager
+    def begin():
+        yield conn
+
+    monkeypatch.setattr(
+        receive_pimas,
+        "get_hq_receive_settings",
+        lambda: SimpleNamespace(write_enabled=True),
+    )
+    monkeypatch.setattr(
+        receive_pimas,
+        "writer_engine_for_branch",
+        lambda branch: SimpleNamespace(begin=begin),
+    )
+
+    # Ticket case: 2 × 5,100 inc-VAT → COSTLAST 4766.3551, COSTNET 5100.
+    receipt = {
+        "vendor_acctno": "7MTECH",
+        "vendor_name": "7MTECH",
+        "vendor_billno": "69-M26173",
+        "vendor_bill_date": "2026-12-18",
+        "receive_date": "2026-12-18",
+        "vat_mode": "inclusive",
+        "doc_type": "tax_invoice",
+        "bill_net": 10200.0,
+        "lines": [
+            {
+                "bcode": "22010026",
+                "descr": "น้ำยาแอร์",
+                "ui": "ถัง",
+                "qty": 2,
+                "bill_qty": 2,
+                "received_qty": 2,
+                "bill_price": 5100.0,
+                "entry_mode": "price",
+                "status": "ok",
+            }
+        ],
+    }
+    out = receive_pimas.post_vendor_receive(receipt, operator="tester")
+    assert out["status"] == "confirmed"
+    row = conn.icmas["22010026"]
+    assert abs(row["COSTLAST"] - 4766.3551) < 0.0002
+    assert row["COSTNET"] == 5100.0
+    assert abs(row["COSTSET1"] - 4766.3551) < 0.0002
+    assert str(row["DATELAST"]).startswith("2026-12-18")
+    assert row["VENDOR"] == "7MTECH"
+    assert row["QTYOH2"] == 2.0
