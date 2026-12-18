@@ -1138,7 +1138,7 @@ def test_post_vendor_receive_stamps_costnet_costset1_datelast_for_vat(monkeypatc
     row = conn.icmas["22010026"]
     assert abs(row["COSTLAST"] - 4766.3551) < 0.0002
     assert row["COSTNET"] == 5100.0
-    assert abs(row["COSTSET1"] - 4766.3551) < 0.0002
+    assert row["COSTSET1"] == 5100.0  # bill_price kept in inc-VAT basis
     assert str(row["DATELAST"]).startswith("2026-12-18")
     assert row["VENDOR"] == "7MTECH"
     assert row["QTYOH2"] == 2.0

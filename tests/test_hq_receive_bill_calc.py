@@ -114,7 +114,7 @@ def test_pack_unit_converts_stock_and_primary_unit_cost():
 
 
 def test_icmas_purchase_costs_vat_inclusive_ticket_case():
-    """22010026-style: 5,100 inc-VAT → COSTLAST 4766.3551, COSTNET 5100, COSTSET1=COSTLAST."""
+    """22010026-style: 5,100 inc-VAT → COSTLAST 4766.3551, COSTNET 5100, COSTSET1=5100."""
     from datetime import datetime
 
     from src.hq_receive.calc import icmas_purchase_costs
@@ -128,12 +128,16 @@ def test_icmas_purchase_costs_vat_inclusive_ticket_case():
     )
     assert costs["costlast"] == 4766.3551
     assert costs["costnet"] == 5100.0
-    assert costs["costset1"] == 4766.3551
+    assert costs["costset1"] == 5100.0  # bill basis (inc-VAT), native PRICE/COSTNET
     assert costs["datelast"] == datetime(2026, 12, 18)
+
+    # Missing bill_price on inclusive VAT → COSTSET1 falls back to COSTNET.
+    no_price = icmas_purchase_costs(unit_cost=4766.3551, vat_mode="inclusive")
+    assert no_price["costset1"] == 5100.0
 
 
 def test_icmas_purchase_costs_free_blend_keeps_costset1_at_bill_price():
-    """Same-SKU free: COSTLAST blends; COSTSET1 stays at pre-blend bill unit (ex-VAT)."""
+    """Same-SKU free: COSTLAST blends; COSTSET1 stays at pre-blend bill unit (inc-VAT)."""
     from src.hq_receive.calc import icmas_purchase_costs
 
     # 23+1 at 1661.75 inc-VAT → unit 64.7099; bill_price ≈ 72.25 inc before free.
@@ -145,7 +149,7 @@ def test_icmas_purchase_costs_free_blend_keeps_costset1_at_bill_price():
     )
     assert costs["costlast"] == 64.7099
     assert costs["costnet"] == 69.24  # 64.7099 * 1.07 → 2dp
-    assert abs(costs["costset1"] - round(72.25 / 1.07, 4)) < 0.0002
+    assert costs["costset1"] == 72.25  # keyed bill unit, not blended / not stripped
 
 
 def test_icmas_purchase_costs_non_vat_and_pack():
