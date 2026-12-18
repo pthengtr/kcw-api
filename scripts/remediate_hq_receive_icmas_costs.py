@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Dry-run (default) retrospective ICMAS COSTNET / DATELAST after hq-receive gap.
+
+Before #737, confirm/amend stamped ``COSTLAST`` (+ ``VENDOR`` / stock) but left
+``COSTNET``, ``COSTSET1``, and ``DATELAST`` stale. Forward path is fixed; this
+script lists PARTS9 rows that still need a catch-up when the latest purchase is
+an hq-receive bill (``PIMAS.REMARKS`` starts with ``KBN`` / legacy ``BN``) and
+``ICMAS.COSTLAST`` still matches that bill's unit cost.
+
+Guards (row skipped, not proposed):
+- A newer purchase bill exists for the BCODE (latest PIDET is not this KBN bill).
+- ``COSTLAST`` no longer matches the bill unit → likely manual cost edit or
+  another writer updated cost after the receive.
+
+``COSTSET1`` is always printed in a **separate review list** and is never
+written by ``--apply`` (needs explicit approval; discounts / ราคาตั้ง impact).
+
+Usage (from repo root, with kcw-api .env):
+  /home/hqadmin/projects/kcw-api/.venv/bin/python \\
+    scripts/remediate_hq_receive_icmas_costs.py
+  /home/hqadmin/projects/kcw-api/.venv/bin/python \\
+    scripts/remediate_hq_receive_icmas_costs.py --bcode 22010026
+  /home/hqadmin/projects/kcw-api/.venv/bin/python \\
+    scripts/remediate_hq_receive_icmas_costs.py --apply   # COSTNET+DATELAST only
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import sys
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+from sqlalchemy import text
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+load_dotenv(REPO / ".env")
+load_dotenv(Path("/home/hqadmin/projects/kcw-api/.env"))
+
+from src.hq_receive.cost_remediate import classify_cost_row  # noqa: E402
+from src.transfer.writers._engine import writer_engine_for_branch  # noqa: E402
+
+
+def _f(v: Any) -> float:
+    try:
+        return float(v or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+_LAST_BUY_SQL = text(
+    """
+    WITH last_buy AS (
+      SELECT
+        LTRIM(RTRIM(d.BCODE)) AS BCODE,
+        LTRIM(RTRIM(m.BILLNO)) AS BILLNO,
+        m.BILLDATE,
+        CONVERT(float, d.PRICE) AS PRICE,
+        CONVERT(float, d.AMOUNT) AS AMOUNT,
+        CONVERT(float, d.QTY) AS QTY,
+        CONVERT(float, COALESCE(NULLIF(d.MTP, 0), 1)) AS MTP,
+        CONVERT(float, COALESCE(m.VAT, 0)) AS HVAT,
+        LTRIM(RTRIM(COALESCE(m.REMARKS, ''))) AS REMARKS,
+        ROW_NUMBER() OVER (
+          PARTITION BY LTRIM(RTRIM(d.BCODE))
+          ORDER BY m.BILLDATE DESC, m.BILLNO DESC
+        ) AS rn
+      FROM dbo.PIDET d WITH (NOLOCK)
+      JOIN dbo.PIMAS m WITH (NOLOCK)
+        ON m.BILLNO = d.BILLNO AND m.BILLDATE = d.BILLDATE
+       AND m.BILLTYPE = d.BILLTYPE AND m.JOURMODE = d.JOURMODE
+      WHERE LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(m.BILLTYPE, '')))) = '1'
+        AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(d.CANCELED, '')))) <> 'Y'
+        AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(m.CANCELED, '')))) <> 'Y'
+        AND CONVERT(float, COALESCE(d.QTY, 0)) > 0
+        AND CONVERT(float, COALESCE(d.AMOUNT, 0)) > 0
+        AND m.BILLDATE >= :since
+    )
+    SELECT
+      lb.BCODE, lb.BILLNO, lb.BILLDATE, lb.PRICE, lb.AMOUNT, lb.QTY, lb.MTP,
+      lb.HVAT, lb.REMARKS,
+      CONVERT(float, COALESCE(i.COSTLAST, 0)) AS COSTLAST,
+      CONVERT(float, COALESCE(i.COSTNET, 0)) AS COSTNET,
+      CONVERT(float, COALESCE(i.COSTSET1, 0)) AS COSTSET1,
+      i.DATELAST
+    FROM last_buy lb
+    JOIN dbo.ICMAS i WITH (NOLOCK) ON LTRIM(RTRIM(i.BCODE)) = lb.BCODE
+    WHERE lb.rn = 1
+      -- Only when the *latest* purchase overall is an hq-receive bill.
+      AND (
+        lb.REMARKS LIKE 'KBN%'
+        OR lb.REMARKS LIKE 'BN6%'
+        OR lb.REMARKS LIKE 'BN7%'
+      )
+      AND (:bcode = '' OR lb.BCODE = :bcode)
+    ORDER BY lb.BILLDATE DESC, lb.BCODE
+    """
+)
+
+_UPDATE_NET_DATE_SQL = text(
+    """
+    UPDATE dbo.ICMAS
+    SET COSTNET = :costnet,
+        DATELAST = :datelast
+    WHERE LTRIM(RTRIM(BCODE)) = :bcode
+      AND ABS(CONVERT(float, COALESCE(COSTLAST, 0)) - :costlast) < 0.021
+    """
+)
+
+
+def _unit_cost(amount: float, qty: float, mtp: float) -> float:
+    stock = _f(qty) * (_f(mtp) if _f(mtp) > 0 else 1.0)
+    if stock <= 0:
+        return 0.0
+    return _f(amount) / stock
+
+
+def _overlay_line_hints(bcodes: set[str]) -> dict[str, dict[str, Any]]:
+    """Best-effort bill_price / free / discount from Supabase overlay lines."""
+    if not bcodes:
+        return {}
+    try:
+        from src.hq_receive.db import _rows, _table, get_hq_receive_supabase_client
+    except Exception:
+        return {}
+    try:
+        client = get_hq_receive_supabase_client()
+    except Exception:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    codes = sorted(bcodes)
+    for i in range(0, len(codes), 200):
+        chunk = codes[i : i + 200]
+        try:
+            rows = _rows(
+                _table(client, "lines")
+                .select(
+                    "bcode,bill_price,free_qty,line_discount_value,cost,mtp,receipt_id"
+                )
+                .in_("bcode", chunk)
+                .execute()
+            )
+        except Exception:
+            return out
+        for row in rows:
+            bcode = str(row.get("bcode") or "").strip()
+            if not bcode or bcode in out:
+                continue
+            out[bcode] = {
+                "bill_price": row.get("bill_price"),
+                "free_qty": _f(row.get("free_qty")),
+                "line_discount": _f(row.get("line_discount_value")),
+                "mtp": _f(row.get("mtp") or 1) or 1.0,
+            }
+    return out
+
+
+def _print_table(rows: list[dict[str, Any]], *, title: str, limit: int) -> None:
+    print(f"\n=== {title} (showing {min(limit, len(rows))} of {len(rows)}) ===")
+    for row in rows[:limit]:
+        print(
+            f"{row['bcode']}  bill={row['last_billno']}  "
+            f"{row.get('last_billdate')}  "
+            f"LAST={row['costlast']:.4f}  "
+            f"NET {row['costnet_old']:.2f}→{row.get('costnet_new', row['costnet_old']):.2f}  "
+            f"DATE {row['datelast_old']}→{row.get('datelast_new', row['datelast_old'])}  "
+            f"| {row.get('reason') or row.get('costset1_reason')}"
+        )
+
+
+def _write_csv(path: Path, rows: list[dict[str, Any]], fieldnames: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=fieldnames, extrasaction="ignore")
+        w.writeheader()
+        for row in rows:
+            w.writerow(row)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write COSTNET + DATELAST only (never COSTSET1)",
+    )
+    parser.add_argument("--bcode", default="", help="Limit to one BCODE")
+    parser.add_argument(
+        "--since",
+        default="2026-11-01",
+        help="Earliest PIMAS.BILLDATE to scan (YYYY-MM-DD)",
+    )
+    parser.add_argument("--limit-print", type=int, default=40, help="Rows to print")
+    parser.add_argument(
+        "--csv-dir",
+        default="",
+        help="Optional directory for net_date.csv and costset1_review.csv",
+    )
+    args = parser.parse_args()
+
+    engine = writer_engine_for_branch("hq")
+    with engine.connect() as conn:
+        raw = list(
+            conn.execute(
+                _LAST_BUY_SQL,
+                {"since": args.since, "bcode": str(args.bcode or "").strip()},
+            ).mappings()
+        )
+
+    hints = _overlay_line_hints({str(r["BCODE"]).strip() for r in raw})
+    planned: list[dict[str, Any]] = []
+    costset1_review: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    already_ok: list[dict[str, Any]] = []
+
+    for r in raw:
+        bcode = str(r["BCODE"]).strip()
+        mtp = _f(r["MTP"]) or 1.0
+        unit = _unit_cost(_f(r["AMOUNT"]), _f(r["QTY"]), mtp)
+        hint = hints.get(bcode) or {}
+        bill_price = hint.get("bill_price")
+        if bill_price is None or _f(bill_price) <= 0:
+            bill_price = None
+        row = classify_cost_row(
+            bcode=bcode,
+            billno=str(r["BILLNO"]).strip(),
+            billdate=r["BILLDATE"],
+            unit_cost=unit,
+            has_vat=_f(r["HVAT"]) > 0,
+            remarks=str(r["REMARKS"] or ""),
+            costlast=_f(r["COSTLAST"]),
+            costnet=_f(r["COSTNET"]),
+            costset1=_f(r["COSTSET1"]),
+            datelast=r["DATELAST"],
+            bill_price=None if bill_price is None else _f(bill_price),
+            mtp=_f(hint.get("mtp") or mtp) or 1.0,
+            free_qty=_f(hint.get("free_qty")),
+            line_discount=_f(hint.get("line_discount")),
+        )
+        if row["action"] == "fix_net_date":
+            planned.append(row)
+        elif row["action"] == "ok_net_date":
+            already_ok.append(row)
+        else:
+            skipped.append(row)
+        if row.get("costset1_action") == "review":
+            costset1_review.append(row)
+
+    mode = "APPLY COSTNET+DATELAST" if args.apply else "DRY RUN"
+    print(
+        f"hq-receive last-buy rows: {len(raw)} — "
+        f"fix_net_date={len(planned)} ok={len(already_ok)} "
+        f"skipped={len(skipped)} costset1_review={len(costset1_review)} — {mode}"
+    )
+    _print_table(planned, title="COSTNET + DATELAST proposed", limit=args.limit_print)
+    print(
+        f"\n=== COSTSET1 review only (NOT applied; {min(args.limit_print, len(costset1_review))} "
+        f"of {len(costset1_review)}) ==="
+    )
+    print(
+        "Note: when overlay bill_price is missing, proposed COSTSET1 falls back to "
+        "COSTNET (VAT) / COSTLAST (Non-VAT). That can understate ราคาตั้ง if the "
+        "line had trade discount or free blend — review those before approving."
+    )
+    for row in costset1_review[: args.limit_print]:
+        disc = " discount/free" if row.get("discount_or_free") else ""
+        print(
+            f"{row['bcode']}  bill={row['last_billno']}  "
+            f"SET1 {row['costset1_old']:.4f}→{row['costset1_new']:.4f}  "
+            f"NET→{row.get('costnet_new')}{disc}  | {row.get('costset1_reason')}"
+        )
+
+    if args.csv_dir:
+        out_dir = Path(args.csv_dir)
+        fields = [
+            "bcode",
+            "last_billno",
+            "last_billdate",
+            "costlast",
+            "costnet_old",
+            "costnet_new",
+            "datelast_old",
+            "datelast_new",
+            "costset1_old",
+            "costset1_new",
+            "discount_or_free",
+            "remarks",
+            "reason",
+            "costset1_reason",
+            "action",
+        ]
+        _write_csv(out_dir / "net_date.csv", planned, fields)
+        _write_csv(out_dir / "costset1_review.csv", costset1_review, fields)
+        print(f"\nWrote {out_dir / 'net_date.csv'} and {out_dir / 'costset1_review.csv'}")
+
+    if not args.apply:
+        print(
+            "\nNo writes. Re-run with --apply to update COSTNET+DATELAST only "
+            "after approval. COSTSET1 stays review-only."
+        )
+        return 0
+
+    if not planned:
+        print("Nothing to apply.")
+        return 0
+
+    updated = 0
+    failed = 0
+    with engine.begin() as conn:
+        for row in planned:
+            try:
+                res = conn.execute(
+                    _UPDATE_NET_DATE_SQL,
+                    {
+                        "bcode": row["bcode"],
+                        "costnet": row["costnet_new"],
+                        "datelast": row["datelast_new"],
+                        "costlast": row["costlast"],
+                    },
+                )
+                if res.rowcount:
+                    updated += 1
+                else:
+                    failed += 1
+                    print(f"  MISS {row['bcode']} (COSTLAST guard)")
+            except Exception as exc:
+                failed += 1
+                print(f"  FAIL {row['bcode']}: {exc}")
+    print(f"Applied COSTNET+DATELAST: updated={updated} failed={failed}")
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

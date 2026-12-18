@@ -68,10 +68,11 @@ def icmas_purchase_costs(
       free (ex-VAT when the bill has VAT). Same value hq-receive already wrote.
     - ``COSTNET`` — ทุนสุทธิ = ``COSTLAST × 1.07`` on VAT bills (2dp), else
       ``COSTLAST``.
-    - ``COSTSET1`` — ราคาตั้ง = bill unit price in primary units on the same
-      money basis as ``COSTLAST`` (strip VAT when the bill is inclusive; divide
-      by MTP when the line is a pack). Falls back to ``COSTLAST`` when
-      ``bill_price`` is missing (legacy / no-discount lines).
+    - ``COSTSET1`` — ราคาตั้ง = keyed bill unit price in the bill's own money
+      basis (inc-VAT when inclusive; ex-VAT when exclusive / Non-VAT), per
+      primary unit (divide by MTP for packs). Matches native Kacc9 where
+      ``COSTSET1`` tracks ``PIDET.PRICE`` / ทุนสุทธิ before free-blend. When
+      ``bill_price`` is missing: inclusive VAT → ``COSTNET``, else ``COSTLAST``.
     - ``DATELAST`` — receive / bill date.
 
     Does not touch sell prices (``PRICE1``…). Returns ``{}`` when ``unit_cost``
@@ -89,10 +90,10 @@ def icmas_purchase_costs(
     if mtp_f <= 0:
         mtp_f = 1.0
     if bill_price is not None and _f(bill_price) > 0:
-        per_ui = _f(bill_price) / mtp_f
-        if inclusive:
-            per_ui = per_ui / (1.0 + VAT_RATE)
-        costset1 = round(per_ui, 4)
+        # Keep the bill's own basis (do not strip VAT) — native COSTSET1 ≈ PRICE.
+        costset1 = round(_f(bill_price) / mtp_f, 4)
+    elif inclusive:
+        costset1 = costnet
     else:
         costset1 = costlast
 
