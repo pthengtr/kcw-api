@@ -279,6 +279,10 @@ def update_qtymin(bcode: str, qtymin: Any, *, site: str = "hq") -> dict[str, Any
     other negatives are refused. Unlike dismiss_waiting / นำออก, writing -1 here
     only updates QTYMIN — open waiting ICLOW rows are left alone (same as
     mark_no_reorder).
+
+    After a positive L write, if on-hand is already ≤ L and no unreceived ICLOW
+    row exists, open รอสั่ง immediately (same helper as transfer/sale ship).
+    Covers hq-po, Parts9 Explorer, and hq-receive which all share this path.
     """
     code = str(bcode or "").strip()
     if not code:
@@ -292,8 +296,10 @@ def update_qtymin(bcode: str, qtymin: Any, *, site: str = "hq") -> dict[str, Any
             "สต็อกต่ำต้องมากกว่า 0 หรือ -1 สำหรับไม่สั่งเพิ่ม",
         )
     from src.hq_po.stock import parts9_order_qty
+    from src.transfer.writers.iclow_low import ensure_hq_low_stock_iclow
 
     before_qtymin = None
+    waiting_iclow_id = None
     try:
         engine = _engine(site)
         with engine.begin() as conn:
@@ -332,6 +338,12 @@ def update_qtymin(bcode: str, qtymin: Any, *, site: str = "hq") -> dict[str, Any
                 ),
                 {"bcode": code},
             ).mappings().first()
+            # Stock may already be ≤ the new L with no pending cut; open รอสั่ง now.
+            if value > 0 and row is not None:
+                qtyoh = _num(row.get("QTYOH2")) or 0.0
+                waiting_iclow_id = ensure_hq_low_stock_iclow(
+                    conn, bcode=code, qtyoh=qtyoh
+                )
     except HqPoError:
         raise
     except Exception as exc:
@@ -351,6 +363,7 @@ def update_qtymin(bcode: str, qtymin: Any, *, site: str = "hq") -> dict[str, Any
         "qtymin": value,
         "qtymin_before": before_qtymin,
         "parts9_qty": parts9,
+        "waiting_iclow_id": waiting_iclow_id,
     }
 
 
