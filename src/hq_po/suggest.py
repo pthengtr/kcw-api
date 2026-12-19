@@ -35,7 +35,8 @@ from src.hq_po.stock import (
 
 logger = logging.getLogger(__name__)
 
-_INSIGHT_TTL_SEC = 300.0
+# Keep short so a receive while the AI tab is open is picked up on the next poll.
+_INSIGHT_TTL_SEC = 45.0
 _insight_lock = threading.Lock()
 _insight_cache: tuple[float, tuple[Any, ...], list[dict[str, Any]]] | None = None
 _insight_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hq-po-insight")
@@ -50,6 +51,15 @@ def insight_cache_key(iclow_bcodes: set[str], incoming: dict[str, float]) -> tup
         if str(bcode or "").strip() and float(qty or 0) > 0
     )
     return (frozenset(iclow_bcodes), held)
+
+
+def invalidate_insight_cache() -> None:
+    """Drop cached AI lines so the next load re-reads live stock + ค้างรับ."""
+    global _insight_cache, _insight_future, _insight_future_key
+    with _insight_lock:
+        _insight_cache = None
+        _insight_future = None
+        _insight_future_key = None
 
 
 def _attach_stock(item: dict[str, Any], hq: dict[str, Any] | None, syp: dict[str, Any] | None) -> None:
@@ -775,6 +785,8 @@ def _without_held_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def build_suggest() -> dict[str, Any]:
     """Waiting lines only. The full AI scan stays on the AI tab."""
+    # A receive can land while the AI tab still holds an old insight cache.
+    invalidate_insight_cache()
     rows = _without_held_rows(
         [row for row in fetch_to_order_rows() if _valid_bcode(row.get("bcode"))]
     )
@@ -863,8 +875,10 @@ def build_suggest() -> dict[str, Any]:
     }
 
 
-def build_insight_only() -> dict[str, Any]:
+def build_insight_only(*, force: bool = False) -> dict[str, Any]:
     """AI lines that are not already on HQ ICLOW. Waits for the background scan."""
+    if force:
+        invalidate_insight_cache()
     rows = fetch_to_order_rows()
     policies = load_insight_policies()
     iclow_bcodes = {str(row.get("bcode") or "").strip() for row in rows if row.get("bcode")}
