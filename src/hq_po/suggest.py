@@ -705,11 +705,13 @@ def without_incoming_duplicates(
     rows: list[dict[str, Any]],
     incoming: dict[str, float] | None,
 ) -> list[dict[str, Any]]:
-    """Hide รอสั่ง rows whose product already has ค้างรับ on a different ICLOW id.
+    """Hide รอสั่ง rows whose product already has enough ค้างรับ.
 
     A new ORDERED=N row for a bcode that still has ORDERED=Y unreceived is a
-    duplicate wait — the Supabase open-line filter keys only by iclow_id, so it
-    cannot catch this. ORDERED=X (returned from ค้างรับ) stays visible.
+    duplicate wait when the waiting qty is covered by ค้างรับ — the Supabase
+    open-line filter keys only by iclow_id, so it cannot catch this.
+    When waiting qty is greater than ค้างรับ the row stays visible as สั่งเพิ่ม.
+    ORDERED=X (returned from ค้างรับ) stays visible.
     When ``incoming`` is None the PARTS9 ค้างรับ read failed: leave rows as-is
     (the open-PO iclow_id filter may already have run).
     """
@@ -726,9 +728,16 @@ def without_incoming_duplicates(
             held_qty = float(incoming.get(bcode) or 0)
         except (TypeError, ValueError):
             held_qty = 0.0
-        if held_qty > 0:
+        if held_qty <= 0:
+            out.append(row)
             continue
-        out.append(row)
+        try:
+            wait_qty = float(row.get("qty") or 0)
+        except (TypeError, ValueError):
+            wait_qty = 0.0
+        # Covered by ค้างรับ → duplicate. Larger wait qty → keep as สั่งเพิ่ม.
+        if wait_qty > 0 and wait_qty > held_qty:
+            out.append(row)
     return out
 
 
