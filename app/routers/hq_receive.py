@@ -1154,6 +1154,12 @@ class ClosePoBody(BaseModel):
     reason: str = ""
 
 
+class TaxDocLineAlloc(BaseModel):
+    receipt_id: str = ""
+    line_no: int = 0
+    qty: float = 0
+
+
 class TaxDocBody(BaseModel):
     vendor_acctno: str = ""
     tax_inv_no: str = ""
@@ -1165,6 +1171,8 @@ class TaxDocBody(BaseModel):
     receipt_ids: list[str] = Field(default_factory=list)
     proof_paths: list[str] = Field(default_factory=list)
     tax_month: str | None = None
+    # Optional per-line qty (partial invoice). When empty, qty is scaled from DO lines by net.
+    line_allocations: list[TaxDocLineAlloc] = Field(default_factory=list)
 
 
 class StickerPrefBody(BaseModel):

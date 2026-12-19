@@ -181,7 +181,15 @@ def _assert_not_already_posted(conn, acctno: str, vendor_doc: str, billdate: dat
         )
 
 
+def is_delivery_note(receipt: dict[str, Any]) -> bool:
+    """บิลรอใบกำกับ — PARTS9 posts as GR (JOURMODE=2), not claimable VAT."""
+    return str(receipt.get("doc_type") or "").strip().lower() == "delivery_note"
+
+
 def _is_vat(receipt_tax: float, receipt: dict[str, Any]) -> bool:
+    # Delivery notes always post as Non-VAT GR stock bills; VAT arrives later via JOURMODE=0.
+    if is_delivery_note(receipt):
+        return False
     if float(receipt_tax or 0) > 0:
         return True
     vat_mode = str(receipt.get("vat_mode") or "").lower()
@@ -426,15 +434,25 @@ def plan_receive(receipt: dict[str, Any]) -> dict[str, Any]:
             )
 
     cn_plan = plan_credit_note(receipt, source_billno="(preview)")
+    # Delivery-note GR: PARTS9 header is Non-VAT (TAX=0, AFTERTAX=BEFORETAX). Overlay may
+    # still keep expected VAT/net for UI; stock/AP on GR use the ex-VAT goods total.
+    gr_delivery = is_delivery_note(receipt)
+    parts9_before = before
+    parts9_tax = 0.0 if gr_delivery else tax
+    parts9_after = before if gr_delivery else net
     return {
         "dry_run": True,
         "vendor_acctno": acctno,
         "vendor_name": receipt.get("vendor_name") or "",
         "vendor_billno": receipt.get("vendor_billno") or "",
         "line_count": len(lines),
-        "beforetax": before,
-        "tax": tax,
-        "aftertax": net,
+        "beforetax": parts9_before,
+        "tax": parts9_tax,
+        "aftertax": parts9_after,
+        "overlay_beforetax": before,
+        "overlay_tax": tax,
+        "overlay_aftertax": net,
+        "is_delivery_note_gr": gr_delivery,
         "discount": float(calc.get("discount") or 0),
         "lines": lines,
         "credit_note": cn_plan,
@@ -529,6 +547,7 @@ def post_vendor_receive(
                 kcw_billno,
                 receipt.get("receive_date") or billdate,
             )
+            # Delivery-note → GR (JOURMODE=2, no claimable VAT). Tax invoice later → JOURMODE=0.
             is_vat_bill = _is_vat(tax, receipt)
             jourmode = "1" if is_vat_bill else "2"
             vat_flag = 7.0 if is_vat_bill else 0.0
@@ -536,6 +555,9 @@ def post_vendor_receive(
             # TAXIC: 'N' because PIDET.AMOUNT holds ex-VAT base (verified on
             # live PARTS9 purchase bills where PIMAS.VAT=7.0, PIDET.VAT=7.0).
             taxic = "N"
+            pimas_before = float(plan["beforetax"])
+            pimas_tax = float(plan["tax"])
+            pimas_after = float(plan["aftertax"])
 
             conn.execute(
                 text(
@@ -568,12 +590,12 @@ def post_vendor_receive(
                     "lines": len(plan["lines"]),
                     "taxic": taxic,
                     "discount": float(plan.get("discount") or 0),
-                    "beforetax": before,
+                    "beforetax": pimas_before,
                     "vat": vat_flag,
-                    "tax": tax,
-                    "aftertax": after,
+                    "tax": pimas_tax,
+                    "aftertax": pimas_after,
                     "cashed": cashed,
-                    "dueamt": 0 if cashed == "Y" else after,
+                    "dueamt": 0 if cashed == "Y" else pimas_after,
                     "acctno": acctno,
                     "acctname": acctname,
                     "po": po_field or None,
