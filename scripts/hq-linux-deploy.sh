@@ -71,6 +71,7 @@ _hq_app_units=(
   kcw-hq-receive
   kcw-online-sale
   kcw-to-bill
+  kcw-counter-sale
 )
 
 _units=()

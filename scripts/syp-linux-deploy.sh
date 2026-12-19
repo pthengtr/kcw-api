@@ -58,12 +58,14 @@ _ensure_unit() {
   systemctl --user enable "${name}.service"
 }
 
-# SYP-hosted app services only (HQ-only companion/pay-notes/receive-notes/online-sale/hq-*).
+# SYP-hosted app services (HQ-only: companion/pay-notes/online-sale/hq-*).
 _syp_app_units=(
   kcw-stock-check
   kcw-parts9-explorer
   kcw-ops
   kcw-transfer
+  kcw-counter-sale
+  kcw-receive-notes
 )
 
 _units=()

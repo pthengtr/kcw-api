@@ -84,11 +84,12 @@ def handle_receive_notes_command(
         tailscale_url_key="receive_notes_tailscale_base_url",
         include_tailscale=elevated,
         mint_app=APP,
+        branches={"HQ", "SYP"},
     )
     if not links:
         return {
             "type": "text",
-            "text": "ยังไม่พบเซิร์ฟเวอร์รับชำระลูกหนี้ออนไลน์ครับ (รอ heartbeat จาก HQ)",
+            "text": "ยังไม่พบเซิร์ฟเวอร์รับชำระลูกหนี้ออนไลน์ครับ (รอ heartbeat จาก HQ/SYP)",
         }
     return branch_uri_buttons(
         title="รับชำระลูกหนี้",
