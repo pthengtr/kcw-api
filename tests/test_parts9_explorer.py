@@ -2247,6 +2247,10 @@ def test_update_qtymin_targets_site_engine(monkeypatch):
         "src.transfer.writers._engine.writer_engine_for_branch",
         lambda branch: engines.append(branch) or _Engine(),
     )
+    monkeypatch.setattr(
+        "src.transfer.writers.iclow_low.ensure_hq_low_stock_iclow",
+        lambda *_args, **_kwargs: None,
+    )
     stamp.update_qtymin("03011941", 4, site="syp")
     stamp.update_qtymin("03011941", 4)
     assert engines == ["syp", "hq"]

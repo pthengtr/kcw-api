@@ -2169,14 +2169,27 @@ def test_update_qtymin_writes_positive_low_stock(monkeypatch):
     from src.hq_po import stamp
 
     conn = _QtyminConn(after={"QTYGET": 0, "QTYMIN": 8, "QTYOH2": 2})
+    ensure_calls: list[tuple[str, float]] = []
+
+    def fake_ensure(conn_arg, *, bcode, qtyoh, on=None):
+        ensure_calls.append((bcode, qtyoh))
+        assert conn_arg is conn
+        return 42
+
     monkeypatch.setattr(stamp, "_engine", lambda site="hq": _DismissEngine(conn))
+    monkeypatch.setattr(
+        "src.transfer.writers.iclow_low.ensure_hq_low_stock_iclow",
+        fake_ensure,
+    )
     result = stamp.update_qtymin("A1", 8)
     assert result == {
         "bcode": "A1",
         "qtymin": 8.0,
         "qtymin_before": 4,
         "parts9_qty": 6.0,
+        "waiting_iclow_id": 42,
     }
+    assert ensure_calls == [("A1", 2.0)]
     updates = [(query, params) for query, params in conn.sql if "UPDATE" in query]
     assert len(updates) == 1
     assert "QTYMIN = :qtymin" in updates[0][0]
@@ -2202,18 +2215,44 @@ def test_update_qtymin_allows_do_not_restock(monkeypatch):
     from src.hq_po import stamp
 
     conn = _QtyminConn(after={"QTYGET": 0, "QTYMIN": -1, "QTYOH2": 0})
+    ensure_calls: list[object] = []
+
+    def fake_ensure(*_args, **_kwargs):
+        ensure_calls.append(True)
+        return 99
+
     monkeypatch.setattr(stamp, "_engine", lambda site="hq": _DismissEngine(conn))
+    monkeypatch.setattr(
+        "src.transfer.writers.iclow_low.ensure_hq_low_stock_iclow",
+        fake_ensure,
+    )
     result = stamp.update_qtymin("A1", -1, site="syp")
     assert result == {
         "bcode": "A1",
         "qtymin": -1.0,
         "qtymin_before": 4,
         "parts9_qty": None,
+        "waiting_iclow_id": None,
     }
+    assert ensure_calls == []
     updates = [(query, params) for query, params in conn.sql if "UPDATE" in query]
     assert len(updates) == 1
     assert "QTYMIN = :qtymin" in updates[0][0]
     assert updates[0][1] == {"bcode": "A1", "qtymin": -1.0}
+
+
+def test_update_qtymin_skips_waiting_when_stock_still_above_l(monkeypatch):
+    from src.hq_po import stamp
+
+    conn = _QtyminConn(after={"QTYGET": 0, "QTYMIN": 3, "QTYOH2": 10})
+    monkeypatch.setattr(stamp, "_engine", lambda site="hq": _DismissEngine(conn))
+    monkeypatch.setattr(
+        "src.transfer.writers.iclow_low.ensure_hq_low_stock_iclow",
+        lambda *_args, **_kwargs: None,
+    )
+    result = stamp.update_qtymin("A1", 3)
+    assert result["waiting_iclow_id"] is None
+    assert result["parts9_qty"] is None
 
 
 def test_apply_confirm_qtymin_writes_only_positive_overrides(monkeypatch):
