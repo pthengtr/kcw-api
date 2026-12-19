@@ -1,0 +1,56 @@
+# Delivery note: GR + JOURMODE 0 (frozen contract)
+
+HQ-receive `doc_type=delivery_note` (บิลรอใบกำกับภาษี) uses two PARTS9 documents.
+Signed off from live HQ samples (2026-12): GR `GR26120565` / `DO69122389` (JOURMODE=2)
+and VAT doc `IN6911046` (JOURMODE=0). Working bug case: 7SKW `GRDS6912/149` / KBN691200756.
+
+## 1. GR stock bill (on confirm)
+
+| Field | Value |
+|-------|--------|
+| When | `POST …/confirm` with `doc_type=delivery_note` |
+| `JOURMODE` | **`2`** (Non-VAT purchase — moves stock, not claimable VAT) |
+| `BILLTYPE` | `1` |
+| `BOOKNO` | `1` credit / `2` cash (same as today) |
+| `PIMAS.VAT` / `TAX` | **`0`** |
+| `BEFORETAX` / `AFTERTAX` | Ex-VAT goods total (`plan.beforetax`); `AFTERTAX = BEFORETAX` |
+| `PIDET.ISVAT` / `VAT` | **`N`** / **`0`** |
+| `PIDET.JOURMODE` | `2` |
+| Stock | Bumps `ICMAS.QTYOH2` + stamps `ICLOW` (same as normal receive) |
+| Overlay | `doc_type=delivery_note`; may still store inclusive `vat_mode` / expected VAT for UI |
+
+**Not** `JOURMODE=1` + `ISVAT=Y` — that prematurely claims VAT (bug on `GRDS6912/149`).
+
+## 2. JOURMODE 0 VAT doc (when tax invoice arrives)
+
+| Field | Value |
+|-------|--------|
+| When | `POST /api/tax-invoices` match against open DO/GR receipt(s) |
+| `JOURMODE` | **`0`** (excluded from `QTYOH2` sync / FIFO stock) |
+| `BILLTYPE` | `1` |
+| `BOOKNO` | `1` |
+| `BILLNO` | Truncated vendor tax invoice no. |
+| `PO` | Source GR `PIMAS.BILLNO` (first linked DO when N:1) |
+| Header amounts | From tax invoice `doc_base` / `doc_vat` / `doc_net` |
+| `PIDET.ISVAT` / `VAT` | **`Y`** / **`7`** |
+| `PIDET.QTY` | **Allocated invoice qty only** (partial OK) |
+| Stock / ICLOW | **No change** |
+| AP | `PAID=Y`, `DUEAMT=0` — documentary for VAT BI; goods AP stays on GR |
+| Overlay | `tax_invoice_docs` + `tax_invoice_allocations` (+ optional `line_allocations`) |
+
+## 3. Partial / multi-DO
+
+- Open qty (per line) = GR received − Σ JM0 allocated qty − Non-VAT settled.
+- One GR → many JM0 over time; many GR → one JM0.
+- Cap: allocate ≤ remaining; over-invoice → `amount_variance` follow-up.
+
+## 4. VAT BI / pay-notes
+
+- Purchase VAT / claimable stream: prefer `ISVAT=Y` on JM0 lines (and normal `JOURMODE=1` PIs).
+- Stock on-hand still ignores `JOURMODE=0` (existing trigger).
+- Pay-notes: GR (`JOURMODE=2`) carries goods AP; JM0 is paid/documentary so it is not a second payable.
+
+## 5. Same-day tax invoice / Non-VAT
+
+- `doc_type=tax_invoice` → unchanged single `JOURMODE=1` PI.
+- `doc_type=non_vat` → unchanged single `JOURMODE=2` PI (no later JM0).

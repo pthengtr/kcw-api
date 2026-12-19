@@ -987,12 +987,14 @@ function queueExpandPanelHtml(it){
   if(kind === 'pending_tax_inv'){
     const rem = Number(p.remaining_net||0);
     return `<div class="q-act-panel">
+      <div class="meta" style="margin-bottom:6px">จับคู่ใบกำกับ → PARTS9 JOURMODE 0 (ไม่เพิ่มสต็อก) · ใส่จำนวนรายการถ้าใบกำกับไม่ครบทั้งใบส่งของ</div>
       <div class="bar">
         <input data-tno placeholder="เลขที่ใบกำกับภาษี" style="flex:1;min-width:8rem"/>
         <input data-tdate type="date" title="วันที่ใบกำกับ"/>
         <input data-tnet type="number" step="0.01" value="${rem.toFixed(2)}" style="width:7rem" title="ยอดสุทธิ"/>
         <button type="button" data-save>รับใบกำกับภาษี</button>
       </div>
+      <div data-tlines class="meta" style="margin-top:8px">กำลังโหลดรายการค้างจับคู่…</div>
     </div>`;
   }
   if(kind === 'discrepancy'){
@@ -1110,18 +1112,58 @@ function wireQueueRowActions(tr, expandTr, it){
     };
   }
   if(kind === 'pending_tax_inv' && saveBtn){
+    const linesBox = expandTr.querySelector('[data-tlines]');
+    const rid = String(it.id || '');
+    const acct = p.vendor_acctno || '';
+    (async ()=>{
+      try{
+        const open = await api('/docs/open-do?vendor_acctno=' + encodeURIComponent(acct));
+        const row = (open.do_receipts || []).find(d => String(d.receipt_id) === rid) || {};
+        const lines = (row.lines || []).filter(ln => Number(ln.remaining_qty) > 0);
+        if(!lines.length){
+          if(linesBox) linesBox.textContent = 'ไม่มีจำนวนค้างจับคู่ (หรือจับคู่ครบแล้ว)';
+          return;
+        }
+        if(linesBox){
+          linesBox.innerHTML = `<table class="mini"><thead><tr>
+            <th></th><th>รหัส</th><th>ค้าง</th><th>จำนวนในใบกำกับ</th></tr></thead><tbody>
+            ${lines.map(ln => `<tr>
+              <td><input type="checkbox" data-tline-on data-line-no="${esc(String(ln.line_no))}" checked/></td>
+              <td>${esc(ln.bcode||'')} <span class="meta">${esc(ln.descr||'')}</span></td>
+              <td class="num">${Number(ln.remaining_qty).toLocaleString('th-TH')}</td>
+              <td><input type="number" step="any" min="0" max="${Number(ln.remaining_qty)}"
+                data-tline-qty data-line-no="${esc(String(ln.line_no))}"
+                value="${Number(ln.remaining_qty)}" style="width:5.5rem"/></td>
+            </tr>`).join('')}
+            </tbody></table>`;
+        }
+      }catch(e){
+        if(linesBox) linesBox.textContent = 'โหลดรายการไม่สำเร็จ — จะจับคู่แบบสัดส่วนยอดสุทธิ';
+      }
+    })();
     saveBtn.onclick = async ()=>{
       const no = expandTr.querySelector('[data-tno]').value.trim();
       const net = Number(expandTr.querySelector('[data-tnet]').value||0);
       const vat = Math.round((net - net/1.07)*100)/100;
+      const line_allocations = [];
+      expandTr.querySelectorAll('[data-tline-on]').forEach(chk => {
+        if(!chk.checked) return;
+        const lineNo = Number(chk.getAttribute('data-line-no')||0);
+        const qtyInp = expandTr.querySelector(`[data-tline-qty][data-line-no="${lineNo}"]`);
+        const qty = Number(qtyInp && qtyInp.value || 0);
+        if(lineNo > 0 && qty > 0){
+          line_allocations.push({ receipt_id: rid, line_no: lineNo, qty });
+        }
+      });
       try{
         await api('/tax-invoices', {method:'POST', body: JSON.stringify({
-          vendor_acctno: p.vendor_acctno || '', tax_inv_no: no,
+          vendor_acctno: acct, tax_inv_no: no,
           tax_inv_date: expandTr.querySelector('[data-tdate]').value || null,
           received_date: new Date().toISOString().slice(0,10),
           doc_base: Math.round((net-vat)*100)/100, doc_vat: vat, doc_net: net,
-          receipt_ids: [String(it.id)]})});
-        showBanner('รับใบกำกับภาษีแล้ว · ' + no);
+          receipt_ids: [rid],
+          line_allocations})});
+        showBanner('รับใบกำกับภาษีแล้ว · ' + no + ' (JOURMODE 0)');
         done();
       }catch(e){ fail(e); }
     };

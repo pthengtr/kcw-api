@@ -1,8 +1,8 @@
 """Service 2 — DO → Tax Invoice matching + unified follow-up queue.
 
-A delivery note (ใบส่งของ, รอใบกำกับ) posts stock once. The later tax
-invoice is matched in the overlay only — it never re-posts stock/AP.
-Amounts: variance → รอจัดการ review before any adjustment.
+A delivery note (ใบส่งของ, รอใบกำกับ) posts a GR stock bill (JOURMODE=2).
+The later tax invoice posts PARTS9 JOURMODE=0 (VAT documentary, no stock bump)
+plus overlay tax_invoice_docs / allocations. See docs/hq-receive-gr-jm0.md.
 """
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Any
 
 from src.hq_receive import db, db_v2
 from src.hq_receive.guards import HqReceiveError
+from src.hq_receive.rules import line_received_qty, qty_tolerance
 
 _ANOMALY_KINDS = frozenset({"discrepancy", "amount_variance", "other"})
 _QUEUE_FETCH_LIMIT = 400
@@ -48,65 +49,287 @@ def _remaining_balances(receipt_nets: dict[str, float]) -> dict[str, float]:
     }
 
 
-def create_tax_invoice(*, vendor_acctno: str, tax_inv_no: str, tax_inv_date: str | None,
-                       received_date: str | None, doc_base: float, doc_vat: float, doc_net: float,
-                       receipt_ids: list[str], proof_paths: list[str] | None = None,
-                       actor: str = "", tax_month: str | None = None) -> dict[str, Any]:
+def _allocated_qty_by_line(receipt_id: str) -> dict[int, float]:
+    """line_no → qty already allocated to tax invoices (from line_allocations)."""
+    out: dict[int, float] = {}
+    for a in db_v2.list_tax_allocations(receipt_id=str(receipt_id)):
+        for ln in a.get("line_allocations") or []:
+            try:
+                no = int(ln.get("line_no") or 0)
+            except (TypeError, ValueError):
+                continue
+            if no <= 0:
+                continue
+            out[no] = round(out.get(no, 0.0) + float(ln.get("qty") or 0), 4)
+    return out
+
+
+def _open_lines_for_receipt(receipt: dict[str, Any]) -> list[dict[str, Any]]:
+    """DO lines with remaining qty open for tax-invoice allocation."""
+    rid = str(receipt.get("receipt_id") or "")
+    used = _allocated_qty_by_line(rid)
+    rows: list[dict[str, Any]] = []
+    for ln in receipt.get("lines") or []:
+        try:
+            no = int(ln.get("line_no") or 0)
+        except (TypeError, ValueError):
+            no = 0
+        if no <= 0:
+            continue
+        received = line_received_qty(ln)
+        rem = round(max(0.0, received - used.get(no, 0.0)), 4)
+        rows.append(
+            {
+                "receipt_id": rid,
+                "line_no": no,
+                "bcode": ln.get("bcode"),
+                "descr": ln.get("descr") or "",
+                "ui": ln.get("ui"),
+                "mtp": ln.get("mtp") or 1,
+                "cost": ln.get("unit_cost_4dp") or ln.get("cost") or 0,
+                "amount": ln.get("amount") or 0,
+                "received_qty": received,
+                "allocated_qty": used.get(no, 0.0),
+                "remaining_qty": rem,
+            }
+        )
+    return rows
+
+
+def _jm0_lines_from_explicit(
+    line_allocations: list[dict[str, Any]],
+    receipts: dict[str, dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """Validate explicit line qty allocations; return JM0 lines + per-receipt alloc rows."""
+    by_receipt: dict[str, list[dict[str, Any]]] = {}
+    jm0: list[dict[str, Any]] = []
+    tol = qty_tolerance()
+    for raw in line_allocations:
+        rid = str(raw.get("receipt_id") or "").strip()
+        try:
+            line_no = int(raw.get("line_no") or 0)
+        except (TypeError, ValueError):
+            line_no = 0
+        qty = float(raw.get("qty") or 0)
+        if not rid or line_no <= 0 or qty <= tol:
+            continue
+        receipt = receipts.get(rid)
+        if not receipt:
+            raise HqReceiveError("missing_receipt", f"ไม่พบใบส่งของ {rid}")
+        open_by_no = {int(x["line_no"]): x for x in _open_lines_for_receipt(receipt)}
+        open_ln = open_by_no.get(line_no)
+        if not open_ln:
+            raise HqReceiveError("tax_line", f"ไม่พบรายการที่ {line_no} ในใบส่งของ")
+        if qty > float(open_ln["remaining_qty"]) + tol:
+            raise HqReceiveError(
+                "tax_qty_overflow",
+                f"รหัส {open_ln.get('bcode')} จับคู่ได้เหลือ {open_ln['remaining_qty']:g} (ขอ {qty:g})",
+            )
+        qty = round(min(qty, float(open_ln["remaining_qty"])), 4)
+        unit = float(open_ln.get("cost") or 0)
+        amount = round(qty * unit, 2)
+        row = {
+            "receipt_id": rid,
+            "line_no": line_no,
+            "bcode": open_ln.get("bcode"),
+            "descr": open_ln.get("descr") or "",
+            "qty": qty,
+            "price": unit,
+            "cost": unit,
+            "amount": amount,
+            "ui": open_ln.get("ui"),
+            "mtp": open_ln.get("mtp") or 1,
+        }
+        jm0.append(row)
+        by_receipt.setdefault(rid, []).append(row)
+    if not jm0:
+        raise HqReceiveError("missing_lines", "เลือกจำนวนสินค้าในใบกำกับอย่างน้อย 1 รายการ")
+    return jm0, by_receipt
+
+
+def _jm0_lines_proportional(
+    receipts: dict[str, dict[str, Any]],
+    remaining_map: dict[str, float],
+    alloc_net: float,
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """When UI sends only header net: scale open DO lines by money share."""
+    total_remaining = sum(remaining_map.values())
+    jm0: list[dict[str, Any]] = []
+    by_receipt: dict[str, list[dict[str, Any]]] = {}
+    for rid, remaining in remaining_map.items():
+        if remaining <= 0.005:
+            continue
+        share = alloc_net * (remaining / total_remaining) if total_remaining else alloc_net
+        share = round(share, 2)
+        receipt = receipts.get(rid) or {}
+        open_lines = [ln for ln in _open_lines_for_receipt(receipt) if float(ln["remaining_qty"]) > 0]
+        line_total = sum(float(ln.get("amount") or 0) for ln in open_lines) or 1.0
+        for ln in open_lines:
+            ratio = float(ln.get("amount") or 0) / line_total
+            # Qty share of this money slice vs line's full remaining value.
+            rem_qty = float(ln["remaining_qty"])
+            rem_amt = float(ln.get("amount") or 0) or (rem_qty * float(ln.get("cost") or 0))
+            if rem_amt <= 0:
+                continue
+            qty = round(rem_qty * (share * ratio) / rem_amt, 4) if rem_amt else 0.0
+            qty = min(qty, rem_qty)
+            if qty <= qty_tolerance():
+                continue
+            unit = float(ln.get("cost") or 0)
+            amount = round(qty * unit, 2)
+            row = {
+                "receipt_id": rid,
+                "line_no": ln["line_no"],
+                "bcode": ln.get("bcode"),
+                "descr": ln.get("descr") or "",
+                "qty": qty,
+                "price": unit,
+                "cost": unit,
+                "amount": amount,
+                "ui": ln.get("ui"),
+                "mtp": ln.get("mtp") or 1,
+            }
+            jm0.append(row)
+            by_receipt.setdefault(rid, []).append(row)
+    if not jm0:
+        raise HqReceiveError("missing_lines", "ใบส่งของที่เลือกไม่มีจำนวนค้างให้จับคู่")
+    return jm0, by_receipt
+
+
+def create_tax_invoice(
+    *,
+    vendor_acctno: str,
+    tax_inv_no: str,
+    tax_inv_date: str | None,
+    received_date: str | None,
+    doc_base: float,
+    doc_vat: float,
+    doc_net: float,
+    receipt_ids: list[str],
+    proof_paths: list[str] | None = None,
+    actor: str = "",
+    tax_month: str | None = None,
+    line_allocations: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     no = (tax_inv_no or "").strip()
     if not no:
         raise HqReceiveError("missing_tax_inv", "กรอกเลขที่ใบกำกับภาษี")
     if not receipt_ids:
         raise HqReceiveError("missing_receipts", "เลือกใบส่งของที่จะจับคู่ อย่างน้อย 1 ใบ")
-    # Allocate proportionally to remaining balances across chosen DOs.
-    headers = db.get_receipts_batch([str(r) for r in receipt_ids], with_lines=False)
+    ids = [str(r) for r in receipt_ids]
+    full = db.get_receipts_batch(ids, with_lines=True)
     nets = {
-        rid: float((headers.get(rid) or {}).get("net") or 0)
-        for rid in (str(r) for r in receipt_ids)
-        if rid in headers
+        rid: float((full.get(rid) or {}).get("net") or 0)
+        for rid in ids
+        if rid in full
     }
     remaining_map = _remaining_balances(nets)
     total_remaining = sum(remaining_map.values())
     if total_remaining <= 0:
         raise HqReceiveError("nothing_to_allocate", "ใบส่งของที่เลือกไม่มียอดค้างให้จับคู่")
+
+    alloc_net = float(doc_net or 0)
+    if line_allocations:
+        jm0_lines, by_receipt = _jm0_lines_from_explicit(list(line_allocations), full)
+        # Money shares from explicit lines (ex-VAT amounts); scale not required.
+        shares = {
+            rid: round(sum(float(x.get("amount") or 0) for x in rows), 2)
+            for rid, rows in by_receipt.items()
+        }
+        # If caller keyed doc_net, keep it; else derive from lines + VAT.
+        if alloc_net <= 0:
+            base = sum(shares.values())
+            alloc_net = round(base + float(doc_vat or 0), 2) if doc_vat else round(base * 1.07, 2)
+            if not doc_base:
+                doc_base = base
+            if not doc_vat:
+                doc_vat = round(alloc_net - base, 2)
+                doc_base = base
+    else:
+        jm0_lines, by_receipt = _jm0_lines_proportional(full, remaining_map, alloc_net)
+        shares = {
+            rid: round(alloc_net * (remaining_map.get(rid, 0.0) / total_remaining), 2)
+            if total_remaining
+            else alloc_net
+            for rid in by_receipt
+        }
+
+    # Post PARTS9 JOURMODE=0 before overlay commit so a failed write does not mark matched.
+    from src.hq_receive.writers.tax_invoice_pimas import plan_tax_invoice_jm0, post_tax_invoice_jm0
+
+    first = full.get(ids[0]) or {}
+    gr_billno = str(first.get("pimas_billno") or first.get("vendor_billno") or "")
+    # Prefer a GR billno that still has allocation when multi-DO.
+    for rid in ids:
+        if rid in by_receipt and (full.get(rid) or {}).get("pimas_billno"):
+            gr_billno = str((full.get(rid) or {}).get("pimas_billno"))
+            break
+    jm0_plan = plan_tax_invoice_jm0(
+        vendor_acctno=vendor_acctno or str(first.get("vendor_acctno") or ""),
+        vendor_name=str(first.get("vendor_name") or ""),
+        tax_inv_no=no,
+        tax_inv_date=tax_inv_date,
+        doc_base=float(doc_base or 0),
+        doc_vat=float(doc_vat or 0),
+        doc_net=alloc_net,
+        source_gr_billno=gr_billno,
+        lines=jm0_lines,
+    )
+    parts9 = post_tax_invoice_jm0(jm0_plan, operator=actor or "hq-receive")
+
     doc = db_v2.save_tax_invoice_doc({
-        "vendor_acctno": vendor_acctno,
+        "vendor_acctno": vendor_acctno or first.get("vendor_acctno") or "",
         "tax_inv_no": no,
         "tax_inv_date": tax_inv_date,
         "received_date": received_date,
         "tax_month": tax_month,
         "doc_base": float(doc_base or 0),
         "doc_vat": float(doc_vat or 0),
-        "doc_net": float(doc_net or 0),
+        "doc_net": alloc_net,
         "proof_paths": proof_paths or [],
         "status": "matched",
         "created_by": actor,
     })
-    alloc_net = float(doc_net or 0)
-    # Guard against over-allocation beyond DO remaining → variance review flag.
     variance = abs(alloc_net - total_remaining) > 0.005
     if variance:
         db_v2.save_follow_up({
             "kind": "amount_variance",
-            "receipt_id": receipt_ids[0],
+            "receipt_id": ids[0],
             "status": "open",
-            "payload": {"tax_inv_no": no, "tax_net": alloc_net, "do_remaining": total_remaining,
-                        "receipt_ids": receipt_ids},
+            "payload": {
+                "tax_inv_no": no,
+                "tax_net": alloc_net,
+                "do_remaining": total_remaining,
+                "receipt_ids": ids,
+            },
             "created_by": actor,
         })
-    for rid in receipt_ids:
-        remaining = remaining_map.get(str(rid), 0.0)
-        share = alloc_net * (remaining / total_remaining) if total_remaining else alloc_net
-        share = round(share, 2)
+    for rid, rows in by_receipt.items():
+        share = shares.get(rid, round(sum(float(x.get("amount") or 0) for x in rows), 2))
         db_v2.save_tax_allocation({
             "tax_doc_id": doc["tax_doc_id"],
             "receipt_id": rid,
-            "allocated_base": 0.0,
+            "allocated_base": round(sum(float(x.get("amount") or 0) for x in rows), 2),
             "allocated_vat": 0.0,
             "allocated_net": share,
+            "line_allocations": [
+                {
+                    "line_no": x.get("line_no"),
+                    "bcode": x.get("bcode"),
+                    "qty": x.get("qty"),
+                    "amount": x.get("amount"),
+                }
+                for x in rows
+            ],
             "created_by": actor,
         })
     doc["variance"] = variance
     doc["allocations"] = db_v2.list_tax_allocations(tax_doc_id=doc["tax_doc_id"])
+    doc["parts9"] = {
+        "status": parts9.get("status"),
+        "pimas_billno": parts9.get("pimas_billno"),
+        "jourmode": parts9.get("jourmode") or "0",
+    }
     return doc
 
 
@@ -116,7 +339,7 @@ def list_tax_docs(*, vendor_acctno: str = "") -> dict[str, Any]:
 
 
 def open_do_payload(*, vendor_acctno: str = "") -> dict[str, Any]:
-    """Confirmed DO receipts with remaining uninvoiced balance."""
+    """Confirmed DO receipts with remaining uninvoiced balance + open lines."""
     candidates: list[dict[str, Any]] = []
     nets: dict[str, float] = {}
     for r in db.list_history(limit=100):
@@ -132,16 +355,22 @@ def open_do_payload(*, vendor_acctno: str = "") -> dict[str, Any]:
         candidates.append(r)
         nets[rid] = float(r.get("net") or 0)
     remaining_map = _remaining_balances(nets)
+    # Load lines for open qty (batch).
+    full = db.get_receipts_batch(list(nets.keys()), with_lines=True) if nets else {}
     out = []
     for r in candidates:
         rid = str(r.get("receipt_id") or "")
         remaining = remaining_map.get(rid, 0.0)
+        receipt = full.get(rid) or r
+        open_lines = _open_lines_for_receipt(receipt)
         out.append({
             "receipt_id": r.get("receipt_id"),
             "short_id": r.get("short_id"),
             "pimas_billno": r.get("pimas_billno"),
+            "vendor_billno": r.get("vendor_billno"),
             "net": r.get("net"),
             "remaining_net": remaining,
+            "lines": open_lines,
         })
     return {"do_receipts": out}
 

@@ -128,6 +128,7 @@ def tax_doc_create_payload(payload: dict[str, Any], *, actor: str) -> dict[str, 
         proof_paths=list(payload.get("proof_paths") or []),
         actor=actor,
         tax_month=payload.get("tax_month"),
+        line_allocations=list(payload.get("line_allocations") or []) or None,
     )
 
 

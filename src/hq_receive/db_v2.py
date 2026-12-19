@@ -535,6 +535,7 @@ def save_tax_allocation(payload: dict[str, Any]) -> dict[str, Any]:
         "allocated_base": float(payload.get("allocated_base") or 0),
         "allocated_vat": float(payload.get("allocated_vat") or 0),
         "allocated_net": float(payload.get("allocated_net") or 0),
+        "line_allocations": list(payload.get("line_allocations") or []),
         "created_by": payload.get("created_by"),
         "created_at": _now(),
     }
@@ -543,9 +544,21 @@ def save_tax_allocation(payload: dict[str, Any]) -> dict[str, Any]:
         return dict(row)
     try:
         client = get_hq_receive_supabase_client()
-        inserted = _first(_table(client, "tax_invoice_allocations").insert(row).execute())
+        try:
+            inserted = _first(_table(client, "tax_invoice_allocations").insert(row).execute())
+        except Exception as exc:
+            # Pre-migration: strip line_allocations and retry.
+            if "line_allocations" in str(exc) or "PGRST204" in str(exc):
+                slim = {k: v for k, v in row.items() if k != "line_allocations"}
+                inserted = _first(_table(client, "tax_invoice_allocations").insert(slim).execute())
+            else:
+                raise
         if inserted:
-            return dict(inserted)
+            # Keep line_allocations in memory even if PostgREST dropped the column.
+            merged = dict(inserted)
+            if row.get("line_allocations") and not merged.get("line_allocations"):
+                merged["line_allocations"] = row["line_allocations"]
+            return merged
     except Exception:
         pass
     return dict(row)
