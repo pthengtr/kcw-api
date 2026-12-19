@@ -701,8 +701,44 @@ def visible_waiting_rows(
     return visible
 
 
+def without_incoming_duplicates(
+    rows: list[dict[str, Any]],
+    incoming: dict[str, float] | None,
+) -> list[dict[str, Any]]:
+    """Hide รอสั่ง rows whose product already has ค้างรับ on a different ICLOW id.
+
+    A new ORDERED=N row for a bcode that still has ORDERED=Y unreceived is a
+    duplicate wait — the Supabase open-line filter keys only by iclow_id, so it
+    cannot catch this. ORDERED=X (returned from ค้างรับ) stays visible.
+    When ``incoming`` is None the PARTS9 ค้างรับ read failed: leave rows as-is
+    (the open-PO iclow_id filter may already have run).
+    """
+    if incoming is None:
+        return list(rows)
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        ordered = str(row.get("ordered") or "").strip().upper()
+        if ordered == "X":
+            out.append(row)
+            continue
+        bcode = str(row.get("bcode") or "").strip()
+        try:
+            held_qty = float(incoming.get(bcode) or 0)
+        except (TypeError, ValueError):
+            held_qty = 0.0
+        if held_qty > 0:
+            continue
+        out.append(row)
+    return out
+
+
 def _without_held_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop lines already on an open HQ PO. ORDERED=X stays, with that PO linked."""
+    """Drop lines already on an open HQ PO or that already have PARTS9 ค้างรับ.
+
+    ORDERED=X stays, with that PO linked. If Supabase open-line lookup fails we
+    still apply the PARTS9 ค้างรับ filter so same-bcode duplicates do not flood
+    the waiting list (previously this path returned every row unfiltered).
+    """
     ids: list[int] = []
     for row in rows:
         try:
@@ -711,16 +747,21 @@ def _without_held_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         if iclow_id > 0:
             ids.append(iclow_id)
-    if not ids:
-        return visible_waiting_rows(rows, {})
-    try:
-        from src.hq_po.db import get_hq_po_supabase_client, open_lines_for_iclow
+    held: dict[int, dict[str, Any]] = {}
+    if ids:
+        try:
+            from src.hq_po.db import get_hq_po_supabase_client, open_lines_for_iclow
 
-        held = open_lines_for_iclow(get_hq_po_supabase_client(), ids)
+            held = open_lines_for_iclow(get_hq_po_supabase_client(), ids)
+        except Exception:
+            logger.warning("hq po open-line lookup failed", exc_info=True)
+            held = {}
+    try:
+        incoming: dict[str, float] | None = fetch_incoming_qty()
     except Exception:
-        logger.warning("hq po open-line lookup failed", exc_info=True)
-        return visible_waiting_rows(rows, {})
-    return visible_waiting_rows(rows, held)
+        logger.warning("hq po incoming qty read failed while filtering waiting list", exc_info=True)
+        incoming = None
+    return without_incoming_duplicates(visible_waiting_rows(rows, held), incoming)
 
 
 def build_suggest() -> dict[str, Any]:
