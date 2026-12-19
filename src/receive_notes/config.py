@@ -13,8 +13,9 @@ class ReceiveNotesSettings(BaseSettings):
     receive_notes_site: str = Field(
         default="HQ",
         validation_alias="RECEIVE_NOTES_SITE",
-        description="HQ only — do not set SYP",
+        description="HQ or SYP — set per host via STOCK_CHECK_BRANCH / RECEIVE_NOTES_SITE",
     )
+    stock_check_branch: str = Field(default="HQ", validation_alias="STOCK_CHECK_BRANCH")
     receive_notes_listen_port: int = Field(
         default=8797, validation_alias="RECEIVE_NOTES_LISTEN_PORT"
     )
@@ -49,7 +50,8 @@ class ReceiveNotesSettings(BaseSettings):
 
     @property
     def site(self) -> str:
-        return (self.receive_notes_site or "HQ").strip().upper() or "HQ"
+        raw = (self.receive_notes_site or self.stock_check_branch or "HQ").strip().upper()
+        return raw if raw in {"HQ", "SYP"} else "HQ"
 
 
 @lru_cache

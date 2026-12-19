@@ -1,0 +1,477 @@
+"""ขายสด counter POS UI."""
+
+from __future__ import annotations
+
+import html as html_lib
+import json
+
+from src.counter_sale import APP, SESSION_COOKIE
+from src.counter_sale.ui_common import BOOK_STORAGE_KEY, CSS, JS_HELPERS, REG_STORAGE_KEY
+
+MODE = "cash"
+
+
+def page(
+    *,
+    user_name: str = "",
+    branch: str = "HQ",
+    write_enabled: bool = False,
+    can_unlock: bool = False,
+) -> str:
+    who = (user_name or "operator").strip()
+    br = (branch or "HQ").strip().upper()
+    return (
+        _HTML.replace("/*__CSS__*/", CSS)
+        .replace("/*__JS_HELPERS__*/", JS_HELPERS)
+        .replace("__USER_JSON__", json.dumps(who, ensure_ascii=False))
+        .replace("__USER__", html_lib.escape(who))
+        .replace("__BRANCH__", html_lib.escape(br))
+        .replace("__BRANCH_JSON__", json.dumps(br))
+        .replace("__WRITE__", "true" if write_enabled else "false")
+        .replace("__CAN_UNLOCK__", "true" if can_unlock else "false")
+        .replace("__MODE__", MODE)
+        .replace("__REG_KEY__", json.dumps(REG_STORAGE_KEY))
+        .replace("__BOOK_KEY__", json.dumps(BOOK_STORAGE_KEY))
+    )
+
+
+_HTML = r"""<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<title>ขายสด</title>
+<link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600;700&display=swap" rel="stylesheet"/>
+<style>/*__CSS__*/</style>
+</head>
+<body>
+<header class="top">
+  <div class="row" style="justify-content:space-between;align-items:flex-start">
+    <div>
+      <h1>ขายสด · <span id="branchBadge">__BRANCH__</span></h1>
+      <p class="sub"><span id="who">__USER__</span> · <span id="writeBadge"></span></p>
+    </div>
+    <div id="kcwShellSlot"></div>
+  </div>
+  <div class="chrome">
+    <label class="field" style="flex:1.4;min-width:9rem"><span style="color:rgba(255,255,255,.85)">เครื่อง/สมุด</span>
+      <select id="bookSel"></select>
+    </label>
+    <label class="field" style="flex:1;min-width:7rem"><span style="color:rgba(255,255,255,.85)">VAT</span>
+      <select id="vatMode">
+        <option value="inclusive">รวม VAT</option>
+        <option value="exclusive">แยก VAT</option>
+        <option value="non_vat">Non-VAT</option>
+      </select>
+    </label>
+  </div>
+  <nav class="tabs">
+    <button type="button" data-tab="sale" class="on">ขาย</button>
+    <button type="button" data-tab="search">ค้นบิล</button>
+  </nav>
+</header>
+
+<main>
+<section id="tab-sale">
+  <div class="panel">
+    <input id="scan" class="scan" type="text" inputmode="search" autocomplete="off" autofocus
+      placeholder="สแกน / รหัสสินค้า แล้ว Enter">
+    <p class="meta" id="scanHint" style="margin:6px 0 0"></p>
+  </div>
+  <div id="blockBanner" class="note bad hidden"></div>
+  <div id="cart" class="cart"></div>
+  <p id="emptyCart" class="empty">ยังไม่มีรายการ — สแกนสินค้าเพื่อเริ่ม</p>
+</section>
+
+<section id="tab-search" class="panel hidden">
+  <p class="meta">ค้นบิล — เร็วๆ นี้</p>
+  <input id="billQ" placeholder="เลขบิล / วันที่" disabled>
+</section>
+</main>
+
+<footer class="footer" id="payBar">
+  <div class="tot">
+    <div><span id="qtyCount">0</span> รายการ</div>
+    <div class="n"><span id="grand">0.00</span></div>
+  </div>
+  <div class="row" style="margin:0">
+    <button type="button" class="ghost" id="btnDraft" disabled>ร่าง</button>
+    <button type="button" class="pay" id="btnPay" disabled>ชำระ</button>
+  </div>
+</footer>
+
+<dialog class="sheet" id="oosSheet">
+  <h3>สต็อกไม่พอ</h3>
+  <p class="meta" id="oosMsg"></p>
+  <div class="field"><span>ลูกค้า</span><input id="oosCust" placeholder="ชื่อ / รหัสลูกค้า"></div>
+  <div class="row">
+    <label class="field"><span>จำนวนรอ</span><input id="oosQty" type="number" min="0.01" step="1" value="1"></label>
+    <label class="field"><span>ราคา/quote</span><input id="oosPrice" type="number" min="0" step="0.01"></label>
+  </div>
+  <label class="field"><span>รับสินค้า</span>
+    <select id="oosFulfill"><option value="pickup">มารับ</option><option value="ship">จัดส่ง</option></select>
+  </label>
+  <label class="field"><span>หมายเหตุ</span><textarea id="oosNote" rows="2"></textarea></label>
+  <div class="acts">
+    <button type="button" id="oosCreate">สร้างรายการรอ</button>
+    <button type="button" class="ghost" id="oosPartial" hidden>ขายจำนวนที่มี</button>
+    <button type="button" class="ghost" id="oosCancel">ยกเลิก</button>
+  </div>
+  <p class="err" id="oosErr"></p>
+</dialog>
+
+<dialog class="sheet" id="tenderSheet">
+  <h3>ชำระเงิน</h3>
+  <p class="meta">ยอดสุทธิ <strong id="tenderAmt">0.00</strong></p>
+  <div class="tender-grid" id="tenderPick">
+    <button type="button" data-t="cash" class="on">เงินสด</button>
+    <button type="button" data-t="qr">QR</button>
+    <button type="button" data-t="mix">ผสม</button>
+  </div>
+  <p class="note bad hidden" id="tenderBlock"></p>
+  <div class="acts">
+    <button type="button" class="ok" id="tenderConfirm">ยืนยันขาย</button>
+    <button type="button" class="ghost" id="tenderCancel">ปิด</button>
+  </div>
+  <p class="meta" id="tenderMsg"></p>
+</dialog>
+
+<dialog class="sheet" id="doneSheet">
+  <h3>บันทึกแล้ว</h3>
+  <p>เลขบิล <strong id="doneBill"></strong></p>
+  <div class="acts">
+    <a class="btn ok" id="doneCompanion" href="#" target="_blank" rel="noopener">เปิด Companion</a>
+    <button type="button" class="ghost" id="doneClose">ขายต่อ</button>
+  </div>
+</dialog>
+
+<script>
+const USER = __USER_JSON__;
+const BRANCH = __BRANCH_JSON__;
+const WRITE = __WRITE__;
+const CAN_UNLOCK = __CAN_UNLOCK__;
+const MODE = "__MODE__";
+const API_PREFIX = "/sale-" + MODE + "/api";
+const REG_KEY = __REG_KEY__;
+const BOOK_KEY = __BOOK_KEY__;
+/*__JS_HELPERS__*/
+
+const state = {
+  books: [], book: null, vatMode: "inclusive",
+  lines: [], unlocked: new Set(), calc: null,
+  meta: null, posting: false, tender: "cash",
+  oos: null, draftId: null,
+};
+
+document.getElementById("writeBadge").textContent = WRITE ? "เขียนได้" : "อ่านอย่างเดียว";
+
+function saveBookPrefs(){
+  try {
+    if (state.book) {
+      localStorage.setItem(REG_KEY, state.book.register_hint || state.book.prefix || "");
+      localStorage.setItem(BOOK_KEY, JSON.stringify({prefix: state.book.prefix, bookno: state.book.bookno}));
+    }
+  } catch(e) {}
+}
+function loadBookPrefs(){
+  try {
+    const raw = localStorage.getItem(BOOK_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch(e) { return null; }
+}
+
+function fillBooks(){
+  const sel = $("bookSel");
+  const books = (state.meta && state.meta.books) || [];
+  state.books = books;
+  const pref = loadBookPrefs();
+  sel.innerHTML = books.map((b,i)=>`<option value="${i}">${esc(b.label_th||b.prefix)} (${esc(b.prefix)})</option>`).join("");
+  let idx = 0;
+  if (pref) {
+    const j = books.findIndex(b => b.prefix===pref.prefix || b.bookno===pref.bookno);
+    if (j>=0) idx = j;
+  }
+  sel.value = String(idx);
+  state.book = books[idx] || null;
+  if (state.book) {
+    const vk = state.book.vat_kind || "vat";
+    if (vk === "non_vat") state.vatMode = "non_vat";
+    else if (state.vatMode === "non_vat") state.vatMode = "inclusive";
+    $("vatMode").value = state.vatMode;
+  }
+  saveBookPrefs();
+}
+
+function lineChips(L){
+  const m = L.margin || {};
+  let html = "";
+  if (L.below_cost_blocked) html += `<span class="chip bad">แดง · ต่ำกว่าทุน</span>`;
+  else if (m.below_cost && L.below_cost_unlocked) html += `<span class="chip warn">ปลดบล็อกแล้ว</span>`;
+  else if (m.low_margin) html += `<span class="chip warn">ส้ม · มาร์จินต่ำ</span>`;
+  else if (m.has_cost === false) html += `<span class="chip muted">ไม่มีทุน</span>`;
+  return html;
+}
+
+function renderCart(){
+  const box = $("cart");
+  const lines = (state.calc && state.calc.lines) || state.lines;
+  show($("emptyCart"), !lines.length);
+  box.innerHTML = lines.map((L,i)=>{
+    const id = L.line_id || state.lines[i]?.line_id;
+    return `<div class="line ${L.below_cost_blocked?"blocked":""}" data-id="${esc(id)}">
+      <div class="title">${esc(L.detail||L.descr||"—")}</div>
+      <div class="code">${esc(L.bcode)} · ${esc(L.ui||"")}</div>
+      <div style="margin-top:4px">${lineChips(L)}</div>
+      <div class="acts">
+        <div class="stepper">
+          <button type="button" data-act="dec">−</button>
+          <input data-act="qty" type="number" min="0.01" step="1" value="${Number(L.qty)||1}">
+          <button type="button" data-act="inc">+</button>
+        </div>
+        <input class="price-in" data-act="price" type="number" min="0" step="0.01" value="${Number(L.price)||0}">
+        <span class="amt">${money(L.amount)}</span>
+        <button type="button" class="ghost danger" data-act="rm" style="padding:6px 8px">ลบ</button>
+      </div>
+    </div>`;
+  }).join("");
+  const t = (state.calc && state.calc.totals) || {};
+  const after = t.aftertax != null ? t.aftertax : lines.reduce((s,L)=>s+(Number(L.amount)||0),0);
+  $("grand").textContent = money(after);
+  $("qtyCount").textContent = String(lines.length);
+  const blocked = !!(state.calc && state.calc.blocked);
+  $("btnPay").disabled = !WRITE || !lines.length || blocked || state.posting || !state.book;
+  $("btnDraft").disabled = !lines.length;
+  if (blocked) {
+    $("blockBanner").textContent = state.calc.block_message || "ราคาต่ำกว่าทุน — ติดต่อแอดมินเพื่อปลดบล็อก หรือแก้ราคาให้ไม่ต่ำกว่าทุน";
+    show($("blockBanner"), true);
+  } else show($("blockBanner"), false);
+}
+
+async function recalc(){
+  if (!state.lines.length) { state.calc = null; renderCart(); return; }
+  try {
+    state.calc = await api("calc", {
+      method:"POST",
+      body:{
+        vat_mode: state.vatMode,
+        atprice: 1,
+        lines: state.lines,
+        unlocked_line_ids: [...state.unlocked],
+      },
+    });
+  } catch(e) {
+    $("scanHint").textContent = e.message || String(e);
+    $("scanHint").className = "err";
+  }
+  renderCart();
+}
+
+function findLine(id){ return state.lines.find(L => L.line_id === id); }
+
+$("cart").addEventListener("click", (ev)=>{
+  const btn = ev.target.closest("[data-act]");
+  if (!btn) return;
+  const row = btn.closest(".line");
+  const id = row && row.dataset.id;
+  const L = findLine(id);
+  if (!L) return;
+  const act = btn.dataset.act;
+  if (act === "inc") { L.qty = (Number(L.qty)||0) + 1; L.price = L.price; recalc(); }
+  if (act === "dec") { L.qty = Math.max(0.01, (Number(L.qty)||1) - 1); recalc(); }
+  if (act === "rm") {
+    state.lines = state.lines.filter(x => x.line_id !== id);
+    state.unlocked.delete(id);
+    recalc();
+  }
+});
+$("cart").addEventListener("change", (ev)=>{
+  const el = ev.target;
+  const act = el.dataset.act;
+  if (!act) return;
+  const row = el.closest(".line");
+  const L = findLine(row && row.dataset.id);
+  if (!L) return;
+  if (act === "qty") L.qty = Math.max(0.01, Number(el.value)||1);
+  if (act === "price") L.price = Number(el.value)||0;
+  recalc();
+});
+
+async function addProduct(bcode){
+  const code = String(bcode||"").trim();
+  if (!code) return;
+  if (!state.book) { $("scanHint").textContent = "เลือกเครื่อง/สมุดก่อน"; $("scanHint").className="err"; return; }
+  $("scanHint").textContent = "กำลังค้น…"; $("scanHint").className="meta";
+  try {
+    const p = await api("product?bcode="+encodeURIComponent(code));
+    const oh = Number(p.qtyoh2);
+    const need = 1;
+    if (Number.isFinite(oh) && oh < need) {
+      state.oos = { product:p, need, oh };
+      $("oosMsg").textContent = `${p.bcode} · OH ${oh} / ต้องการ ${need}`;
+      $("oosQty").value = String(Math.max(need - Math.max(oh,0), 1));
+      $("oosPrice").value = String(p.price1 || p.prices?.price1 || "");
+      $("oosErr").textContent = "";
+      show($("oosPartial"), oh > 0);
+      openSheet("oosSheet");
+      $("scan").value = "";
+      return;
+    }
+    const existing = state.lines.find(L => L.bcode === p.bcode);
+    if (existing) existing.qty = (Number(existing.qty)||0) + 1;
+    else state.lines.push({
+      line_id: uid(), bcode: p.bcode, detail: p.descr, ui: p.ui,
+      qty: 1, price: p.price1 ?? p.prices?.price1 ?? null,
+      prices: p.prices, costlast: p.costlast, costnet: p.costnet, fifo_unit: p.fifo_unit, qtyoh2: p.qtyoh2,
+    });
+    $("scan").value = "";
+    $("scanHint").textContent = p.descr || p.bcode;
+    $("scanHint").className = "meta";
+    await recalc();
+  } catch(e) {
+    $("scanHint").textContent = e.message || "ไม่พบสินค้า";
+    $("scanHint").className = "err";
+  }
+}
+
+$("scan").addEventListener("keydown", (ev)=>{
+  if (ev.key === "Enter") { ev.preventDefault(); addProduct($("scan").value); }
+});
+
+$("bookSel").addEventListener("change", ()=>{
+  const i = Number($("bookSel").value);
+  state.book = state.books[i] || null;
+  if (state.book?.vat_kind === "non_vat") { state.vatMode = "non_vat"; $("vatMode").value = "non_vat"; }
+  saveBookPrefs();
+  recalc();
+});
+$("vatMode").addEventListener("change", ()=>{
+  state.vatMode = $("vatMode").value;
+  if (state.vatMode !== "non_vat" && state.book?.vat_kind === "non_vat") {
+    /* keep selection; server books filter by vat_kind on post */
+  }
+  recalc();
+});
+
+document.querySelectorAll(".tabs button").forEach(btn=>{
+  btn.addEventListener("click", ()=>{
+    document.querySelectorAll(".tabs button").forEach(b=>b.classList.remove("on"));
+    btn.classList.add("on");
+    const tab = btn.dataset.tab;
+    show($("tab-sale"), tab==="sale");
+    show($("tab-search"), tab==="search");
+    show($("payBar"), tab==="sale");
+  });
+});
+
+$("btnPay").addEventListener("click", ()=>{
+  if (state.calc?.blocked) {
+    $("tenderBlock").textContent = state.calc.block_message || "ติดต่อแอดมินเพื่อปลดบล็อก หรือแก้ราคาให้ไม่ต่ำกว่าทุน";
+    show($("tenderBlock"), true);
+  } else show($("tenderBlock"), false);
+  $("tenderAmt").textContent = money(state.calc?.totals?.aftertax);
+  $("tenderMsg").textContent = "";
+  openSheet("tenderSheet");
+});
+$("tenderPick").addEventListener("click", (ev)=>{
+  const b = ev.target.closest("[data-t]");
+  if (!b) return;
+  state.tender = b.dataset.t;
+  $("tenderPick").querySelectorAll("button").forEach(x=>x.classList.toggle("on", x===b));
+});
+$("tenderCancel").onclick = ()=>closeSheet("tenderSheet");
+$("oosCancel").onclick = ()=>{ state.oos=null; closeSheet("oosSheet"); $("scan").focus(); };
+
+$("oosCreate").onclick = async ()=>{
+  if (!state.oos) return;
+  $("oosErr").textContent = "";
+  try {
+    await api("holds", {method:"POST", body:{
+      bcode: state.oos.product.bcode,
+      qty: Number($("oosQty").value)||1,
+      price: Number($("oosPrice").value)||null,
+      customer_name: $("oosCust").value.trim(),
+      fulfill: $("oosFulfill").value,
+      notes: $("oosNote").value.trim(),
+      source: "pos_oos",
+      branch: BRANCH,
+    }});
+    closeSheet("oosSheet");
+    state.oos = null;
+    $("scanHint").textContent = "สร้างรายการรอแล้ว";
+    $("scanHint").className = "meta ok";
+    $("scan").focus();
+  } catch(e) { $("oosErr").textContent = e.message || String(e); }
+};
+$("oosPartial").onclick = async ()=>{
+  if (!state.oos || !(state.oos.oh > 0)) return;
+  const p = state.oos.product;
+  state.lines.push({
+    line_id: uid(), bcode: p.bcode, detail: p.descr, ui: p.ui,
+    qty: state.oos.oh, price: p.price1 ?? p.prices?.price1 ?? null,
+    prices: p.prices, costlast: p.costlast, costnet: p.costnet, fifo_unit: p.fifo_unit,
+  });
+  closeSheet("oosSheet"); state.oos=null; await recalc(); $("scan").focus();
+};
+
+$("tenderConfirm").onclick = async ()=>{
+  if (state.posting) return;
+  if (state.calc?.blocked) {
+    $("tenderBlock").textContent = state.calc.block_message || "ติดต่อแอดมินเพื่อปลดบล็อก หรือแก้ราคาให้ไม่ต่ำกว่าทุน";
+    show($("tenderBlock"), true);
+    return;
+  }
+  if (!WRITE) { $("tenderMsg").textContent = "โหมดอ่านอย่างเดียว"; return; }
+  state.posting = true;
+  $("tenderConfirm").disabled = true;
+  $("tenderMsg").textContent = "กำลังบันทึก…";
+  try {
+    const res = await api("post", {method:"POST", body:{
+      vat_mode: state.vatMode,
+      bookno: state.book?.bookno,
+      prefix: state.book?.prefix,
+      acctno: "000",
+      acctname: "เงินสด",
+      operator: USER,
+      lines: state.lines,
+      atprice: 1,
+      unlocked_line_ids: [...state.unlocked],
+      tender: state.tender,
+      draft_id: state.draftId,
+      idempotency_key: "cash-"+Date.now()+"-"+Math.random().toString(36).slice(2,8),
+    }});
+    closeSheet("tenderSheet");
+    $("doneBill").textContent = res.billno || "—";
+    const comp = res.companion_url || (state.meta && state.meta.companion_url);
+    const a = $("doneCompanion");
+    if (comp) { a.href = comp; show(a, true); } else show(a, false);
+    openSheet("doneSheet");
+    state.lines = []; state.unlocked.clear(); state.calc = null; state.draftId = null;
+    renderCart();
+  } catch(e) {
+    $("tenderMsg").textContent = e.message || String(e);
+    $("tenderMsg").className = "err";
+  } finally {
+    state.posting = false;
+    $("tenderConfirm").disabled = false;
+  }
+};
+$("doneClose").onclick = ()=>{ closeSheet("doneSheet"); $("scan").focus(); };
+
+async function boot(){
+  try {
+    state.meta = await api("meta");
+    fillBooks();
+  } catch(e) {
+    $("scanHint").textContent = "โหลด meta ไม่สำเร็จ: "+(e.message||e);
+    $("scanHint").className = "err";
+  }
+  renderCart();
+  $("scan").focus();
+}
+boot();
+</script>
+</body>
+</html>
+"""
+
+__all__ = ["APP", "SESSION_COOKIE", "MODE", "page"]
