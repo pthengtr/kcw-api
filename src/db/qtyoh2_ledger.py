@@ -69,6 +69,13 @@ _UPDATE_SQL = text(
     UPDATE dbo.ICMAS
     SET QTYOH2 = :new_qtyoh2
     WHERE ID = :icmas_id
+      AND (
+        (QTYOH2 IS NULL AND :old_qtyoh2 IS NULL)
+        OR ABS(
+              CONVERT(float, COALESCE(QTYOH2, 0))
+              - CONVERT(float, COALESCE(:old_qtyoh2, 0))
+            ) < 0.0000001
+      )
       AND EXISTS (
         SELECT CONVERT(float, :new_qtyoh2)
         EXCEPT
@@ -81,6 +88,24 @@ _UPDATE_SQL = text(
 def qtyoh2_sync_on_read_enabled() -> bool:
     raw = (os.getenv("QTYOH2_SYNC_ON_READ") or "1").strip().lower()
     return raw in _TRUE
+
+
+def _is_transient_db_error(exc: BaseException) -> bool:
+    """Deadlock / lock timeout / connection blip — never treat as a ledger of 0."""
+    text_blob = str(exc).lower()
+    markers = (
+        "deadlock",
+        "1205",
+        "lock request time out",
+        "1222",
+        "timeout",
+        "communication link failure",
+        "08s01",
+        "hy000",
+        "broken pipe",
+        "connection reset",
+    )
+    return any(marker in text_blob for marker in markers)
 
 
 @dataclass(frozen=True)
@@ -148,16 +173,27 @@ def _write_qty(
         )
     result = conn.execute(
         _UPDATE_SQL,
-        {"icmas_id": icmas_id, "new_qtyoh2": new},
+        {"icmas_id": icmas_id, "new_qtyoh2": new, "old_qtyoh2": old},
     )
     updated = bool(result.rowcount and result.rowcount > 0)
+    if not updated:
+        # Another writer moved QTYOH2 (receive trigger, sale, parallel sync).
+        # Leave their value alone — do not force the stale ledger sum.
+        return Qtyoh2SyncResult(
+            bcode=code,
+            old_qtyoh2=old,
+            new_qtyoh2=new,
+            updated=False,
+            skipped=True,
+            reason="concurrent_change",
+        )
     return Qtyoh2SyncResult(
         bcode=code,
         old_qtyoh2=old,
         new_qtyoh2=new,
-        updated=updated,
+        updated=True,
         skipped=False,
-        reason="updated" if updated else "unchanged",
+        reason="updated",
     )
 
 
@@ -253,17 +289,26 @@ def _sync_chunk(conn: Connection, codes: list[str]) -> list[Qtyoh2SyncResult]:
         if not row:
             out.append(_missing(code))
             continue
-        out.append(
-            _write_qty(
-                conn,
-                code=code,
-                icmas_id=int(row["icmas_id"]),
-                beg=_as_float(row["beg"]) or 0.0,
-                old=_as_float(row["old_qtyoh2"]),
-                pi_units=pi.get(code, 0.0),
-                si_units=si.get(code, 0.0),
+        beg = _as_float(row["beg"]) or 0.0
+        old = _as_float(row["old_qtyoh2"])
+        pi_units = pi.get(code, 0.0)
+        si_units = si.get(code, 0.0)
+        new = beg + pi_units - si_units
+        if not _floats_differ(old, new):
+            out.append(
+                Qtyoh2SyncResult(
+                    bcode=code,
+                    old_qtyoh2=old,
+                    new_qtyoh2=new,
+                    updated=False,
+                    skipped=False,
+                    reason="unchanged",
+                )
             )
-        )
+            continue
+        # Batch PIDET/SIDET sums can race a receive mid-scan and under-count.
+        # Re-read one SKU with the correlated ledger identity before any write.
+        out.append(_sync_one(conn, code))
     return out
 
 
@@ -304,6 +349,7 @@ def sync_qtyoh2_from_ledger(
             )
         return result
     except Exception as exc:  # noqa: BLE001 — callers must still show the product
+        kind = "deadlock" if _is_transient_db_error(exc) else type(exc).__name__
         log.warning("qtyoh2 ledger sync failed for %s: %s", code, exc)
         return Qtyoh2SyncResult(
             bcode=code,
@@ -311,7 +357,7 @@ def sync_qtyoh2_from_ledger(
             new_qtyoh2=None,
             updated=False,
             skipped=True,
-            reason=f"error:{type(exc).__name__}",
+            reason=f"error:{kind}",
         )
 
 
@@ -345,50 +391,28 @@ def sync_qtyoh2_from_ledger_many(
     if not codes:
         return []
     out: list[Qtyoh2SyncResult] = []
-    try:
-        with engine.begin() as conn:
-            for start in range(0, len(codes), _BATCH):
-                chunk = codes[start : start + _BATCH]
-                try:
-                    results = _sync_chunk(conn, chunk)
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("qtyoh2 ledger chunk failed, syncing one by one: %s", exc)
-                    results = []
-                    for code in chunk:
-                        try:
-                            results.append(_sync_one(conn, code))
-                        except Exception as row_exc:  # noqa: BLE001
-                            log.warning("qtyoh2 ledger sync failed for %s: %s", code, row_exc)
-                            results.append(
-                                Qtyoh2SyncResult(
-                                    bcode=code,
-                                    old_qtyoh2=None,
-                                    new_qtyoh2=None,
-                                    updated=False,
-                                    skipped=True,
-                                    reason=f"error:{type(row_exc).__name__}",
-                                )
-                            )
-                for result in results:
-                    out.append(result)
-                    if result.updated:
-                        log.info(
-                            "qtyoh2 ledger sync %s: %s → %s",
-                            result.bcode,
-                            result.old_qtyoh2,
-                            result.new_qtyoh2,
-                        )
-    except Exception as exc:  # noqa: BLE001
-        log.warning("qtyoh2 ledger batch sync aborted: %s", exc)
-        return [
-            Qtyoh2SyncResult(
-                bcode=c,
-                old_qtyoh2=None,
-                new_qtyoh2=None,
-                updated=False,
-                skipped=True,
-                reason=f"error:{type(exc).__name__}",
+    for start in range(0, len(codes), _BATCH):
+        chunk = codes[start : start + _BATCH]
+        try:
+            with engine.begin() as conn:
+                results = _sync_chunk(conn, chunk)
+        except Exception as exc:  # noqa: BLE001
+            # Deadlock / timeout aborts the whole transaction. Never continue on
+            # that connection — a half-read ledger must not write QTYOH2.
+            kind = "deadlock" if _is_transient_db_error(exc) else type(exc).__name__
+            log.warning(
+                "qtyoh2 ledger chunk failed (%s), syncing one by one in fresh transactions: %s",
+                kind,
+                exc,
             )
-            for c in codes
-        ]
+            results = [sync_qtyoh2_from_ledger(code, engine=engine) for code in chunk]
+        for result in results:
+            out.append(result)
+            if result.updated:
+                log.info(
+                    "qtyoh2 ledger sync %s: %s → %s",
+                    result.bcode,
+                    result.old_qtyoh2,
+                    result.new_qtyoh2,
+                )
     return out

@@ -65,6 +65,7 @@ from src.hq_po.insight import (
     clean_propose_meta,
     insight_only_lines,
     load_insight_policies,
+    load_insight_policies_for,
     load_insight_policies_for_supplier,
 )
 from src.hq_po.stock import location_text
@@ -97,8 +98,104 @@ def suggest_payload() -> dict[str, Any]:
     return payload
 
 
-def insight_only_payload() -> dict[str, Any]:
-    return build_insight_only()
+def insight_only_payload(*, force: bool = False) -> dict[str, Any]:
+    return build_insight_only(force=force)
+
+
+def preflight_confirm_lines(lines: list[dict[str, Any]]) -> dict[str, Any]:
+    """Re-read live stock + ค้างรับ and recompute AI qty before the staff confirms.
+
+    Returns one row per requested line with ``changed`` when the recommended
+    order qty no longer matches what is on the sheet (stock moved / PO arrived).
+    """
+    from src.hq_po.stock import fetch_dual_stock, refresh_qtyoh2
+
+    requested: list[dict[str, Any]] = []
+    codes: list[str] = []
+    seen: set[str] = set()
+    for raw in lines or []:
+        bcode = str(raw.get("bcode") or "").strip()
+        if not bcode:
+            try:
+                iclow_id = int(raw.get("iclow_id") or 0)
+            except (TypeError, ValueError):
+                iclow_id = 0
+            if iclow_id > 0:
+                live = fetch_iclow_by_ids([iclow_id]).get(iclow_id) or {}
+                bcode = str(live.get("bcode") or "").strip()
+        if not bcode:
+            continue
+        try:
+            qty = float(raw.get("qty") or 0)
+        except (TypeError, ValueError):
+            qty = 0.0
+        requested.append({"bcode": bcode, "qty": qty, "iclow_id": raw.get("iclow_id")})
+        if bcode not in seen:
+            seen.add(bcode)
+            codes.append(bcode)
+    if not codes:
+        return {"items": [], "stock_ok": True}
+
+    refresh_qtyoh2(codes)
+    try:
+        incoming = fetch_incoming_qty()
+    except Exception:
+        logger.warning("hq po preflight incoming read failed", exc_info=True)
+        incoming = {}
+    hq, syp, ok = fetch_dual_stock(codes, refresh=True)
+    if not ok:
+        return {
+            "items": [],
+            "stock_ok": False,
+            "message": "อ่านสต็อกไม่สำเร็จ — ตรวจ PARTS9 ก่อนยืนยันสั่งซื้อ",
+        }
+    policies = load_insight_policies_for(codes) if codes else {}
+    items: list[dict[str, Any]] = []
+    for row in requested:
+        bcode = row["bcode"]
+        asked = float(row["qty"] or 0)
+        hq_meta = hq.get(bcode) or {}
+        syp_meta = syp.get(bcode) or {}
+        hq_qty = float(hq_meta.get("qtyoh2") or 0)
+        syp_qty = float(syp_meta.get("qtyoh2") or 0)
+        held = float(incoming.get(bcode) or 0)
+        company = hq_qty + syp_qty
+        policy = policies.get(bcode)
+        mtp = hq_meta.get("mtp2") or syp_meta.get("mtp2")
+        advice = None
+        if policy:
+            advice = ai_recommendation(
+                policy,
+                live_company=company,
+                mtp2=float(mtp) if mtp not in (None, "") else None,
+                incoming=held,
+            )
+        recommend = float(advice["ai_qty"]) if advice else 0.0
+        reasons: list[str] = []
+        if advice is None and asked > 0:
+            reasons.append("stock_covered")
+        elif recommend > 0 and abs(recommend - asked) > 1e-6:
+            reasons.append("recommend_changed")
+        elif recommend <= 0 and asked > 0:
+            reasons.append("stock_covered")
+        if held > 0:
+            reasons.append("has_incoming")
+        items.append(
+            {
+                "bcode": bcode,
+                "iclow_id": row.get("iclow_id"),
+                "requested_qty": asked,
+                "recommend_qty": recommend if recommend > 0 else None,
+                "hq_qtyoh2": hq_qty,
+                "syp_qtyoh2": syp_qty,
+                "company_qtyoh2": company,
+                "incoming_qty": held,
+                "reason": (advice or {}).get("reason") if advice else "",
+                "changed": bool(reasons),
+                "change_reasons": reasons,
+            }
+        )
+    return {"items": items, "stock_ok": True}
 
 
 def _incoming_item(row: dict[str, Any], names: dict[str, str]) -> dict[str, Any]:

@@ -17,6 +17,7 @@ from src.hq_po.service import (
     clear_named_block,
     clear_product_unavailable,
     confirm_order,
+    preflight_confirm_lines,
     delete_extra_waiting_draft,
     dismiss_waiting_line,
     drop_incoming,
@@ -403,14 +404,29 @@ def api_peers(bcode: str, request: Request):
 
 
 @router.get("/api/insight")
-def api_insight(request: Request):
+def api_insight(request: Request, refresh: str = "0"):
     _, err = _require_api(request)
     if err:
         return err
     try:
-        return insight_only_payload()
+        force = str(refresh or "").strip().lower() in ("1", "true", "yes", "on")
+        return insight_only_payload(force=force)
     except Exception as exc:
         return JSONResponse({"error": "insight_failed", "message": str(exc)}, status_code=502)
+
+
+@router.post("/api/orders/preflight")
+def api_orders_preflight(body: ConfirmBody, request: Request):
+    """Live stock + ค้างรับ + AI qty check before confirm (no PARTS9 write)."""
+    _, err = _require_api(request)
+    if err:
+        return err
+    try:
+        return preflight_confirm_lines(body.lines or [])
+    except HqPoError as exc:
+        return _error(exc, 400 if exc.code == "missing" else 409)
+    except Exception as exc:
+        return JSONResponse({"error": "preflight_failed", "message": str(exc)}, status_code=502)
 
 
 @router.post("/api/sheet")

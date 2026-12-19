@@ -1536,6 +1536,45 @@ def test_refresh_qtyoh2_syncs_both_sites(monkeypatch):
     assert order.count("refresh") == 1
 
 
+def test_preflight_confirm_flags_recommend_change(monkeypatch):
+    from src.hq_po import service
+
+    monkeypatch.setattr("src.hq_po.stock.refresh_qtyoh2", lambda _codes: None)
+    monkeypatch.setattr(service, "fetch_incoming_qty", lambda: {})
+    monkeypatch.setattr(
+        "src.hq_po.stock.fetch_dual_stock",
+        lambda _codes, refresh=False: (
+            {"30051110": {"qtyoh2": 10, "mtp2": 1}},
+            {"30051110": {"qtyoh2": 1, "mtp2": 1}},
+            True,
+        ),
+    )
+    monkeypatch.setattr(
+        service,
+        "load_insight_policies_for",
+        lambda _codes: {
+            "30051110": {
+                "bcode": "30051110",
+                "safe_holding_qty": 13.82,
+                "suggested_order_qty": 14,
+                "dead_stock": "no",
+                "generated_at": "2026-12-18T22:34:24+07:00",
+            }
+        },
+    )
+    payload = service.preflight_confirm_lines(
+        [{"bcode": "30051110", "qty": 11}]
+    )
+    assert payload["stock_ok"] is True
+    item = payload["items"][0]
+    assert item["bcode"] == "30051110"
+    assert item["hq_qtyoh2"] == 10
+    assert item["syp_qtyoh2"] == 1
+    assert item["changed"] is True
+    assert "recommend_changed" in item["change_reasons"]
+    assert item["recommend_qty"] == 3.0
+
+
 def test_confirm_stamps_iclow_before_supabase_order(monkeypatch):
     """A stamp failure must not leave a canceled phantom PO while lines stay on รอสั่ง."""
     from src.hq_po import service
@@ -2223,6 +2262,10 @@ def test_page_autosaves_waiting_drafts():
     assert "order_qtymin" in html
     assert "บันทึกแล้ว" in html
     assert "warnStaleDrafts" in html
+    assert "warnConfirmStock" in html
+    assert "/hq-po/api/orders/preflight" in html
+    assert "softReloadStock" in html
+    assert "armStockWatch" in html
     assert "staleFlagLabel" in html
     assert "เปลี่ยนยอดสั่ง" in html
     assert "ยอดค้างสั่ง/สินค้าเปลี่ยน" not in html

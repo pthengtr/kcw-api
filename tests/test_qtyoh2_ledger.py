@@ -116,6 +116,7 @@ def test_batch_dedupes(monkeypatch):
 def test_batch_updates_only_the_row_whose_ledger_differs(monkeypatch):
     monkeypatch.setenv("QTYOH2_SYNC_ON_READ", "1")
     conn = MagicMock()
+    # Diffs re-verify via _sync_one (correlated ledger read) before write.
     conn.execute.side_effect = [
         _mapped(
             [
@@ -126,6 +127,17 @@ def test_batch_updates_only_the_row_whose_ledger_differs(monkeypatch):
         ),
         _mapped([{"bcode": "a", "units": 20.0}, {"bcode": "b", "units": 4.0}]),
         _mapped([{"bcode": "a", "units": 15.0}, {"bcode": "b", "units": 1.0}]),
+        MagicMock(
+            mappings=lambda: MagicMock(
+                first=lambda: {
+                    "icmas_id": 2,
+                    "beg": 0.0,
+                    "old_qtyoh2": 1.0,
+                    "pi_units": 4.0,
+                    "si_units": 1.0,
+                }
+            )
+        ),
         SimpleNamespace(rowcount=1),
     ]
     engine = MagicMock()
@@ -138,4 +150,59 @@ def test_batch_updates_only_the_row_whose_ledger_differs(monkeypatch):
         ("b", 3.0, True),
     ]
     update = conn.execute.call_args_list[-1]
-    assert update.args[1] == {"icmas_id": 2, "new_qtyoh2": 3.0}
+    assert update.args[1] == {"icmas_id": 2, "new_qtyoh2": 3.0, "old_qtyoh2": 1.0}
+
+
+def test_batch_chunk_failure_retries_in_fresh_transactions(monkeypatch):
+    monkeypatch.setenv("QTYOH2_SYNC_ON_READ", "1")
+    import src.db.qtyoh2_ledger as ledger
+
+    calls: list[str] = []
+
+    def boom(_conn, _chunk):
+        raise RuntimeError("Transaction (Process ID 1) was deadlocked on lock resources")
+
+    def solo(code, *, engine):
+        calls.append(code)
+        return Qtyoh2SyncResult(
+            bcode=code,
+            old_qtyoh2=None,
+            new_qtyoh2=None,
+            updated=False,
+            skipped=True,
+            reason="error:deadlock",
+        )
+
+    monkeypatch.setattr(ledger, "_sync_chunk", boom)
+    monkeypatch.setattr(ledger, "sync_qtyoh2_from_ledger", solo)
+    engine = MagicMock()
+    engine.begin.return_value.__enter__.return_value = MagicMock()
+    engine.begin.return_value.__exit__.return_value = None
+
+    results = sync_qtyoh2_from_ledger_many(["x", "y"], engine=engine)
+    assert calls == ["x", "y"]
+    assert all(r.skipped and "deadlock" in r.reason for r in results)
+
+
+def test_write_skips_when_qtyoh2_moved_concurrently(monkeypatch):
+    monkeypatch.setenv("QTYOH2_SYNC_ON_READ", "1")
+    read_row = {
+        "icmas_id": 7,
+        "beg": 0.0,
+        "old_qtyoh2": 10.0,
+        "pi_units": 5.0,
+        "si_units": 3.0,  # would write 2
+    }
+    conn = MagicMock()
+    conn.execute.side_effect = [
+        MagicMock(mappings=lambda: MagicMock(first=lambda: read_row)),
+        SimpleNamespace(rowcount=0),  # CAS miss — receive already moved stock
+    ]
+    engine = MagicMock()
+    engine.begin.return_value.__enter__.return_value = conn
+    engine.begin.return_value.__exit__.return_value = None
+
+    result = sync_qtyoh2_from_ledger("30051110", engine=engine)
+    assert result.updated is False
+    assert result.skipped is True
+    assert result.reason == "concurrent_change"

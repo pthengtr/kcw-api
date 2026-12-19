@@ -1238,10 +1238,52 @@ async function removeExtraDraft(bcode){
   state.items = state.items.filter(row => !(!row.iclow_id && String(row.bcode || "") === code));
   renderList();
 }
+let stockWatchTimer = null;
+function mergeLiveRows(rows){
+  const next = (rows || []).filter(validBcode);
+  for(const row of next) haystack(row);
+  const keepExtra = state.items.filter(row => {
+    if(!row) return false;
+    if(row.source === "insight") return false;
+    const key = rowKey(row);
+    return !!key && !next.some(n => rowKey(n) === key);
+  });
+  state.items = next.concat(keepExtra);
+}
+async function softReloadStock(reason){
+  if(state.busy || state.loading) return;
+  try {
+    const res = await fetch("/hq-po/api/suggest");
+    if(!res.ok) return;
+    const data = await res.json();
+    mergeLiveRows(data.items || []);
+    if(state.source === "ai" || state.insightLoaded){
+      state.insightLoaded = false;
+      await loadInsight(true);
+    } else {
+      renderList();
+    }
+  } catch (err) {
+    // Keep the open list; next poll retries.
+  }
+}
+function armStockWatch(){
+  if(stockWatchTimer) clearInterval(stockWatchTimer);
+  stockWatchTimer = setInterval(() => {
+    if(document.visibilityState !== "visible") return;
+    if(state.tab !== "order") return;
+    softReloadStock("poll");
+  }, 45000);
+}
 document.addEventListener("visibilitychange", () => {
-  if(document.visibilityState === "hidden") flushPendingDrafts();
+  if(document.visibilityState === "hidden"){
+    flushPendingDrafts();
+    return;
+  }
+  softReloadStock("visible");
 });
 window.addEventListener("pagehide", flushPendingDrafts);
+armStockWatch();
 function qtyCell(row){
   if(!(row.confirmable && STAMP)){
     const unit = String(row.ui || "").trim();
@@ -1628,8 +1670,8 @@ function setSource(source){
   if(source === "ai") loadInsight();
   else scheduleRender("กำลังจัดรายการ…", 0);
 }
-async function loadInsight(){
-  if(state.insightLoaded){
+async function loadInsight(force){
+  if(state.insightLoaded && !force){
     scheduleRender("กำลังจัดรายการ…", 0);
     return;
   }
@@ -1637,19 +1679,18 @@ async function loadInsight(){
   const gen = insightGen;
   state.insightLoading = true;
   setInsight("กำลังโหลดคำแนะนำ AI…");
-  if(state.source === "ai"){
+  if(state.source === "ai" && !force){
     document.getElementById("list").innerHTML = spinner("กำลังโหลดคำแนะนำ AI…");
   }
   try {
-    const res = await fetch("/hq-po/api/insight");
+    const res = await fetch("/hq-po/api/insight" + (force ? "?refresh=1" : ""));
     if(gen !== insightGen) return;
     if(!res.ok){ setInsight(""); return; }
     const data = await res.json();
     const extra = data.items || [];
-    const have = new Set(state.items.filter(row => row.source==="insight").map(row => row.bcode));
-    const add = extra.filter(row => row.bcode && !have.has(row.bcode));
-    for(const row of add) haystack(row);
-    if(add.length) state.items = state.items.concat(add);
+    for(const row of extra) haystack(row);
+    const waiting = state.items.filter(row => row.source !== "insight");
+    state.items = waiting.concat(extra);
     state.insightLoaded = true;
     renderList();
   } catch (err) {
@@ -1768,6 +1809,51 @@ async function warnStaleDrafts(rows){
   });
   return confirm("ข้อมูลบนรายการรอสั่งเปลี่ยนไปแล้ว:\n" + lines.join("\n") + "\n\nยืนยันสั่งซื้อต่อหรือไม่?");
 }
+function preflightReasonLabel(code){
+  if(code === "recommend_changed") return "จำนวนแนะนำเปลี่ยน";
+  if(code === "stock_covered") return "สต็อก/ค้างรับครบแล้ว ไม่ต้องสั่ง";
+  if(code === "has_incoming") return "มีค้างรับ";
+  return code || "ข้อมูลเปลี่ยน";
+}
+async function warnConfirmStock(rows){
+  const payload = [];
+  for(const row of rows || []){
+    if(!row || !row.confirmable || orderQty(row) <= 0) continue;
+    payload.push({
+      bcode: row.bcode || "",
+      iclow_id: row.iclow_id || null,
+      qty: orderQty(row),
+    });
+  }
+  if(!payload.length) return true;
+  let data = {};
+  try {
+    const res = await fetch("/hq-po/api/orders/preflight", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({lines: payload}),
+    });
+    data = await res.json().catch(() => ({}));
+    if(!res.ok){
+      return confirm((data.message || "ตรวจสต็อกล่าสุดไม่สำเร็จ") + "\n\nยืนยันสั่งซื้อต่อหรือไม่?");
+    }
+  } catch (err) {
+    return confirm("ตรวจสต็อกล่าสุดไม่สำเร็จ\n\nยืนยันสั่งซื้อต่อหรือไม่?");
+  }
+  if(data.stock_ok === false){
+    return confirm((data.message || "อ่านสต็อกไม่สำเร็จ") + "\n\nยืนยันสั่งซื้อต่อหรือไม่?");
+  }
+  const changed = (data.items || []).filter(item => item && item.changed);
+  if(!changed.length) return true;
+  const lines = changed.map(item => {
+    const bits = (item.change_reasons || []).map(preflightReasonLabel).filter(Boolean);
+    const live = `HQ ${qtyText(item.hq_qtyoh2)} / SYP ${qtyText(item.syp_qtyoh2)}` +
+      (Number(item.incoming_qty) > 0 ? ` · ค้างรับ ${qtyText(item.incoming_qty)}` : "");
+    const rec = item.recommend_qty != null ? `แนะนำใหม่ ${qtyText(item.recommend_qty)}` : "ไม่แนะนำสั่งแล้ว";
+    return `${item.bcode}: สั่ง ${qtyText(item.requested_qty)} → ${rec} (${live})${bits.length ? " — " + bits.join(" · ") : ""}`;
+  });
+  return confirm("สต็อกหรือยอดค้างรับเปลี่ยนแล้ว จำนวนแนะนำไม่ตรงกับที่เลือก:\n" + lines.join("\n") + "\n\nยืนยันสั่งซื้อต่อหรือไม่?");
+}
 async function confirmRows(rows){
   if(state.busy) return;
   const byVendor = new Map();
@@ -1778,8 +1864,11 @@ async function confirmRows(rows){
     byVendor.get(key).push(row);
   }
   if(!byVendor.size){ alert("เลือกรายการและใส่จำนวน"); return; }
-  const ok = await warnStaleDrafts([...byVendor.values()].flat());
-  if(!ok) return;
+  const flat = [...byVendor.values()].flat();
+  const okDraft = await warnStaleDrafts(flat);
+  if(!okDraft) return;
+  const okStock = await warnConfirmStock(flat);
+  if(!okStock) return;
   const docs = [];
   const skipped = [];
   let failed = null;
