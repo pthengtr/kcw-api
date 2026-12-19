@@ -1357,20 +1357,31 @@ def test_without_incoming_duplicates_hides_same_bcode_with_ค้างรับ
     from src.hq_po.suggest import without_incoming_duplicates
 
     rows = [
-        {"iclow_id": 267654, "bcode": "03052152", "ordered": "N"},
-        {"iclow_id": 1, "bcode": "01011980", "ordered": "N"},
-        {"iclow_id": 2, "bcode": "35050170", "ordered": "X"},
+        {"iclow_id": 267654, "bcode": "03052152", "ordered": "N", "qty": 5.0},
+        {"iclow_id": 1, "bcode": "01011980", "ordered": "N", "qty": 2.0},
+        {"iclow_id": 2, "bcode": "35050170", "ordered": "X", "qty": 1.0},
     ]
     visible = without_incoming_duplicates(rows, {"03052152": 5.0})
     assert [row["bcode"] for row in visible] == ["01011980", "35050170"]
+
+
+def test_without_incoming_duplicates_keeps_สั่งเพิ่ม_when_wait_exceeds_ค้างรับ():
+    from src.hq_po.suggest import without_incoming_duplicates
+
+    rows = [
+        {"iclow_id": 10, "bcode": "03052152", "ordered": "N", "qty": 10.0},
+        {"iclow_id": 11, "bcode": "01011980", "ordered": "N", "qty": 2.0},
+    ]
+    visible = without_incoming_duplicates(rows, {"03052152": 5.0})
+    assert [row["bcode"] for row in visible] == ["03052152", "01011980"]
 
 
 def test_without_held_rows_still_filters_incoming_when_supabase_fails(monkeypatch):
     from src.hq_po import suggest
 
     rows = [
-        {"iclow_id": 267654, "bcode": "03052152", "ordered": "N", "docno": ""},
-        {"iclow_id": 9, "bcode": "01011980", "ordered": "N", "docno": ""},
+        {"iclow_id": 267654, "bcode": "03052152", "ordered": "N", "docno": "", "qty": 5.0},
+        {"iclow_id": 9, "bcode": "01011980", "ordered": "N", "docno": "", "qty": 1.0},
     ]
 
     def boom(*_a, **_k):
