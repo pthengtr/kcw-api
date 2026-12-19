@@ -102,13 +102,24 @@ def insight_only_payload(*, force: bool = False) -> dict[str, Any]:
     return build_insight_only(force=force)
 
 
-def preflight_confirm_lines(lines: list[dict[str, Any]]) -> dict[str, Any]:
-    """Re-read live stock + ค้างรับ and recompute AI qty before the staff confirms.
+def _preflight_source(raw: dict[str, Any]) -> str:
+    """Classify the confirm line so preflight uses the right order rules."""
+    source = str(raw.get("source") or "").strip().lower()
+    if source in ("insight", "iclow", "catalog", "peer", "history"):
+        return source
+    if raw.get("iclow_id") not in (None, "", 0, "0"):
+        return "iclow"
+    return "catalog"
 
-    Returns one row per requested line with ``changed`` when the recommended
-    order qty no longer matches what is on the sheet (stock moved / PO arrived).
+
+def preflight_confirm_lines(lines: list[dict[str, Any]]) -> dict[str, Any]:
+    """Re-read live stock + ค้างรับ before the staff confirms.
+
+    Rules differ by line source so AI criteria are not forced onto L/O waits
+    or manual adds. Missing / stale AI policy is never treated as stock covered.
     """
     from src.hq_po.stock import fetch_dual_stock, refresh_qtyoh2
+    from src.transfer.insight import is_fresh
 
     requested: list[dict[str, Any]] = []
     codes: list[str] = []
@@ -129,7 +140,15 @@ def preflight_confirm_lines(lines: list[dict[str, Any]]) -> dict[str, Any]:
             qty = float(raw.get("qty") or 0)
         except (TypeError, ValueError):
             qty = 0.0
-        requested.append({"bcode": bcode, "qty": qty, "iclow_id": raw.get("iclow_id")})
+        source = _preflight_source(raw)
+        requested.append(
+            {
+                "bcode": bcode,
+                "qty": qty,
+                "iclow_id": raw.get("iclow_id"),
+                "source": source,
+            }
+        )
         if bcode not in seen:
             seen.add(bcode)
             codes.append(bcode)
@@ -149,45 +168,70 @@ def preflight_confirm_lines(lines: list[dict[str, Any]]) -> dict[str, Any]:
             "stock_ok": False,
             "message": "อ่านสต็อกไม่สำเร็จ — ตรวจ PARTS9 ก่อนยืนยันสั่งซื้อ",
         }
-    policies = load_insight_policies_for(codes) if codes else {}
+    ai_codes = sorted(
+        {row["bcode"] for row in requested if row["source"] == "insight"}
+    )
+    policies = load_insight_policies_for(ai_codes) if ai_codes else {}
     items: list[dict[str, Any]] = []
     for row in requested:
         bcode = row["bcode"]
         asked = float(row["qty"] or 0)
+        source = row["source"]
         hq_meta = hq.get(bcode) or {}
         syp_meta = syp.get(bcode) or {}
         hq_qty = float(hq_meta.get("qtyoh2") or 0)
         syp_qty = float(syp_meta.get("qtyoh2") or 0)
         held = float(incoming.get(bcode) or 0)
         company = hq_qty + syp_qty
-        policy = policies.get(bcode)
-        mtp = hq_meta.get("mtp2") or syp_meta.get("mtp2")
+        try:
+            L = float(hq_meta.get("qtymin") or 0)
+        except (TypeError, ValueError):
+            L = 0.0
         advice = None
-        if policy:
-            advice = ai_recommendation(
-                policy,
-                live_company=company,
-                mtp2=float(mtp) if mtp not in (None, "") else None,
-                incoming=held,
-            )
-        recommend = float(advice["ai_qty"]) if advice else 0.0
+        recommend: float | None = None
         reasons: list[str] = []
-        if advice is None and asked > 0:
-            reasons.append("stock_covered")
-        elif recommend > 0 and abs(recommend - asked) > 1e-6:
-            reasons.append("recommend_changed")
-        elif recommend <= 0 and asked > 0:
-            reasons.append("stock_covered")
-        if held > 0:
-            reasons.append("has_incoming")
+
+        if source == "insight":
+            policy = policies.get(bcode)
+            policy_live = bool(policy) and is_fresh(policy.get("generated_at"))
+            if policy_live:
+                mtp = hq_meta.get("mtp2") or syp_meta.get("mtp2")
+                advice = ai_recommendation(
+                    policy,
+                    live_company=company,
+                    mtp2=float(mtp) if mtp not in (None, "") else None,
+                    incoming=held,
+                )
+                if advice:
+                    recommend = float(advice["ai_qty"])
+                    if asked > 0 and abs(recommend - asked) > 1e-6:
+                        reasons.append("recommend_changed")
+                elif asked > 0:
+                    reasons.append("stock_covered")
+            if held > 0:
+                reasons.append("has_incoming")
+        elif source in ("catalog", "peer", "history"):
+            # Manual add: show live stock, warn only on duplicate-risk ค้างรับ.
+            if held > 0:
+                reasons.append("has_incoming")
+        else:
+            # รอสั่งปกติ (iclow): HQ ≤ L still qualifies — warn only when HQ > L
+            # or an open ค้างรับ could cause a duplicate order.
+            if L > 0 and hq_qty > L:
+                reasons.append("above_l")
+            if held > 0:
+                reasons.append("has_incoming")
+
         items.append(
             {
                 "bcode": bcode,
                 "iclow_id": row.get("iclow_id"),
+                "source": source,
                 "requested_qty": asked,
-                "recommend_qty": recommend if recommend > 0 else None,
+                "recommend_qty": recommend if recommend and recommend > 0 else None,
                 "hq_qtyoh2": hq_qty,
                 "syp_qtyoh2": syp_qty,
+                "hq_qtymin": L if L > 0 else None,
                 "company_qtyoh2": company,
                 "incoming_qty": held,
                 "reason": (advice or {}).get("reason") if advice else "",

@@ -1544,7 +1544,7 @@ def test_preflight_confirm_flags_recommend_change(monkeypatch):
     monkeypatch.setattr(
         "src.hq_po.stock.fetch_dual_stock",
         lambda _codes, refresh=False: (
-            {"30051110": {"qtyoh2": 10, "mtp2": 1}},
+            {"30051110": {"qtyoh2": 10, "qtymin": 3, "mtp2": 1}},
             {"30051110": {"qtyoh2": 1, "mtp2": 1}},
             True,
         ),
@@ -1563,16 +1563,163 @@ def test_preflight_confirm_flags_recommend_change(monkeypatch):
         },
     )
     payload = service.preflight_confirm_lines(
-        [{"bcode": "30051110", "qty": 11}]
+        [{"bcode": "30051110", "qty": 11, "source": "insight"}]
     )
     assert payload["stock_ok"] is True
     item = payload["items"][0]
     assert item["bcode"] == "30051110"
+    assert item["source"] == "insight"
     assert item["hq_qtyoh2"] == 10
     assert item["syp_qtyoh2"] == 1
     assert item["changed"] is True
     assert "recommend_changed" in item["change_reasons"]
     assert item["recommend_qty"] == 3.0
+
+
+def test_preflight_iclow_does_not_use_ai_or_warn_at_L(monkeypatch):
+    """รอสั่งปกติ: HQ ≤ L stays eligible; stale/missing AI is not stock_covered."""
+    from src.hq_po import service
+
+    stock = {
+        "08022870": {"qtyoh2": 2, "qtymin": 2, "mtp2": 1},
+        "13010021": {"qtyoh2": 2, "qtymin": 2, "mtp2": 1},
+        "13050642": {"qtyoh2": 2, "qtymin": 2, "mtp2": 1},
+        "13052548": {"qtyoh2": 0, "qtymin": 1, "mtp2": 1},
+        "13052116": {"qtyoh2": 1, "qtymin": 1, "mtp2": 1},
+    }
+    syp = {code: {"qtyoh2": 3 if code != "13052116" else 1, "mtp2": 1} for code in stock}
+    loaded: list[list[str]] = []
+
+    monkeypatch.setattr("src.hq_po.stock.refresh_qtyoh2", lambda _codes: None)
+    monkeypatch.setattr(service, "fetch_incoming_qty", lambda: {})
+    monkeypatch.setattr(
+        "src.hq_po.stock.fetch_dual_stock",
+        lambda codes, refresh=False: (
+            {c: stock[c] for c in codes},
+            {c: syp[c] for c in codes},
+            True,
+        ),
+    )
+
+    def load_policies(codes):
+        loaded.append(list(codes))
+        raise AssertionError("iclow preflight must not load AI policies")
+
+    monkeypatch.setattr(service, "load_insight_policies_for", load_policies)
+
+    payload = service.preflight_confirm_lines(
+        [
+            {"bcode": "08022870", "qty": 2, "source": "iclow", "iclow_id": 1},
+            {"bcode": "13010021", "qty": 4, "source": "iclow", "iclow_id": 2},
+            {"bcode": "13050642", "qty": 4, "source": "iclow", "iclow_id": 3},
+            {"bcode": "13052548", "qty": 3, "source": "iclow", "iclow_id": 4},
+            {"bcode": "13052116", "qty": 4, "source": "iclow", "iclow_id": 5},
+        ]
+    )
+    assert payload["stock_ok"] is True
+    assert loaded == []
+    by_code = {item["bcode"]: item for item in payload["items"]}
+    for code in stock:
+        item = by_code[code]
+        assert item["changed"] is False
+        assert item["change_reasons"] == []
+        assert item["recommend_qty"] is None
+        assert "stock_covered" not in item["change_reasons"]
+
+
+def test_preflight_iclow_warns_only_when_hq_above_L_or_incoming(monkeypatch):
+    from src.hq_po import service
+
+    monkeypatch.setattr("src.hq_po.stock.refresh_qtyoh2", lambda _codes: None)
+    monkeypatch.setattr(service, "fetch_incoming_qty", lambda: {"A1": 5.0})
+    monkeypatch.setattr(
+        "src.hq_po.stock.fetch_dual_stock",
+        lambda _codes, refresh=False: (
+            {
+                "A1": {"qtyoh2": 4, "qtymin": 2, "mtp2": 1},
+                "B1": {"qtyoh2": 2, "qtymin": 2, "mtp2": 1},
+            },
+            {"A1": {"qtyoh2": 0, "mtp2": 1}, "B1": {"qtyoh2": 0, "mtp2": 1}},
+            True,
+        ),
+    )
+    monkeypatch.setattr(service, "load_insight_policies_for", lambda _codes: {})
+
+    payload = service.preflight_confirm_lines(
+        [
+            {"bcode": "A1", "qty": 2, "source": "iclow"},
+            {"bcode": "B1", "qty": 2, "source": "iclow"},
+        ]
+    )
+    by_code = {item["bcode"]: item for item in payload["items"]}
+    assert by_code["A1"]["changed"] is True
+    assert set(by_code["A1"]["change_reasons"]) == {"above_l", "has_incoming"}
+    assert by_code["B1"]["changed"] is False
+    assert by_code["B1"]["change_reasons"] == []
+
+
+def test_preflight_stale_ai_policy_is_not_stock_covered(monkeypatch):
+    from src.hq_po import service
+
+    monkeypatch.setattr("src.hq_po.stock.refresh_qtyoh2", lambda _codes: None)
+    monkeypatch.setattr(service, "fetch_incoming_qty", lambda: {})
+    monkeypatch.setattr(
+        "src.hq_po.stock.fetch_dual_stock",
+        lambda _codes, refresh=False: (
+            {"13052548": {"qtyoh2": 0, "qtymin": 1, "mtp2": 1}},
+            {"13052548": {"qtyoh2": 3, "mtp2": 1}},
+            True,
+        ),
+    )
+    monkeypatch.setattr(
+        service,
+        "load_insight_policies_for",
+        lambda _codes: {
+            "13052548": {
+                "bcode": "13052548",
+                "safe_holding_qty": 1.0,
+                "suggested_order_qty": 1,
+                "dead_stock": "no",
+                "generated_at": "2026-11-19T10:00:00+07:00",
+            }
+        },
+    )
+    payload = service.preflight_confirm_lines(
+        [{"bcode": "13052548", "qty": 3, "source": "insight"}]
+    )
+    item = payload["items"][0]
+    assert item["changed"] is False
+    assert item["change_reasons"] == []
+    assert item["recommend_qty"] is None
+
+
+def test_preflight_manual_add_ignores_ai(monkeypatch):
+    from src.hq_po import service
+
+    loaded: list[list[str]] = []
+    monkeypatch.setattr("src.hq_po.stock.refresh_qtyoh2", lambda _codes: None)
+    monkeypatch.setattr(service, "fetch_incoming_qty", lambda: {})
+    monkeypatch.setattr(
+        "src.hq_po.stock.fetch_dual_stock",
+        lambda _codes, refresh=False: (
+            {"X1": {"qtyoh2": 20, "qtymin": 1, "mtp2": 1}},
+            {"X1": {"qtyoh2": 0, "mtp2": 1}},
+            True,
+        ),
+    )
+
+    def load_policies(codes):
+        loaded.append(list(codes))
+        return {}
+
+    monkeypatch.setattr(service, "load_insight_policies_for", load_policies)
+    payload = service.preflight_confirm_lines(
+        [{"bcode": "X1", "qty": 5, "source": "catalog"}]
+    )
+    assert loaded == []
+    item = payload["items"][0]
+    assert item["changed"] is False
+    assert item["change_reasons"] == []
 
 
 def test_confirm_stamps_iclow_before_supabase_order(monkeypatch):
@@ -2208,8 +2355,9 @@ def test_page_confirms_before_removing_a_waiting_line():
     assert "data-cancel-waiting" in html
     assert "cancelWaiting" in html
     assert '+ "/cancel"' in html
-    assert "HQ ถึง L แล้ว" in html
+    assert "HQ เกิน L" in html
     assert "stockRecovered" in html
+    assert "hq > L" in html
     assert "/hq-po/api/waiting/" in html
     assert 'row.source === "iclow"' in html
     assert "ต้องเลือกเจ้าหนี้" in html
@@ -2236,7 +2384,7 @@ def test_page_confirms_before_removing_a_waiting_line():
     assert "data-l=" in html.split("function lowStockEdit", 1)[1].split("function stockRecovered", 1)[0]
     assert "data-l=" not in html.split("function lowStockLabel", 1)[1].split("function lowStockEdit", 1)[0]
     assert "data-l=" not in html.split("function stockCellHtml", 1)[1].split("function lineHtml", 1)[0]
-    assert "HQ ถึง L แล้ว" in html.split("function stockCellHtml", 1)[1].split("function lineHtml", 1)[0]
+    assert "HQ เกิน L" in html.split("function stockCellHtml", 1)[1].split("function lineHtml", 1)[0]
     assert "data-catalog-l" in html
     assert "qtymin" in html
     assert "ต้องมากกว่า 0" in html
@@ -2264,6 +2412,9 @@ def test_page_autosaves_waiting_drafts():
     assert "warnStaleDrafts" in html
     assert "warnConfirmStock" in html
     assert "/hq-po/api/orders/preflight" in html
+    assert "source: row.source" in html.split("function warnConfirmStock", 1)[1].split("async function confirmRows", 1)[0]
+    assert "above_l" in html
+    assert "HQ เกิน L" in html.split("function preflightReasonLabel", 1)[1].split("async function warnConfirmStock", 1)[0]
     assert "softReloadStock" in html
     assert "armStockWatch" in html
     assert "staleFlagLabel" in html
