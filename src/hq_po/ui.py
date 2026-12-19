@@ -1335,7 +1335,8 @@ function lowStockEdit(row){
 function stockRecovered(row){
   const hq = Number(row.hq_qtyoh2);
   const L = Number(row.hq_qtymin);
-  return Number.isFinite(hq) && Number.isFinite(L) && L > 0 && hq >= L;
+  // HQ ≤ L still qualifies for รอสั่ง — only flag when HQ is above L.
+  return Number.isFinite(hq) && Number.isFinite(L) && L > 0 && hq > L;
 }
 function stockLineHtml(row){
   const bits = [];
@@ -1350,7 +1351,7 @@ function stockLineHtml(row){
   }
   const low = lowStockLabel(row);
   if(low) bits.push(low);
-  if(stockRecovered(row)) bits.push(`<span class="stock-ok">HQ ถึง L แล้ว</span>`);
+  if(stockRecovered(row)) bits.push(`<span class="stock-ok">HQ เกิน L</span>`);
   if(!bits.length) return "";
   return `<div class="meta stock-row">${bits.join("")}</div>`;
 }
@@ -1372,7 +1373,7 @@ function stockCellHtml(row){
   }
   const low = lowStockLabel(row);
   if(low) bits.push(`<div class="meta stock-row">${low}</div>`);
-  if(stockRecovered(row)) bits.push(`<div class="meta stock-ok">HQ ถึง L แล้ว</div>`);
+  if(stockRecovered(row)) bits.push(`<div class="meta stock-ok">HQ เกิน L</div>`);
   if(!bits.length) return `<div class="col-stock"><span class="meta">—</span></div>`;
   return `<div class="col-stock">${bits.join("")}</div>`;
 }
@@ -1813,6 +1814,7 @@ function preflightReasonLabel(code){
   if(code === "recommend_changed") return "จำนวนแนะนำเปลี่ยน";
   if(code === "stock_covered") return "สต็อก/ค้างรับครบแล้ว ไม่ต้องสั่ง";
   if(code === "has_incoming") return "มีค้างรับ";
+  if(code === "above_l") return "HQ เกิน L";
   return code || "ข้อมูลเปลี่ยน";
 }
 async function warnConfirmStock(rows){
@@ -1823,6 +1825,7 @@ async function warnConfirmStock(rows){
       bcode: row.bcode || "",
       iclow_id: row.iclow_id || null,
       qty: orderQty(row),
+      source: row.source || (row.iclow_id ? "iclow" : "catalog"),
     });
   }
   if(!payload.length) return true;
@@ -1846,13 +1849,21 @@ async function warnConfirmStock(rows){
   const changed = (data.items || []).filter(item => item && item.changed);
   if(!changed.length) return true;
   const lines = changed.map(item => {
-    const bits = (item.change_reasons || []).map(preflightReasonLabel).filter(Boolean);
-    const live = `HQ ${qtyText(item.hq_qtyoh2)} / SYP ${qtyText(item.syp_qtyoh2)}` +
+    const reasons = item.change_reasons || [];
+    const bits = reasons.map(preflightReasonLabel).filter(Boolean);
+    const live = `HQ ${qtyText(item.hq_qtyoh2)}` +
+      (item.hq_qtymin != null ? ` / L ${qtyText(item.hq_qtymin)}` : "") +
+      ` · SYP ${qtyText(item.syp_qtyoh2)}` +
       (Number(item.incoming_qty) > 0 ? ` · ค้างรับ ${qtyText(item.incoming_qty)}` : "");
-    const rec = item.recommend_qty != null ? `แนะนำใหม่ ${qtyText(item.recommend_qty)}` : "ไม่แนะนำสั่งแล้ว";
-    return `${item.bcode}: สั่ง ${qtyText(item.requested_qty)} → ${rec} (${live})${bits.length ? " — " + bits.join(" · ") : ""}`;
+    let rec = "";
+    if(item.recommend_qty != null) rec = `แนะนำใหม่ ${qtyText(item.recommend_qty)}`;
+    else if(reasons.includes("stock_covered")) rec = "ไม่แนะนำสั่งแล้ว";
+    const head = rec
+      ? `${item.bcode}: สั่ง ${qtyText(item.requested_qty)} → ${rec}`
+      : `${item.bcode}: สั่ง ${qtyText(item.requested_qty)}`;
+    return `${head} (${live})${bits.length ? " — " + bits.join(" · ") : ""}`;
   });
-  return confirm("สต็อกหรือยอดค้างรับเปลี่ยนแล้ว จำนวนแนะนำไม่ตรงกับที่เลือก:\n" + lines.join("\n") + "\n\nยืนยันสั่งซื้อต่อหรือไม่?");
+  return confirm("สต็อกหรือยอดค้างรับเปลี่ยนแล้ว:\n" + lines.join("\n") + "\n\nยืนยันสั่งซื้อต่อหรือไม่?");
 }
 async function confirmRows(rows){
   if(state.busy) return;
