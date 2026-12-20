@@ -8,7 +8,8 @@ from src.counter_sale.books import get_book, list_books
 from src.counter_sale.calc import bill_totals, calc_cart
 from src.counter_sale.docno import format_nonvat_billno, format_vat_billno
 from src.counter_sale.margin import evaluate_line_margin
-from src.counter_sale.pricing import resolve_unit_price
+from src.counter_sale.pricing import list_set_price_tiers, resolve_unit_price
+from src.counter_sale.service import scrub_unauthorized_price_overrides
 from src.counter_sale.ui_cash import page as cash_page
 from src.counter_sale.ui_credit import page as credit_page
 
@@ -61,6 +62,40 @@ def test_override_wins():
     prices = {"PRICE1": 100}
     p, _, src = resolve_unit_price(prices, atprice=1, override=77)
     assert float(p) == 77 and src == "override"
+
+
+def test_list_set_price_tiers_skips_empty():
+    prices = {"PRICE1": 100, "PRICE2": 0, "PRICE3": None, "PRICE4": 80, "PRICE5": ""}
+    tiers = list_set_price_tiers(prices)
+    assert [(t, float(p)) for t, p in tiers] == [(1, 100.0), (4, 80.0)]
+
+
+def test_line_atprice_overrides_cart_default():
+    """Staff-picked PRICE tier on a line wins over cart ATPRICE; VAT still strips."""
+    lines = [
+        {
+            "line_id": "L0",
+            "bcode": "A",
+            "qty": 1,
+            "atprice": 3,
+            "prices": {"PRICE1": 107, "PRICE2": 96.3, "PRICE3": 85.6},
+            "isvat": "Y",
+            "costlast": 1,
+        }
+    ]
+    cart = calc_cart(lines, vat_mode="vat", atprice=1)
+    assert cart["lines"][0]["price_tier"] == 3
+    assert cart["lines"][0]["price"] == 80.0  # 85.6 / 1.07
+    assert cart["lines"][0]["price_source"] == "price3"
+
+
+def test_scrub_unauthorized_price_overrides():
+    lines = [{"bcode": "A", "price": 50, "atprice": 2, "prices": {"PRICE1": 100}}]
+    scrubbed = scrub_unauthorized_price_overrides(lines, allow_override=False)
+    assert scrubbed[0]["price"] is None
+    assert scrubbed[0]["atprice"] == 2
+    kept = scrub_unauthorized_price_overrides(lines, allow_override=True)
+    assert kept[0]["price"] == 50
 
 
 def test_margin_below_cost_hard_flag():
@@ -245,6 +280,10 @@ def test_cash_ui_renders():
     assert "รวม VAT" not in html
     assert "แยก VAT" not in html
     assert "สร้างรายการรอ" in html or "สต็อกไม่พอ" in html or "api/holds" in html
+    assert "เลือกระดับราคา" in html
+    assert "price-btn" in html
+    assert 'data-act="price"' in html
+    assert "priceTiersFrom" in html
 
 
 def test_credit_ui_renders():
@@ -252,3 +291,5 @@ def test_credit_ui_renders():
     assert "ขายเชื่อ" in html
     assert 'value="vat"' in html
     assert "รวม VAT" not in html
+    assert "เลือกระดับราคา" in html
+    assert "price-btn" in html

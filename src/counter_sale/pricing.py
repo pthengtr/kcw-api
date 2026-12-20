@@ -27,6 +27,22 @@ def _slot(prices: dict[str, Any], key: str) -> Decimal | None:
     return val
 
 
+def list_set_price_tiers(
+    prices: dict[str, Any] | None,
+    *,
+    use_pack: bool = False,
+) -> list[tuple[int, Decimal]]:
+    """Return [(tier, amount), ...] for PRICE1–5 (or PRICEM) slots that are set (>0)."""
+    bag = prices or {}
+    prefix = "PRICEM" if use_pack else "PRICE"
+    out: list[tuple[int, Decimal]] = []
+    for t in range(1, 6):
+        hit = _slot(bag, f"{prefix}{t}")
+        if hit is not None:
+            out.append((t, hit))
+    return out
+
+
 def resolve_unit_price(
     prices: dict[str, Any] | None,
     *,

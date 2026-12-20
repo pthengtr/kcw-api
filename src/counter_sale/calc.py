@@ -135,9 +135,17 @@ def calc_cart(
         prices = raw.get("prices") or {}
         use_pack = bool(raw.get("use_pack"))
         isvat = line_is_vat(raw)
+        # Per-line tier (staff picked PRICE1–5) wins over cart default ATPRICE.
+        line_tier = raw.get("atprice")
+        try:
+            line_atprice = int(line_tier) if line_tier is not None and str(line_tier).strip() != "" else int(atprice or 1)
+        except (TypeError, ValueError):
+            line_atprice = int(atprice or 1)
+        if line_atprice < 1 or line_atprice > 5:
+            line_atprice = int(atprice or 1) if 1 <= int(atprice or 1) <= 5 else 1
         gross, price_tier, price_source = resolve_unit_price(
             prices,
-            atprice=atprice,
+            atprice=line_atprice,
             override=override,
             use_pack=use_pack,
         )
