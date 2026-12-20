@@ -313,6 +313,11 @@ def test_cash_ui_renders():
     assert "unitPriceBtnHtml" in html
     assert "billTotalsSheetHtml" in html
     assert "fillBillTotals" in html
+    assert 'id="prodPick"' in html
+    assert "product?q=" in html
+    assert "เบอร์แท้" in html
+    assert "เบอร์โรงงาน" in html
+    assert "prodHitMeta" in html
 
 
 def test_credit_ui_renders():
@@ -328,6 +333,48 @@ def test_credit_ui_renders():
     assert "VAT 7%" in html
     assert "unitPriceBtnHtml" in html
     assert "billTotalsSheetHtml" in html
+    assert 'id="prodPick"' in html
+    assert "product?q=" in html
+    assert "เบอร์แท้" in html
+    assert "เบอร์โรงงาน" in html
+    assert "prodHitMeta" in html
+
+
+def test_search_products_matches_mcode(monkeypatch):
+    """POS product search covers BCODE/DESCR/PCODE/MCODE via existing api/product?q=."""
+    from src.counter_sale import parts9 as p9
+
+    captured: dict = {}
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, sql, params=None):
+            captured["sql"] = str(sql)
+            captured["params"] = params or {}
+
+            class _R:
+                def __iter__(self):
+                    return iter([])
+
+            return _R()
+
+    class _Eng:
+        def connect(self):
+            return _Conn()
+
+    monkeypatch.setattr(p9, "lookup_product", lambda *_a, **_k: None)
+    monkeypatch.setattr(p9, "get_site_engine", lambda _site: _Eng())
+    assert p9.search_products("HQ", "OEM-99") == []
+    sql = captured["sql"].upper()
+    assert "MCODE" in sql
+    assert "PCODE" in sql
+    assert "DESCR" in sql
+    assert captured["params"]["pat"] == "%OEM-99%"
 
 
 def test_normalize_ui_strips_star_for_compare():

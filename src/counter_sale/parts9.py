@@ -121,6 +121,8 @@ def lookup_product(branch: str, bcode: str) -> dict[str, Any] | None:
         SELECT TOP 1
           LTRIM(RTRIM(BCODE)) AS bcode,
           LTRIM(RTRIM(DESCR)) AS descr,
+          LTRIM(RTRIM(COALESCE(PCODE, ''))) AS pcode,
+          LTRIM(RTRIM(COALESCE(MCODE, ''))) AS mcode,
           LTRIM(RTRIM(COALESCE(UI1, N'หน่วย'))) AS ui1,
           LTRIM(RTRIM(COALESCE(UI2, ''))) AS ui2,
           TRY_CAST(MTP2 AS float) AS mtp2,
@@ -167,6 +169,8 @@ def lookup_product(branch: str, bcode: str) -> dict[str, Any] | None:
     return {
         "bcode": str(row.get("bcode") or code).strip(),
         "descr": str(row.get("descr") or "").strip(),
+        "pcode": str(row.get("pcode") or "").strip(),
+        "mcode": str(row.get("mcode") or "").strip(),
         "ui": str(row.get("ui1") or "หน่วย").strip(),
         "ui1": str(row.get("ui1") or "หน่วย").strip(),
         "ui2": str(row.get("ui2") or "").strip(),
@@ -202,6 +206,7 @@ def search_products(branch: str, q: str, *, limit: int = 20) -> list[dict[str, A
             LTRIM(RTRIM(BCODE)) LIKE :pat
             OR DESCR LIKE :pat
             OR LTRIM(RTRIM(COALESCE(PCODE, ''))) LIKE :pat
+            OR LTRIM(RTRIM(COALESCE(MCODE, ''))) LIKE :pat
           )
         ORDER BY BCODE
         """

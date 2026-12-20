@@ -41,6 +41,9 @@ button.ok{background:var(--green)}
 button.danger{background:#fff;color:var(--bad);border:1px solid #fda29b}
 button:disabled{opacity:.55;cursor:default}
 .scan{width:100%;font-size:16px;min-height:48px;font-weight:600}
+.hits{display:grid;gap:6px;margin-top:8px;max-height:40vh;overflow:auto}
+.hits button{text-align:left;background:#fff;color:var(--text);border:1px solid var(--line);font-weight:500}
+.hits button .s{display:block;font-size:12px;color:var(--muted);font-weight:400}
 .meta{color:var(--muted);font-size:12px}
 .err{color:var(--bad);font-size:13px}
 .ok{color:var(--green)}
@@ -286,6 +289,19 @@ function stockNeed(L){
   const qty = Number(L && L.qty) || 0;
   const mtp = Number(L && L.mtp) > 0 ? Number(L.mtp) : mtpForUi(L, L && L.ui);
   return qty * (mtp || 1);
+}
+/** Secondary line for product search hits (BCODE · เบอร์แท้ · เบอร์โรงงาน · stock). */
+function prodHitMeta(p){
+  const bits = [];
+  const code = String((p && p.bcode) || "").trim();
+  if (code) bits.push(code);
+  const pcode = String((p && p.pcode) || "").trim();
+  const mcode = String((p && p.mcode) || "").trim();
+  if (pcode) bits.push("แท้ "+pcode);
+  if (mcode) bits.push("โรงงาน "+mcode);
+  const oh = Number(p && p.qtyoh2);
+  if (Number.isFinite(oh)) bits.push("คงเหลือ "+oh);
+  return bits.join(" · ");
 }
 """
 
