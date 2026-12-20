@@ -132,6 +132,8 @@ def post_payload(
                 "bcode": L["bcode"],
                 "qty": L["qty"],
                 "price": L["price"],
+                # Authoritative line net from calc (may ≠ qty×2-dp price after Ex-VAT strip).
+                "amount": L["amount"],
                 "detail": L.get("detail"),
                 "ui": L.get("ui"),
                 "remark": L.get("remark"),
