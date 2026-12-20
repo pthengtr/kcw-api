@@ -18,12 +18,28 @@ from src.counter_sale.ui_credit import page as credit_page
 from src.counter_sale.ui_special import page as special_page
 from src.counter_sale.ui_special_products import page as special_products_page
 from src.online_sale.net import is_private_lan
-from src.staff_shell.auth import identity_from_staff_cookie_for_app
+from src.staff_shell.auth import STAFF_COOKIE, identity_from_staff_cookie_for_app
 from src.staff_shell.wiring import entry_source, shell_page, stamp_staff_session, wire_shell
 from src.stock_check.auth import TokenError, mint_access_token, verify_access_token
 from src.stock_check.net import is_tailscale_cg_nat
 
 router = APIRouter(tags=["kcw-counter-sale"])
+
+_SERVICE_PREFIXES = (
+    ("sale-cash", "/sale-cash"),
+    ("sale-credit", "/sale-credit"),
+    ("sale-special", "/sale-special"),
+    ("sale-backorder", "/sale-backorder"),
+)
+
+
+def _service_for_path(path: str) -> tuple[str, str]:
+    """Return (service_id, path_prefix) for a counter-sale URL path."""
+    p = path or ""
+    for service_id, prefix in _SERVICE_PREFIXES:
+        if p == prefix or p.startswith(prefix + "/") or p.startswith(prefix + "?"):
+            return service_id, prefix
+    return "sale-cash", "/sale-cash"
 
 
 class CalcBody(BaseModel):
@@ -189,7 +205,15 @@ def _write_enabled() -> bool:
     return bool(_settings().counter_sale_write_enabled)
 
 
-def _set_session(resp, identity, *, request: Request | None = None, has_entry_token: bool = False):
+def _set_session(
+    resp,
+    identity,
+    *,
+    request: Request | None = None,
+    has_entry_token: bool = False,
+    service_id: str = "sale-cash",
+    path_prefix: str = "/sale-cash",
+):
     settings = _settings()
     ttl = max(settings.stock_check_token_ttl_seconds, 86400)
     token = mint_access_token(
@@ -206,29 +230,51 @@ def _set_session(resp, identity, *, request: Request | None = None, has_entry_to
         httponly=True,
         samesite="lax",
         max_age=ttl,
+        path="/",
     )
-    stamp_staff_session(resp, identity, secret=settings.token_secret, ttl_seconds=ttl)
-    if request is not None and has_entry_token:
-        wire_shell(resp, request)
+    had_staff = bool(request and request.cookies.get(STAFF_COOKIE)) if request else False
+    source, log_open = entry_source(had_staff_cookie=had_staff, has_entry_token=has_entry_token)
+    stamp_staff_session(
+        resp,
+        identity,
+        secret=settings.token_secret,
+        ttl_seconds=ttl,
+        service_id=service_id,
+        source=source,
+        path=f"{path_prefix}/",
+        log_open=log_open,
+    )
+
+
+def _actor(identity) -> str:
+    name = (getattr(identity, "display_name", None) or getattr(identity, "line_user_id", None) or "").strip()
+    return name[:80] or "unknown"
 
 
 def _html_page(request: Request, html: str, identity):
     settings = _settings()
+    service_id, path_prefix = _service_for_path(request.url.path)
     body = shell_page(
         html,
-        request=request,
-        identity=identity,
-        secret=settings.token_secret,
-        source=entry_source(request),
+        service_id=service_id,
+        api_base=f"{path_prefix}/_shell",
+        user_name=_actor(identity),
+        branch=_branch(identity),
     )
     resp = HTMLResponse(body)
     _set_session(
         resp,
         identity,
         request=request,
-        has_entry_token=bool(request.query_params.get("t")),
+        has_entry_token=bool((request.query_params.get("t") or "").strip()),
+        service_id=service_id,
+        path_prefix=path_prefix,
     )
     return resp
+
+
+def _shell_identity(request: Request):
+    return _identity(request)
 
 
 def _err(exc: Exception) -> JSONResponse:
@@ -547,3 +593,19 @@ def backorder_waiting_count(request: Request, bcode: str = ""):
         "bcode": bcode,
         "count": db.open_hold_count_for_bcode(bcode, branch=_branch(ident)),
     }
+
+
+# Staff launcher shell under each sale prefix (shared app cookie).
+for _service_id, _prefix in _SERVICE_PREFIXES:
+    _shell_router = APIRouter(prefix=_prefix)
+    wire_shell(
+        _shell_router,
+        current_service_id=_service_id,
+        session_cookie=SESSION_COOKIE,
+        session_cookie_path="/",
+        get_secret=lambda: _settings().token_secret,
+        get_ttl=lambda: max(_settings().stock_check_token_ttl_seconds, 86400),
+        get_site=lambda: (_settings().branch or "HQ").upper(),
+        get_app_identity=_shell_identity,
+    )
+    router.include_router(_shell_router)
