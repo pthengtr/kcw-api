@@ -313,11 +313,13 @@ def test_cash_ui_renders():
     assert "unitPriceBtnHtml" in html
     assert "billTotalsSheetHtml" in html
     assert "fillBillTotals" in html
-    assert 'id="prodPick"' in html
+    assert 'id="btnProdSearch"' in html
+    assert 'id="prodSearchSheet"' in html
+    assert "สแกน / รหัสสินค้า แล้ว Enter" in html
     assert "product?q=" in html
+    assert "prodSearchHitHtml" in html
     assert "เบอร์แท้" in html
     assert "เบอร์โรงงาน" in html
-    assert "prodHitMeta" in html
 
 
 def test_credit_ui_renders():
@@ -333,48 +335,67 @@ def test_credit_ui_renders():
     assert "VAT 7%" in html
     assert "unitPriceBtnHtml" in html
     assert "billTotalsSheetHtml" in html
-    assert 'id="prodPick"' in html
+    assert 'id="btnProdSearch"' in html
+    assert 'id="prodSearchSheet"' in html
+    assert "สแกน / รหัสสินค้า แล้ว Enter" in html
     assert "product?q=" in html
+    assert "prodSearchHitHtml" in html
     assert "เบอร์แท้" in html
     assert "เบอร์โรงงาน" in html
-    assert "prodHitMeta" in html
 
 
-def test_search_products_matches_mcode(monkeypatch):
-    """POS product search covers BCODE/DESCR/PCODE/MCODE via existing api/product?q=."""
+def test_search_products_reuses_parts9_explorer(monkeypatch):
+    """POS product?q= delegates to PARTS9 explorer search (tokenized Fb 135 etc.)."""
     from src.counter_sale import parts9 as p9
 
     captured: dict = {}
 
-    class _Conn:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def execute(self, sql, params=None):
-            captured["sql"] = str(sql)
-            captured["params"] = params or {}
-
-            class _R:
-                def __iter__(self):
-                    return iter([])
-
-            return _R()
-
-    class _Eng:
-        def connect(self):
-            return _Conn()
+    def fake_explorer(raw, *, site, include_skip=False, shop_only=True, limit=50, **_kw):
+        captured["raw"] = raw
+        captured["site"] = site
+        captured["shop_only"] = shop_only
+        captured["include_skip"] = include_skip
+        captured["limit"] = limit
+        return (
+            [
+                {
+                    "bcode": "02050135",
+                    "descr": "FILTER FB135",
+                    "pcode": "FB135",
+                    "mcode": "FB-135",
+                    "brand": "FB",
+                    "model": "135",
+                    "location": "A-1",
+                    "location1": "A-1",
+                    "location2": "",
+                    "ui1": "ชิ้น",
+                    "ui2": "",
+                    "mtp2": 1,
+                    "qtyoh2": 12,
+                    "prices": {"PRICE1": 100.0, "PRICE2": 90.0},
+                }
+            ],
+            None,
+        )
 
     monkeypatch.setattr(p9, "lookup_product", lambda *_a, **_k: None)
-    monkeypatch.setattr(p9, "get_site_engine", lambda _site: _Eng())
-    assert p9.search_products("HQ", "OEM-99") == []
-    sql = captured["sql"].upper()
-    assert "MCODE" in sql
-    assert "PCODE" in sql
-    assert "DESCR" in sql
-    assert captured["params"]["pat"] == "%OEM-99%"
+    monkeypatch.setattr(
+        "src.parts9_explorer.search.search_products",
+        fake_explorer,
+    )
+    hits = p9.search_products("SYP", "Fb 135")
+    assert captured["raw"] == "Fb 135"
+    assert captured["site"] == "syp"
+    assert captured["shop_only"] is True
+    assert captured["include_skip"] is False
+    assert len(hits) == 1
+    assert hits[0]["bcode"] == "02050135"
+    assert hits[0]["brand"] == "FB"
+    assert hits[0]["model"] == "135"
+    assert hits[0]["pcode"] == "FB135"
+    assert hits[0]["mcode"] == "FB-135"
+    assert hits[0]["location"] == "A-1"
+    assert hits[0]["prices"]["PRICE2"] == 90.0
 
 
 def test_normalize_ui_strips_star_for_compare():

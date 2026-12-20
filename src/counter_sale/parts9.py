@@ -185,40 +185,55 @@ def lookup_product(branch: str, bcode: str) -> dict[str, Any] | None:
     }
 
 
+def _pos_search_hit(product: dict[str, Any]) -> dict[str, Any]:
+    """Map PARTS9 explorer search hit → POS list fields (select still uses lookup_product)."""
+    prices = product.get("prices") or {}
+    ui1 = str(product.get("ui1") or "").strip() or "หน่วย"
+    ui2 = str(product.get("ui2") or "").strip()
+    try:
+        mtp2 = float(product.get("mtp2") or 0) or 1.0
+    except (TypeError, ValueError):
+        mtp2 = 1.0
+    return {
+        "bcode": str(product.get("bcode") or "").strip(),
+        "descr": str(product.get("descr") or "").strip(),
+        "pcode": str(product.get("pcode") or "").strip(),
+        "mcode": str(product.get("mcode") or "").strip(),
+        "brand": str(product.get("brand") or "").strip(),
+        "model": str(product.get("model") or "").strip(),
+        "location": str(product.get("location") or "").strip(),
+        "location1": str(product.get("location1") or "").strip(),
+        "location2": str(product.get("location2") or "").strip(),
+        "ui": ui1,
+        "ui1": ui1,
+        "ui2": ui2,
+        "mtp2": mtp2 if mtp2 > 0 else 1.0,
+        "prices": prices,
+        "price1": prices.get("PRICE1"),
+        "qtyoh2": float(product.get("qtyoh2") or 0),
+    }
+
+
 def search_products(branch: str, q: str, *, limit: int = 20) -> list[dict[str, Any]]:
+    """POS search popup — same query logic as PARTS9 explorer Service ค้นหา.
+
+    Cart add still uses ``lookup_product`` (exact BCODE) so barcode scan / sale
+    pricing / VAT / stock cut stay unchanged.
+    """
     needle = (q or "").strip()
     if len(needle) < 1:
         return []
-    # Exact BCODE first
-    exact = lookup_product(branch, needle)
-    if exact:
-        return [exact]
+    from src.parts9_explorer.search import search_products as explorer_search
+
     site = _site(branch)
-    eng = get_site_engine(site)
-    pat = f"%{needle}%"
-    sql = text(
-        """
-        SELECT TOP (:lim)
-          LTRIM(RTRIM(BCODE)) AS bcode
-        FROM dbo.ICMAS WITH (NOLOCK)
-        WHERE ISNULL(CANCELED, 'N') <> 'Y'
-          AND (
-            LTRIM(RTRIM(BCODE)) LIKE :pat
-            OR DESCR LIKE :pat
-            OR LTRIM(RTRIM(COALESCE(PCODE, ''))) LIKE :pat
-            OR LTRIM(RTRIM(COALESCE(MCODE, ''))) LIKE :pat
-          )
-        ORDER BY BCODE
-        """
+    top = max(1, min(int(limit), 50))
+    products, error = explorer_search(
+        needle,
+        site=site,
+        include_skip=False,
+        shop_only=True,
+        limit=top,
     )
-    try:
-        with eng.connect() as conn:
-            codes = [str(r[0]).strip() for r in conn.execute(sql, {"pat": pat, "lim": int(limit)})]
-    except Exception as exc:
-        raise RuntimeError(format_sql_error(exc, site=site)) from exc
-    out: list[dict[str, Any]] = []
-    for code in codes:
-        hit = lookup_product(branch, code)
-        if hit:
-            out.append(hit)
-    return out
+    if error:
+        raise RuntimeError(error)
+    return [_pos_search_hit(p) for p in products if str(p.get("bcode") or "").strip()]

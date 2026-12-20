@@ -41,9 +41,37 @@ button.ok{background:var(--green)}
 button.danger{background:#fff;color:var(--bad);border:1px solid #fda29b}
 button:disabled{opacity:.55;cursor:default}
 .scan{width:100%;font-size:16px;min-height:48px;font-weight:600}
+.scan-row{display:flex;gap:8px;align-items:stretch}
+.scan-row .scan{flex:1;min-width:0}
+.scan-row .btn-search{flex-shrink:0;min-width:3rem;min-height:48px;padding:0 14px;font-size:14px}
 .hits{display:grid;gap:6px;margin-top:8px;max-height:40vh;overflow:auto}
 .hits button{text-align:left;background:#fff;color:var(--text);border:1px solid var(--line);font-weight:500}
 .hits button .s{display:block;font-size:12px;color:var(--muted);font-weight:400}
+dialog.prod-search{
+  border:0;border-radius:16px;padding:0;width:min(720px,96vw);max-width:96vw;
+  height:min(88vh,820px);max-height:88vh;margin:auto;overflow:hidden;
+  box-shadow:0 20px 50px rgba(15,23,42,.25);
+}
+dialog.prod-search::backdrop{background:rgba(15,23,42,.45)}
+.prod-search-inner{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--card)}
+.prod-search-head{display:flex;gap:8px;align-items:center;padding:12px 12px 8px;border-bottom:1px solid var(--line);flex-shrink:0}
+.prod-search-head h3{margin:0;font-size:16px;flex:1;min-width:0}
+.prod-search-q{padding:10px 12px;border-bottom:1px solid var(--line);flex-shrink:0}
+.prod-search-q input{width:100%;font-size:16px;min-height:44px;font-weight:600}
+.prod-search-body{flex:1;min-height:0;overflow:auto;padding:10px 12px 14px;-webkit-overflow-scrolling:touch}
+.prod-hit{display:grid;gap:4px;width:100%;text-align:left;background:#fff;color:var(--text);border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-weight:500;margin:0 0 8px}
+.prod-hit:last-child{margin-bottom:0}
+.prod-hit .t{font-weight:650;font-size:14px;line-height:1.3}
+.prod-hit .c{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prod-hit .m{font-size:12px;color:#475467;line-height:1.35}
+.prod-hit .p{display:flex;justify-content:space-between;gap:10px;align-items:baseline;margin-top:2px;font-size:13px}
+.prod-hit .p .pr{font-weight:750;font-variant-numeric:tabular-nums;color:var(--green)}
+@media(max-width:640px){
+  dialog.prod-search{
+    width:100vw;max-width:100vw;height:100%;max-height:100%;
+    border-radius:0;margin:0;
+  }
+}
 .meta{color:var(--muted);font-size:12px}
 .err{color:var(--bad);font-size:13px}
 .ok{color:var(--green)}
@@ -290,18 +318,51 @@ function stockNeed(L){
   const mtp = Number(L && L.mtp) > 0 ? Number(L.mtp) : mtpForUi(L, L && L.ui);
   return qty * (mtp || 1);
 }
-/** Secondary line for product search hits (BCODE · เบอร์แท้ · เบอร์โรงงาน · stock). */
-function prodHitMeta(p){
-  const bits = [];
+/** PRICE{n} for the customer's ATPRICE tier (fallback toward PRICE1). */
+function priceAtTier(prices, atprice){
+  const bag = prices || {};
+  let t = Number(atprice) || 1;
+  if (t < 1 || t > 5) t = 1;
+  for (let i = t; i >= 1; i--) {
+    const raw = bag["PRICE"+i] != null ? bag["PRICE"+i] : bag["price"+i];
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  for (let i = t + 1; i <= 5; i++) {
+    const raw = bag["PRICE"+i] != null ? bag["PRICE"+i] : bag["price"+i];
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return null;
+}
+/** Rich product-search card (รหัส · ชื่อ · รุ่น · ยี่ห้อ · เบอร์แท้/โรงงาน · ราคา · สต็อก · ตำแหน่ง). */
+function prodSearchHitHtml(p, atprice){
   const code = String((p && p.bcode) || "").trim();
-  if (code) bits.push(code);
+  const descr = String((p && p.descr) || code || "—").trim();
+  const brand = String((p && p.brand) || "").trim();
+  const model = String((p && p.model) || "").trim();
   const pcode = String((p && p.pcode) || "").trim();
   const mcode = String((p && p.mcode) || "").trim();
-  if (pcode) bits.push("แท้ "+pcode);
-  if (mcode) bits.push("โรงงาน "+mcode);
+  const loc = String((p && (p.location || p.location1)) || "").trim();
   const oh = Number(p && p.qtyoh2);
-  if (Number.isFinite(oh)) bits.push("คงเหลือ "+oh);
-  return bits.join(" · ");
+  const price = priceAtTier(p && p.prices, atprice);
+  const mid = [];
+  if (model) mid.push("รุ่น "+model);
+  if (brand) mid.push("ยี่ห้อ "+brand);
+  if (pcode) mid.push("แท้ "+pcode);
+  if (mcode) mid.push("โรงงาน "+mcode);
+  const stockBits = [];
+  if (Number.isFinite(oh)) stockBits.push("คงเหลือ "+oh);
+  if (loc) stockBits.push("จัดเก็บ "+loc);
+  return `<button type="button" class="prod-hit" data-bcode="${esc(code)}">
+    <span class="t">${esc(descr)}</span>
+    <span class="c">${esc(code || "—")}</span>
+    ${mid.length ? `<span class="m">${esc(mid.join(" · "))}</span>` : ""}
+    <span class="p">
+      <span class="meta">${esc(stockBits.join(" · ") || "—")}</span>
+      <span class="pr">${price == null ? "—" : money(price)}</span>
+    </span>
+  </button>`;
 }
 """
 
