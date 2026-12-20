@@ -159,7 +159,7 @@ WEB_SERVICES: tuple[ServiceDef, ...] = (
         path="/sale-cash/",
         port=_port("COUNTER_SALE_LISTEN_PORT", 8798),
         hosts=frozenset({"HQ", "SYP"}),
-        icon="sale",
+        icon="hand-coins",
         category="sales",
     ),
     ServiceDef(
@@ -170,7 +170,7 @@ WEB_SERVICES: tuple[ServiceDef, ...] = (
         path="/sale-credit/",
         port=_port("COUNTER_SALE_LISTEN_PORT", 8798),
         hosts=frozenset({"HQ", "SYP"}),
-        icon="sale",
+        icon="file-text",
         category="sales",
     ),
     ServiceDef(
@@ -181,7 +181,7 @@ WEB_SERVICES: tuple[ServiceDef, ...] = (
         path="/sale-special/",
         port=_port("COUNTER_SALE_LISTEN_PORT", 8798),
         hosts=frozenset({"HQ", "SYP"}),
-        icon="sale",
+        icon="package-plus",
         category="sales",
     ),
     ServiceDef(
@@ -192,7 +192,7 @@ WEB_SERVICES: tuple[ServiceDef, ...] = (
         path="/sale-backorder/",
         port=_port("COUNTER_SALE_LISTEN_PORT", 8798),
         hosts=frozenset({"HQ", "SYP"}),
-        icon="sale",
+        icon="package-search",
         category="sales",
     ),
     ServiceDef(
