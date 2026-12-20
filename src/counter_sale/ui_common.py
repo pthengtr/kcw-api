@@ -68,7 +68,8 @@ dialog.prod-search::backdrop{background:rgba(15,23,42,.45)}
 .prod-hit .p .pr{font-weight:750;font-variant-numeric:tabular-nums;color:var(--green)}
 @media(max-width:640px){
   dialog.prod-search{
-    width:100vw;max-width:100vw;height:100%;max-height:100%;
+    /* Prefer vh/dvh — bare 100% often collapses the dialog height in mobile WebViews. */
+    width:100vw;max-width:100vw;height:100vh;max-height:100vh;height:100dvh;max-height:100dvh;
     border-radius:0;margin:0;
   }
 }

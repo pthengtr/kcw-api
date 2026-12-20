@@ -230,7 +230,8 @@ def search_products(branch: str, q: str, *, limit: int = 20) -> list[dict[str, A
     products, error = explorer_search(
         needle,
         site=site,
-        include_skip=False,
+        # Match Service ค้นหา PARTS9 defaults (รวมไม่สั่งเพิ่ม + เฉพาะร้าน).
+        include_skip=True,
         shop_only=True,
         limit=top,
     )
