@@ -18,10 +18,10 @@ def format_vat_billno(prefix: str, seq: int, when: datetime | None = None) -> st
 
 
 def format_nonvat_billno(prefix: str, seq: int, when: datetime | None = None) -> str:
-    """5K69-0001677 / 8C69-0001584 / 32K69-0008773 style."""
+    """0K69-0001677 / 0C69-0001584 / 3K69-0008773 style."""
     yy = (when or datetime.now()).year + 543
     yy2 = yy % 100
-    # Prefix already embeds book (5K, 8C, 32K, 33K, 32C).
+    # Prefix already embeds channel (0K, 0C, 3K, 3C).
     return f"{prefix}{yy2:02d}-{int(seq):07d}"
 
 

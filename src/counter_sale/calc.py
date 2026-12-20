@@ -12,7 +12,16 @@ _CENT = Decimal("0.01")
 _VAT_RATE = Decimal("7")
 _VAT_DIV = Decimal("107")
 
-VatMode = Literal["inclusive", "exclusive", "non_vat"]
+# Canonical modes. Legacy inclusive/exclusive map to vat.
+VatMode = Literal["vat", "non_vat", "inclusive", "exclusive"]
+
+
+def normalize_vat_mode(vat_mode: str | None) -> Literal["vat", "non_vat"]:
+    mode = (vat_mode or "vat").strip().lower()
+    if mode == "non_vat":
+        return "non_vat"
+    # inclusive / exclusive / vat / anything else → vat sale
+    return "vat"
 
 
 def money(value) -> Decimal:
@@ -21,11 +30,9 @@ def money(value) -> Decimal:
     return Decimal(str(value)).quantize(_CENT, rounding=ROUND_HALF_UP)
 
 
-def split_inclusive(total: Decimal) -> tuple[Decimal, Decimal, Decimal]:
-    after = money(total)
-    tax = (after * _VAT_RATE / _VAT_DIV).quantize(_CENT, rounding=ROUND_HALF_UP)
-    before = (after - tax).quantize(_CENT, rounding=ROUND_HALF_UP)
-    return before, tax, after
+def strip_inclusive(gross: Decimal) -> Decimal:
+    """Pull VAT out of an ICMAS inclusive price (÷ 1.07)."""
+    return money(money(gross) * Decimal("100") / _VAT_DIV)
 
 
 def add_exclusive(net: Decimal) -> tuple[Decimal, Decimal, Decimal]:
@@ -39,13 +46,40 @@ def line_amount(qty: float | Decimal, unit_price: Decimal) -> Decimal:
     return money(Decimal(str(qty)) * unit_price)
 
 
+def line_is_vat(raw: dict[str, Any] | None) -> bool:
+    """True when ICMAS ISVAT is Y (price includes VAT)."""
+    if not raw:
+        return False
+    flag = raw.get("isvat")
+    if flag is None:
+        flag = raw.get("ISVAT")
+    return str(flag or "").strip().upper() == "Y"
+
+
+def unit_price_for_mode(
+    unit_price: Decimal,
+    *,
+    vat_mode: str | None,
+    isvat: bool,
+) -> Decimal:
+    """Non-VAT: as-is. VAT + ISVAT=Y: strip inclusive VAT. Else as-is (already net)."""
+    mode = normalize_vat_mode(vat_mode)
+    if mode == "vat" and isvat:
+        return strip_inclusive(unit_price)
+    return money(unit_price)
+
+
 def bill_totals(
     line_amounts: list[Decimal],
     *,
     vat_mode: VatMode,
 ) -> dict[str, Any]:
-    """Aggregate line keyed amounts into BEFORETAX / TAX / AFTERTAX."""
-    mode = (vat_mode or "inclusive").strip().lower()
+    """Aggregate line keyed amounts into BEFORETAX / TAX / AFTERTAX.
+
+    VAT mode: amounts are already net; tax = before × 7% on the full total.
+    Non-VAT: amounts as-is; tax = 0.
+    """
+    mode = normalize_vat_mode(vat_mode)
     if mode == "non_vat":
         total = sum((money(a) for a in line_amounts), Decimal("0.00"))
         total = money(total)
@@ -59,31 +93,16 @@ def bill_totals(
             "aftertax": float(total),
         }
 
-    before = Decimal("0.00")
-    tax = Decimal("0.00")
-    after = Decimal("0.00")
-    if mode == "exclusive":
-        for raw in line_amounts:
-            b, t, a = add_exclusive(money(raw))
-            before += b
-            tax += t
-            after += a
-        taxic = "N"
-    else:
-        for raw in line_amounts:
-            b, t, a = split_inclusive(money(raw))
-            before += b
-            tax += t
-            after += a
-        taxic = "Y"
+    before = money(sum((money(a) for a in line_amounts), Decimal("0.00")))
+    _, tax, after = add_exclusive(before)
     return {
-        "vat_mode": "exclusive" if mode == "exclusive" else "inclusive",
-        "taxic": taxic,
+        "vat_mode": "vat",
+        "taxic": "N",
         "isvat": "Y",
         "jourmode": "1",
-        "beforetax": float(money(before)),
-        "tax": float(money(tax)),
-        "aftertax": float(money(after)),
+        "beforetax": float(before),
+        "tax": float(tax),
+        "aftertax": float(after),
     }
 
 
@@ -95,6 +114,7 @@ def calc_cart(
     below_cost_unlocked: set[str] | frozenset[str] | None = None,
 ) -> dict[str, Any]:
     """Live calc for UI: prices, margins, bill totals, hard-block flags."""
+    mode = normalize_vat_mode(vat_mode)
     unlocked = below_cost_unlocked or frozenset()
     prepared: list[dict[str, Any]] = []
     amounts: list[Decimal] = []
@@ -108,17 +128,24 @@ def calc_cart(
         override = raw.get("price")
         prices = raw.get("prices") or {}
         use_pack = bool(raw.get("use_pack"))
-        unit_price, price_tier, price_source = resolve_unit_price(
+        isvat = line_is_vat(raw)
+        gross, price_tier, price_source = resolve_unit_price(
             prices,
             atprice=atprice,
             override=override,
             use_pack=use_pack,
         )
+        # Catalog ICMAS prices strip when ISVAT=Y; staff-typed override is already net.
+        if price_source == "override":
+            unit_price = money(gross)
+        else:
+            unit_price = unit_price_for_mode(gross, vat_mode=mode, isvat=isvat)
         amt = line_amount(qty, unit_price) if qty > 0 else money(0)
         amounts.append(amt)
+        # Margin compares net sell vs cost; unit_price is already net for VAT+ISVAT.
         margin = evaluate_line_margin(
             unit_price=unit_price,
-            vat_mode=vat_mode,
+            vat_mode=mode,
             fifo_unit=raw.get("fifo_unit"),
             costlast=raw.get("costlast"),
             costnet=raw.get("costnet"),
@@ -142,7 +169,9 @@ def calc_cart(
                 "qty": qty,
                 "ui": str(raw.get("ui") or "หน่วย")[:10],
                 "price": float(unit_price),
+                "gross_price": float(gross),
                 "amount": float(amt),
+                "isvat": "Y" if isvat else "N",
                 "price_tier": price_tier,
                 "price_source": price_source,
                 "margin": margin,
@@ -152,13 +181,14 @@ def calc_cart(
             }
         )
 
-    totals = bill_totals(amounts, vat_mode=vat_mode)
+    totals = bill_totals(amounts, vat_mode=mode)
     return {
         "lines": prepared,
         "totals": totals,
         "blocked": blocked,
         "low_margin_count": warn_count,
         "atprice": int(atprice or 1),
+        "vat_mode": mode,
         "block_message": (
             "ราคาต่ำกว่าทุน — ติดต่อแอดมินเพื่อปลดบล็อก หรือแก้ราคาให้ไม่ต่ำกว่าทุน"
             if blocked

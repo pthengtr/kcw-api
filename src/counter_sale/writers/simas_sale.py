@@ -10,7 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 
 from src.counter_sale.books import SaleBook, cashed_for, get_book, jourmode_for
-from src.counter_sale.calc import VatMode, bill_totals, line_amount, money
+from src.counter_sale.calc import VatMode, bill_totals, line_amount, money, normalize_vat_mode
 from src.counter_sale.docno import (
     format_nonvat_billno,
     format_vat_billno,
@@ -112,7 +112,7 @@ def post_sale(
     if not lines:
         raise CounterSaleError("lines", "เพิ่มอย่างน้อย 1 รายการสินค้า")
 
-    vat_kind = "non_vat" if (vat_mode or "").lower() == "non_vat" else "vat"
+    vat_kind = normalize_vat_mode(vat_mode)
     book = get_book(
         branch,
         sale_kind=sale_kind,  # type: ignore[arg-type]

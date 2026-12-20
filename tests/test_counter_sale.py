@@ -13,25 +13,36 @@ from src.counter_sale.ui_cash import page as cash_page
 from src.counter_sale.ui_credit import page as credit_page
 
 
-def test_hq_cash_books():
-    books = list_books("HQ", sale_kind="cash")
-    prefixes = {b.prefix for b in books}
-    assert "TR" in prefixes
-    assert "5K" in prefixes and "6K" in prefixes and "8K" in prefixes
+def test_hq_books_always_book_0():
+    cash = list_books("HQ", sale_kind="cash")
+    credit = list_books("HQ", sale_kind="credit")
+    assert {b.bookno for b in cash} == {"0"}
+    assert {b.bookno for b in credit} == {"0"}
+    assert {b.prefix for b in cash} == {"TR", "0K"}
+    assert {b.prefix for b in credit} == {"TD", "0C"}
 
 
-def test_syp_credit_books_new():
+def test_syp_books_always_book_3():
+    cash = list_books("SYP", sale_kind="cash")
+    credit = list_books("SYP", sale_kind="credit")
+    assert {b.bookno for b in cash} == {"3"}
+    assert {b.bookno for b in credit} == {"3"}
+    assert {b.prefix for b in cash} == {"3TR", "3K"}
+    assert {b.prefix for b in credit} == {"3TD", "3C"}
+
+
+def test_syp_credit_books():
     vat = get_book("SYP", sale_kind="credit", vat_kind="vat")
     nv = get_book("SYP", sale_kind="credit", vat_kind="non_vat")
-    assert vat is not None and vat.prefix == "3TD"
-    assert nv is not None and nv.prefix == "32C"
+    assert vat is not None and vat.prefix == "3TD" and vat.bookno == "3"
+    assert nv is not None and nv.prefix == "3C" and nv.bookno == "3"
 
 
-def test_default_nonvat_cash_book_hq_prefers_8():
+def test_default_nonvat_cash_book_hq():
     book = get_book("HQ", sale_kind="cash", vat_kind="non_vat")
     assert book is not None
-    assert book.bookno == "8"
-    assert book.prefix == "8K"
+    assert book.bookno == "0"
+    assert book.prefix == "0K"
 
 
 def test_price1_default_and_atprice_tier():
@@ -105,12 +116,96 @@ def test_calc_blocks_below_cost_until_unlock():
     assert unlocked["blocked"] is False
 
 
-def test_vat_inclusive_totals():
-    totals = bill_totals([Decimal("107")], vat_mode="inclusive")
-    assert totals["aftertax"] == 107.0
+def test_vat_strips_isvat_y_then_adds_7pct_on_full_beforetax():
+    """ISVAT=Y catalog 107 → net 100; tax 7 on full before-tax."""
+    lines = [
+        {
+            "line_id": "L0",
+            "bcode": "A",
+            "qty": 1,
+            "prices": {"PRICE1": 107},
+            "isvat": "Y",
+            "costlast": 50,
+        }
+    ]
+    cart = calc_cart(lines, vat_mode="vat", atprice=1)
+    assert cart["lines"][0]["price"] == 100.0
+    assert cart["totals"]["beforetax"] == 100.0
+    assert cart["totals"]["tax"] == 7.0
+    assert cart["totals"]["aftertax"] == 107.0
+    assert cart["totals"]["taxic"] == "N"
+    assert cart["totals"]["isvat"] == "Y"
+    assert cart["vat_mode"] == "vat"
+
+
+def test_vat_mixed_isvat_still_taxes_full_beforetax():
+    """ISVAT=Y strips; ISVAT=N as-is; 7% on sum of both nets."""
+    lines = [
+        {
+            "line_id": "L0",
+            "bcode": "A",
+            "qty": 1,
+            "prices": {"PRICE1": 107},
+            "isvat": "Y",
+            "costlast": 1,
+        },
+        {
+            "line_id": "L1",
+            "bcode": "B",
+            "qty": 1,
+            "prices": {"PRICE1": 50},
+            "isvat": "N",
+            "costlast": 1,
+        },
+    ]
+    cart = calc_cart(lines, vat_mode="vat", atprice=1)
+    assert cart["lines"][0]["price"] == 100.0
+    assert cart["lines"][1]["price"] == 50.0
+    assert cart["totals"]["beforetax"] == 150.0
+    assert cart["totals"]["tax"] == 10.5
+    assert cart["totals"]["aftertax"] == 160.5
+
+
+def test_non_vat_takes_price_as_is_regardless_isvat():
+    lines = [
+        {
+            "line_id": "L0",
+            "bcode": "A",
+            "qty": 1,
+            "prices": {"PRICE1": 107},
+            "isvat": "Y",
+            "costlast": 1,
+        }
+    ]
+    cart = calc_cart(lines, vat_mode="non_vat", atprice=1)
+    assert cart["lines"][0]["price"] == 107.0
+    assert cart["totals"]["tax"] == 0.0
+    assert cart["totals"]["aftertax"] == 107.0
+    assert cart["totals"]["isvat"] == "N"
+
+
+def test_legacy_inclusive_maps_to_vat():
+    totals = bill_totals([Decimal("100")], vat_mode="inclusive")
+    assert totals["vat_mode"] == "vat"
     assert totals["tax"] == 7.0
-    assert totals["beforetax"] == 100.0
-    assert totals["taxic"] == "Y"
+    assert totals["aftertax"] == 107.0
+
+
+def test_staff_override_not_double_stripped():
+    lines = [
+        {
+            "line_id": "L0",
+            "bcode": "A",
+            "qty": 1,
+            "price": 100,  # already net
+            "prices": {"PRICE1": 107},
+            "isvat": "Y",
+            "costlast": 1,
+        }
+    ]
+    cart = calc_cart(lines, vat_mode="vat", atprice=1)
+    assert cart["lines"][0]["price"] == 100.0
+    assert cart["totals"]["beforetax"] == 100.0
 
 
 def test_billno_formats():
@@ -119,17 +214,21 @@ def test_billno_formats():
     when = datetime(2026, 12, 19)
     assert format_vat_billno("TR", 40, when) == "TR6912-040"
     assert format_vat_billno("3TD", 1, when) == "3TD6912-001"
-    assert format_nonvat_billno("8K", 23656, when) == "8K69-0023656"
-    assert format_nonvat_billno("32C", 1, when) == "32C69-0000001"
+    assert format_nonvat_billno("0K", 23656, when) == "0K69-0023656"
+    assert format_nonvat_billno("3C", 1, when) == "3C69-0000001"
 
 
 def test_cash_ui_renders():
     html = cash_page(user_name="Tester", branch="HQ", write_enabled=True, can_unlock=True)
     assert "ขายสด" in html
-    assert "__MODE__" not in html or "cash" in html
+    assert 'value="vat"' in html
+    assert "รวม VAT" not in html
+    assert "แยก VAT" not in html
     assert "สร้างรายการรอ" in html or "สต็อกไม่พอ" in html or "api/holds" in html
 
 
 def test_credit_ui_renders():
     html = credit_page(user_name="Tester", branch="SYP", write_enabled=False)
     assert "ขายเชื่อ" in html
+    assert 'value="vat"' in html
+    assert "รวม VAT" not in html

@@ -53,6 +53,12 @@ def enrich_lines(branch: str, lines: list[dict[str, Any]]) -> list[dict[str, Any
                 row.setdefault("costnet", product.get("costnet"))
                 row.setdefault("fifo_unit", product.get("fifo_unit"))
                 row.setdefault("qtyoh2", product.get("qtyoh2"))
+                row.setdefault("isvat", product.get("isvat") or "N")
+        elif bcode and not row.get("isvat"):
+            product = lookup_product(branch, bcode)
+            if product:
+                row["isvat"] = product.get("isvat") or "N"
+                row.setdefault("prices", product.get("prices") or {})
         out.append(row)
     return out
 
@@ -272,8 +278,9 @@ def post_special_sale(
         soft_descr = str(product.get("descr") or "")
     remark = f"{soft_sku} {soft_descr}".strip()[:60]
     vat_mode: VatMode = "non_vat"
-    if str(order.get("vat_intent") or "") in {"inclusive", "exclusive", "vat"}:
-        vat_mode = "inclusive" if order.get("vat_intent") != "exclusive" else "exclusive"
+    intent = str(order.get("vat_intent") or "").strip().lower()
+    if intent in {"inclusive", "exclusive", "vat"}:
+        vat_mode = "vat"
     sale_kind = str(order.get("sale_kind") or "cash")
     result = post_payload(
         str(order.get("branch") or "HQ"),

@@ -136,7 +136,8 @@ def lookup_product(branch: str, bcode: str) -> dict[str, Any] | None:
           TRY_CAST(PRICEM5 AS float) AS pricem5,
           TRY_CAST(COSTLAST AS float) AS costlast,
           TRY_CAST(COSTNET AS float) AS costnet,
-          TRY_CAST(QTYOH2 AS float) AS qtyoh2
+          TRY_CAST(QTYOH2 AS float) AS qtyoh2,
+          LTRIM(RTRIM(COALESCE(ISVAT, 'N'))) AS isvat
         FROM dbo.ICMAS WITH (NOLOCK)
         WHERE LTRIM(RTRIM(BCODE)) = :bcode
         """
@@ -160,6 +161,9 @@ def lookup_product(branch: str, bcode: str) -> dict[str, Any] | None:
         "PRICEM4": row.get("pricem4"),
         "PRICEM5": row.get("pricem5"),
     }
+    isvat = str(row.get("isvat") or "N").strip().upper() or "N"
+    if isvat not in {"Y", "N"}:
+        isvat = "Y" if isvat.startswith("Y") else "N"
     return {
         "bcode": str(row.get("bcode") or code).strip(),
         "descr": str(row.get("descr") or "").strip(),
@@ -172,6 +176,7 @@ def lookup_product(branch: str, bcode: str) -> dict[str, Any] | None:
         "costlast": row.get("costlast"),
         "costnet": row.get("costnet"),
         "qtyoh2": float(row.get("qtyoh2") or 0),
+        "isvat": isvat,
         "fifo_unit": fifo_unit_cost(code),
     }
 
