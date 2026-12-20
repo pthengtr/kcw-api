@@ -92,9 +92,11 @@ _HTML = r"""<!doctype html>
     <div id="custChip" class="hidden" style="margin-top:8px"></div>
   </div>
   <div class="panel" id="scanPanel">
-    <input id="scan" class="scan" type="text" inputmode="search" autocomplete="off"
-      placeholder="สแกน / ค้นชื่อ · รหัส · เบอร์แท้ · เบอร์โรงงาน" disabled>
-    <div id="prodPick" class="hits hidden"></div>
+    <div class="scan-row">
+      <input id="scan" class="scan" type="text" inputmode="search" autocomplete="off"
+        placeholder="สแกน / รหัสสินค้า แล้ว Enter" disabled>
+      <button type="button" class="ghost btn-search" id="btnProdSearch" title="ค้นหาสินค้า" disabled>ค้นหา</button>
+    </div>
     <p class="meta" id="scanHint" style="margin:6px 0 0">เลือกลูกค้าก่อนเริ่มขาย</p>
   </div>
   <div id="blockBanner" class="note bad hidden"></div>
@@ -117,6 +119,21 @@ _HTML = r"""<!doctype html>
   </div>
   <button type="button" class="pay" id="btnPay" disabled>ยืนยันขาย</button>
 </footer>
+
+<dialog class="prod-search" id="prodSearchSheet">
+  <div class="prod-search-inner">
+    <div class="prod-search-head">
+      <h3>ค้นหาสินค้า</h3>
+      <button type="button" class="ghost" id="prodSearchClose">ปิด</button>
+    </div>
+    <div class="prod-search-q">
+      <input id="prodSearchQ" type="search" inputmode="search" autocomplete="off"
+        placeholder="ชื่อ · รหัส · เบอร์แท้ · เบอร์โรงงาน">
+      <p class="meta" id="prodSearchHint" style="margin:6px 0 0"></p>
+    </div>
+    <div class="prod-search-body" id="prodSearchHits"></div>
+  </div>
+</dialog>
 
 <dialog class="sheet" id="oosSheet">
   <h3>สต็อกไม่พอ</h3>
@@ -239,18 +256,13 @@ function fillBooks(){
   pickBookForVatMode();
 }
 
-function hideProdHits(){
-  show($("prodPick"), false);
-  $("prodPick").innerHTML = "";
-}
-
 function setCustomer(c){
   state.customer = c;
   show($("custPick"), false);
   show($("custClear"), !!c);
   $("custQ").disabled = !!c;
   $("scan").disabled = !c;
-  hideProdHits();
+  $("btnProdSearch").disabled = !c;
   if (c) {
     const tier = Number(c.atprice)||1;
     let flags = `<span class="chip ok">ราคา ${tier}</span>`;
@@ -446,52 +458,76 @@ $("custQ").addEventListener("input", ()=>{
 });
 $("custClear").onclick = ()=>{ setCustomer(null); state.lines=[]; state.calc=null; renderCart(); $("custQ").focus(); };
 
-function renderProdHits(items){
+function closeProdSearch(){
+  clearTimeout(state.prodTimer);
+  closeSheet("prodSearchSheet");
+  $("prodSearchHits").innerHTML = "";
+  $("prodSearchHint").textContent = "";
+  $("prodSearchQ").value = "";
+  $("scan").focus();
+}
+function openProdSearch(){
+  if (!state.customer) {
+    $("scanHint").textContent = "เลือกลูกค้าก่อนเริ่มขาย";
+    $("scanHint").className = "err";
+    return;
+  }
+  $("prodSearchHits").innerHTML = "";
+  $("prodSearchHint").textContent = "พิมพ์เพื่อค้นหา (Logic เดียวกับ Service ค้นหา PARTS9)";
+  $("prodSearchHint").className = "meta";
+  $("prodSearchQ").value = "";
+  openSheet("prodSearchSheet");
+  setTimeout(()=> $("prodSearchQ").focus(), 30);
+}
+function renderProdSearchHits(items){
   const list = Array.isArray(items) ? items : [];
-  if (!list.length) { hideProdHits(); return; }
-  $("prodPick").innerHTML = list.map(p => `
-    <button type="button" data-bcode="${esc(p.bcode)}">
-      ${esc(p.descr || p.bcode || "—")}
-      <span class="s">${esc(prodHitMeta(p))}</span>
-    </button>`).join("");
-  show($("prodPick"), true);
-  $("prodPick").querySelectorAll("button[data-bcode]").forEach(b=>{
-    b.onclick = ()=>{
-      hideProdHits();
-      addProduct(b.dataset.bcode, { exact: true });
+  const tier = atprice();
+  if (!list.length) {
+    $("prodSearchHits").innerHTML = `<p class="empty">ไม่พบสินค้า</p>`;
+    return;
+  }
+  $("prodSearchHits").innerHTML = list.map(p => prodSearchHitHtml(p, tier)).join("");
+  $("prodSearchHits").querySelectorAll("button[data-bcode]").forEach(b=>{
+    b.onclick = async ()=>{
+      const code = b.dataset.bcode;
+      closeProdSearch();
+      await addProduct(code);
     };
   });
 }
-
-async function addProduct(raw, opts){
-  if (!state.customer) return;
-  const q = String(raw||"").trim();
-  if (!q) return;
-  clearTimeout(state.prodTimer);
-  $("scanHint").textContent = "กำลังค้น…"; $("scanHint").className = "meta";
-  const exactOnly = !!(opts && opts.exact);
+async function runProdSearch(q){
+  const needle = String(q||"").trim();
+  if (!needle) {
+    $("prodSearchHits").innerHTML = "";
+    $("prodSearchHint").textContent = "พิมพ์เพื่อค้นหา";
+    $("prodSearchHint").className = "meta";
+    return;
+  }
+  const seq = ++state.prodSeq;
+  $("prodSearchHint").textContent = "กำลังค้น…";
+  $("prodSearchHint").className = "meta";
   try {
-    let p = null;
-    if (exactOnly) {
-      p = await api("product?bcode="+encodeURIComponent(q));
-    } else {
-      const res = await api("product?q="+encodeURIComponent(q));
-      const items = Array.isArray(res) ? res : (res.items || []);
-      if (items.length === 1) {
-        p = items[0];
-      } else if (items.length > 1) {
-        renderProdHits(items);
-        $("scanHint").textContent = "พบหลายรายการ — เลือกจากรายการ";
-        $("scanHint").className = "meta";
-        return;
-      } else {
-        hideProdHits();
-        $("scanHint").textContent = "ไม่พบสินค้า";
-        $("scanHint").className = "err";
-        return;
-      }
-    }
-    hideProdHits();
+    const res = await api("product?q="+encodeURIComponent(needle));
+    if (seq !== state.prodSeq) return;
+    const items = Array.isArray(res) ? res : (res.items || []);
+    $("prodSearchHint").textContent = items.length ? `พบ ${items.length} รายการ` : "ไม่พบสินค้า";
+    $("prodSearchHint").className = items.length ? "meta" : "err";
+    renderProdSearchHits(items);
+  } catch(e) {
+    if (seq !== state.prodSeq) return;
+    $("prodSearchHits").innerHTML = "";
+    $("prodSearchHint").textContent = e.message || "ค้นหาไม่สำเร็จ";
+    $("prodSearchHint").className = "err";
+  }
+}
+
+async function addProduct(bcode){
+  if (!state.customer) return;
+  const code = String(bcode||"").trim();
+  if (!code) return;
+  $("scanHint").textContent = "กำลังค้น…"; $("scanHint").className = "meta";
+  try {
+    const p = await api("product?bcode="+encodeURIComponent(code));
     const draft = lineFromProduct(p, { atprice: atprice() });
     const oh = Number(p.qtyoh2);
     const need = stockNeed(draft);
@@ -512,42 +548,31 @@ async function addProduct(raw, opts){
     $("scanHint").textContent = p.descr || p.bcode;
     $("scanHint").className = "meta";
     await recalc();
+    $("scan").focus();
   } catch(e) {
     $("scanHint").textContent = e.message || "ไม่พบสินค้า";
     $("scanHint").className = "err";
   }
 }
-$("scan").addEventListener("input", ()=>{
+$("btnProdSearch").onclick = ()=> openProdSearch();
+$("prodSearchClose").onclick = ()=> closeProdSearch();
+$("prodSearchQ").addEventListener("input", ()=>{
   if (!state.customer) return;
   clearTimeout(state.prodTimer);
-  const q = $("scan").value.trim();
-  if (q.length < 1) { hideProdHits(); return; }
-  state.prodTimer = setTimeout(async ()=>{
-    const seq = ++state.prodSeq;
-    try {
-      const res = await api("product?q="+encodeURIComponent(q));
-      if (seq !== state.prodSeq) return;
-      const items = Array.isArray(res) ? res : (res.items || []);
-      if (!items.length) {
-        hideProdHits();
-        $("scanHint").textContent = "ไม่พบสินค้า";
-        $("scanHint").className = "err";
-        return;
-      }
-      renderProdHits(items);
-      $("scanHint").textContent = items.length === 1 ? "Enter เพื่อเพิ่ม หรือเลือกจากรายการ" : "เลือกสินค้าจากรายการ";
-      $("scanHint").className = "meta";
-    } catch(e) {
-      if (seq !== state.prodSeq) return;
-      hideProdHits();
-      $("scanHint").textContent = e.message || "ค้นหาไม่สำเร็จ";
-      $("scanHint").className = "err";
-    }
-  }, 220);
+  const q = $("prodSearchQ").value.trim();
+  if (q.length < 1) {
+    $("prodSearchHits").innerHTML = "";
+    $("prodSearchHint").textContent = "พิมพ์เพื่อค้นหา";
+    $("prodSearchHint").className = "meta";
+    return;
+  }
+  state.prodTimer = setTimeout(()=> runProdSearch(q), 220);
+});
+$("prodSearchQ").addEventListener("keydown", (ev)=>{
+  if (ev.key === "Escape") { ev.preventDefault(); closeProdSearch(); }
 });
 $("scan").addEventListener("keydown", (ev)=>{
   if (ev.key==="Enter") { ev.preventDefault(); addProduct($("scan").value); }
-  if (ev.key==="Escape") { hideProdHits(); }
 });
 
 $("vatMode").onchange = ()=>{
