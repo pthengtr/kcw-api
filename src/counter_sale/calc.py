@@ -80,10 +80,15 @@ def bill_totals(
     line_amounts: list[Decimal],
     *,
     vat_mode: VatMode,
+    inclusive_amounts: list[Decimal] | None = None,
 ) -> dict[str, Any]:
     """Aggregate line keyed amounts into BEFORETAX / TAX / AFTERTAX.
 
-    VAT mode: amounts are already net; tax = before × 7% on the full total.
+    VAT mode: line amounts are already net (Ex-VAT).
+    When ``inclusive_amounts`` is provided (catalog ISVAT sell prices × qty),
+    AFTERTAX keeps that set sell total and TAX = after − before — so
+    inclusive→Ex-VAT→+7% does not drift (e.g. 130 → 130.00, not 130.01).
+    Otherwise tax = before × 7% (exclusive-priced lines / legacy callers).
     Non-VAT: amounts as-is; tax = 0.
     """
     mode = normalize_vat_mode(vat_mode)
@@ -101,7 +106,11 @@ def bill_totals(
         }
 
     before = money(sum((money(a) for a in line_amounts), Decimal("0.00")))
-    _, tax, after = add_exclusive(before)
+    if inclusive_amounts is not None:
+        after = money(sum((money(a) for a in inclusive_amounts), Decimal("0.00")))
+        tax = money(after - before)
+    else:
+        _, tax, after = add_exclusive(before)
     return {
         "vat_mode": "vat",
         "taxic": "N",
@@ -125,6 +134,7 @@ def calc_cart(
     unlocked = below_cost_unlocked or frozenset()
     prepared: list[dict[str, Any]] = []
     amounts: list[Decimal] = []
+    inclusive_amounts: list[Decimal] = []
     blocked = False
     warn_count = 0
 
@@ -155,12 +165,23 @@ def calc_cart(
             use_pack=use_pack,
         )
         # Catalog ICMAS prices strip when ISVAT=Y; staff-typed override is already net.
+        catalog_inclusive = (
+            mode == "vat" and price_source != "override" and isvat
+        )
         if price_source == "override":
             unit_net = money(gross)
         else:
             unit_net = unit_price_for_mode(gross, vat_mode=mode, isvat=isvat)
         amt = line_amount(qty, unit_net) if qty > 0 else money(0)
         amounts.append(amt)
+        # Keep set inclusive sell total for bill-end VAT (tax = after − before).
+        if qty > 0 and catalog_inclusive:
+            inclusive_amounts.append(line_amount(qty, money(gross)))
+        elif qty > 0 and mode == "vat":
+            _, _, inc = add_exclusive(amt)
+            inclusive_amounts.append(inc)
+        else:
+            inclusive_amounts.append(amt)
         # SIDET/UI unit is 2-dp; line amount may differ slightly when Ex-VAT was
         # kept precise through qty×unit (authoritative for bill totals).
         unit_price = money(unit_net)
@@ -218,7 +239,11 @@ def calc_cart(
             }
         )
 
-    totals = bill_totals(amounts, vat_mode=mode)
+    totals = bill_totals(
+        amounts,
+        vat_mode=mode,
+        inclusive_amounts=inclusive_amounts if mode == "vat" else None,
+    )
     return {
         "lines": prepared,
         "totals": totals,

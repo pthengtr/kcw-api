@@ -98,6 +98,7 @@ def post_sale(
     remarks: str = "",
     allow_oversell: bool = False,
     skip_stock: bool = False,
+    totals: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not lines:
         raise CounterSaleError("lines", "เพิ่มอย่างน้อย 1 รายการสินค้า")
@@ -145,7 +146,13 @@ def post_sale(
             }
         )
 
-    totals = bill_totals(amounts, vat_mode=vat_mode)
+    # Prefer calc totals (inclusive sell preserved at bill end) over re-deriving
+    # tax as before × 7%, which can drift 0.01 on some ISVAT prices (e.g. 130).
+    if not (
+        totals
+        and all(k in totals for k in ("beforetax", "tax", "aftertax", "taxic", "isvat"))
+    ):
+        totals = bill_totals(amounts, vat_mode=vat_mode)
     aftertax = Decimal(str(totals["aftertax"]))
     jourmode = jourmode_for(book.vat_kind)
     cashed = cashed_for(book.sale_kind)
