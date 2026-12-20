@@ -15,13 +15,14 @@ _HTML = """<!doctype html>
 <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600;700&display=swap" rel="stylesheet"/>
 <style>
 :root{
-  --red:#9b1c2c;--line:#dbe3ef;--muted:#64748b;--text:#0f172a;--bg:#f4f7fb;--card:#fff;
+  /* Service accent (ขายออนไลน์) — header / primary buttons / selected tabs */
+  --red:#A34D5D;--line:#dbe3ef;--muted:#64748b;--text:#0f172a;--bg:#f4f7fb;--card:#fff;
   --bad:#b42318;--ok:#166534;
 }
 *{box-sizing:border-box}
 html,body{margin:0;min-height:100%}
 body{font-family:Prompt,"Noto Sans Thai",system-ui,sans-serif;background:var(--bg);color:var(--text)}
-header{position:sticky;top:0;z-index:8;background:linear-gradient(180deg,#9b1c2c,#7a1624);color:#fff;padding:max(14px,env(safe-area-inset-top)) 14px 12px}
+header{position:sticky;top:0;z-index:8;background:linear-gradient(180deg,#A34D5D,#7F3C49);color:#fff;padding:max(14px,env(safe-area-inset-top)) 14px 12px}
 header .top{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
 header h1{margin:0;font-size:18px;font-weight:650;color:#fff}
 header p{margin:2px 0 10px;font-size:13px;opacity:.92;color:#fff}

@@ -6,7 +6,13 @@ import html as html_lib
 import json
 
 from src.counter_sale import APP, SESSION_COOKIE
-from src.counter_sale.ui_common import BOOK_STORAGE_KEY, CSS, JS_HELPERS, REG_STORAGE_KEY
+from src.counter_sale.ui_common import (
+    ACCENT_CREDIT,
+    BOOK_STORAGE_KEY,
+    JS_HELPERS,
+    REG_STORAGE_KEY,
+    css_with_accent,
+)
 
 MODE = "credit"
 
@@ -21,7 +27,7 @@ def page(
     who = (user_name or "operator").strip()
     br = (branch or "HQ").strip().upper()
     return (
-        _HTML.replace("/*__CSS__*/", CSS)
+        _HTML.replace("/*__CSS__*/", css_with_accent(ACCENT_CREDIT))
         .replace("/*__JS_HELPERS__*/", JS_HELPERS)
         .replace("__USER_JSON__", json.dumps(who, ensure_ascii=False))
         .replace("__USER__", html_lib.escape(who))

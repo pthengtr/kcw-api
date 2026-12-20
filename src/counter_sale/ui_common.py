@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-# Mobile-first shell — bronze header like hq-receive; Prompt Thai.
+# Sales-group service accents (HQ + SYP share the same hex).
+ACCENT_CASH = "#28766E"  # ขายสด
+ACCENT_CREDIT = "#456E9E"  # ขายเชื่อ
+ACCENT_SPECIAL = "#7665A0"  # สั่งพิเศษ
+ACCENT_BACKORDER = "#64748B"  # รอสินค้า
+
+# Mobile-first shell — service accent drives header / primary / selected tabs.
 CSS = r"""
 :root{
   --bronze:#8B632F;--green:#166534;--bad:#b42318;--warn:#9a3412;
@@ -123,9 +129,21 @@ function closeSheet(id){ const d=$(id); if(d && d.close) d.close(); }
 REG_STORAGE_KEY = "kcw.counter_sale.register"
 BOOK_STORAGE_KEY = "kcw.counter_sale.book"
 
+
+def css_with_accent(accent: str) -> str:
+    """Return shared CSS with --bronze set to the service accent color."""
+    hex_color = (accent or "").strip() or "#8B632F"
+    return CSS.replace("--bronze:#8B632F", f"--bronze:{hex_color}", 1)
+
+
 __all__ = [
+    "ACCENT_BACKORDER",
+    "ACCENT_CASH",
+    "ACCENT_CREDIT",
+    "ACCENT_SPECIAL",
     "CSS",
     "JS_HELPERS",
     "REG_STORAGE_KEY",
     "BOOK_STORAGE_KEY",
+    "css_with_accent",
 ]
