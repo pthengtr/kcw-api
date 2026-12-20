@@ -284,6 +284,12 @@ def test_cash_ui_renders():
     assert "price-btn" in html
     assert 'data-act="price"' in html
     assert "priceTiersFrom" in html
+    assert "ยอดก่อน VAT" in html
+    assert "VAT 7%" in html
+    assert "ก่อน VAT" in html
+    assert "unitPriceBtnHtml" in html
+    assert "billTotalsSheetHtml" in html
+    assert "fillBillTotals" in html
 
 
 def test_credit_ui_renders():
@@ -293,3 +299,7 @@ def test_credit_ui_renders():
     assert "รวม VAT" not in html
     assert "เลือกระดับราคา" in html
     assert "price-btn" in html
+    assert "ยอดก่อน VAT" in html
+    assert "VAT 7%" in html
+    assert "unitPriceBtnHtml" in html
+    assert "billTotalsSheetHtml" in html

@@ -113,7 +113,9 @@ _HTML = r"""<!doctype html>
 <footer class="footer" id="payBar">
   <div class="tot">
     <div><span id="qtyCount">0</span> รายการ</div>
-    <div class="n"><span id="grand">0.00</span></div>
+    <div id="totBeforeRow" class="tot-row hidden"><span>ยอดก่อน VAT</span><span id="totBefore">0.00</span></div>
+    <div id="totVatRow" class="tot-row hidden"><span>VAT 7%</span><span id="totVat">0.00</span></div>
+    <div class="tot-row net"><span>ยอดสุทธิ</span><span class="n" id="grand">0.00</span></div>
   </div>
   <button type="button" class="pay" id="btnPay" disabled>ยืนยันขาย</button>
 </footer>
@@ -157,7 +159,7 @@ _HTML = r"""<!doctype html>
 <dialog class="sheet" id="confirmSheet">
   <h3>ยืนยันขายเชื่อ</h3>
   <p class="meta">ลูกค้า <strong id="confCust"></strong></p>
-  <p>ยอดสุทธิ <strong id="confAmt">0.00</strong></p>
+  <div id="confTotals"></div>
   <p class="note bad hidden" id="confBlock"></p>
   <div class="acts">
     <button type="button" class="ok" id="confOk">บันทึกบิล</button>
@@ -314,14 +316,17 @@ function renderCart(){
           <input data-act="qty" type="number" min="0.01" step="1" value="${Number(L.qty)||1}">
           <button type="button" data-act="inc">+</button>
         </div>
-        <button type="button" class="price-btn" data-act="price">${money(L.price)}</button>
+        <button type="button" class="price-btn" data-act="price">${unitPriceBtnHtml(L.price, state.vatMode)}</button>
         <span class="amt">${money(L.amount)}</span>
         <button type="button" class="ghost danger" data-act="rm" style="padding:6px 8px">ลบ</button>
       </div>
     </div>`;
   }).join("");
   const t = (state.calc && state.calc.totals) || {};
-  $("grand").textContent = money(t.aftertax != null ? t.aftertax : 0);
+  fillBillTotals({
+    before: "totBefore", tax: "totVat", after: "grand",
+    beforeRow: "totBeforeRow", taxRow: "totVatRow",
+  }, t, state.vatMode);
   $("qtyCount").textContent = String(lines.length);
   const blocked = !!(state.calc && state.calc.blocked);
   $("btnPay").disabled = !WRITE || !state.customer || !lines.length || blocked || state.posting || !state.book;
@@ -472,7 +477,7 @@ $("btnPay").onclick = ()=>{
     show($("confBlock"), true);
   } else show($("confBlock"), false);
   $("confCust").textContent = (state.customer.acctname||"") + " (" + (state.customer.acctno||"") + ")";
-  $("confAmt").textContent = money(state.calc?.totals?.aftertax);
+  $("confTotals").innerHTML = billTotalsSheetHtml(state.calc?.totals, state.vatMode);
   $("confMsg").textContent = "";
   openSheet("confirmSheet");
 };
