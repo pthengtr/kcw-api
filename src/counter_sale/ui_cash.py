@@ -125,6 +125,24 @@ _HTML = r"""<!doctype html>
   <p class="err" id="oosErr"></p>
 </dialog>
 
+<dialog class="sheet" id="priceSheet">
+  <h3>เลือกระดับราคา</h3>
+  <p class="meta" id="priceSheetMeta"></p>
+  <div id="priceTierList" class="price-tiers"></div>
+  <div id="priceCustomBlock" class="hidden" style="margin-top:12px">
+    <label class="field"><span>กำหนดราคาเอง (ก่อน VAT)</span>
+      <input id="priceCustomIn" type="number" min="0" step="0.01">
+    </label>
+    <div class="acts" style="margin-top:8px">
+      <button type="button" id="priceCustomApply">ใช้ราคานี้</button>
+    </div>
+  </div>
+  <p class="meta" id="priceSheetHint" style="margin-top:10px">VAT คำนวณอัตโนมัติจากราคา PARTS9</p>
+  <div class="acts">
+    <button type="button" class="ghost" id="priceCancel">ปิด</button>
+  </div>
+</dialog>
+
 <dialog class="sheet" id="tenderSheet">
   <h3>ชำระเงิน</h3>
   <p class="meta">ยอดสุทธิ <strong id="tenderAmt">0.00</strong></p>
@@ -165,7 +183,7 @@ const state = {
   books: [], book: null, vatMode: "vat",
   lines: [], unlocked: new Set(), calc: null,
   meta: null, posting: false, tender: "cash",
-  oos: null, draftId: null,
+  oos: null, draftId: null, priceEditId: null,
 };
 
 document.getElementById("writeBadge").textContent = WRITE ? "เขียนได้" : "อ่านอย่างเดียว";
@@ -220,11 +238,38 @@ function fillBooks(){
 function lineChips(L){
   const m = L.margin || {};
   let html = "";
+  if (L.price_source === "override") html += `<span class="chip warn">กำหนดเอง</span> `;
+  else if (L.price_tier) html += `<span class="chip">ราคา ${esc(L.price_tier)}</span> `;
   if (L.below_cost_blocked) html += `<span class="chip bad">แดง · ต่ำกว่าทุน</span>`;
   else if (m.below_cost && L.below_cost_unlocked) html += `<span class="chip warn">ปลดบล็อกแล้ว</span>`;
   else if (m.low_margin) html += `<span class="chip warn">ส้ม · มาร์จินต่ำ</span>`;
   else if (m.has_cost === false) html += `<span class="chip muted">ไม่มีทุน</span>`;
   return html;
+}
+
+function defaultAtprice(){ return 1; }
+
+function openPriceSheet(lineId){
+  const L = findLine(lineId);
+  if (!L) return;
+  state.priceEditId = lineId;
+  const calcL = ((state.calc && state.calc.lines) || []).find(x => x.line_id === lineId);
+  $("priceSheetMeta").textContent = `${L.bcode || ""} · ${L.detail || L.descr || ""}`;
+  const tiers = priceTiersFrom(L.prices, L.use_pack);
+  const curTier = Number(L.atprice) || Number(calcL?.price_tier) || defaultAtprice();
+  const isOverride = L.price != null && String(L.price).trim() !== "";
+  $("priceTierList").innerHTML = tiers.length
+    ? tiers.map(t => `<button type="button" data-tier="${t.tier}" class="${(!isOverride && curTier===t.tier)?"on":""}">
+        <span class="lab">ราคา ${t.tier}</span>
+        <span class="val">${money(t.price)}</span>
+      </button>`).join("")
+    : `<p class="meta">ไม่มีระดับราคาใน PARTS9</p>`;
+  show($("priceCustomBlock"), !!CAN_UNLOCK);
+  $("priceCustomIn").value = isOverride ? String(L.price) : "";
+  $("priceSheetHint").textContent = CAN_UNLOCK
+    ? "เลือกระดับราคาจาก PARTS9 — VAT คำนวณอัตโนมัติ · กำหนดเองได้เฉพาะผู้มีสิทธิ์ (ราคาก่อน VAT)"
+    : "เลือกระดับราคาจาก PARTS9 — ระบบคำนวณ VAT อัตโนมัติ";
+  openSheet("priceSheet");
 }
 
 function renderCart(){
@@ -243,7 +288,7 @@ function renderCart(){
           <input data-act="qty" type="number" min="0.01" step="1" value="${Number(L.qty)||1}">
           <button type="button" data-act="inc">+</button>
         </div>
-        <input class="price-in" data-act="price" type="number" min="0" step="0.01" value="${Number(L.price)||0}">
+        <button type="button" class="price-btn" data-act="price">${money(L.price)}</button>
         <span class="amt">${money(L.amount)}</span>
         <button type="button" class="ghost danger" data-act="rm" style="padding:6px 8px">ลบ</button>
       </div>
@@ -291,8 +336,9 @@ $("cart").addEventListener("click", (ev)=>{
   const L = findLine(id);
   if (!L) return;
   const act = btn.dataset.act;
-  if (act === "inc") { L.qty = (Number(L.qty)||0) + 1; L.price = L.price; recalc(); }
+  if (act === "inc") { L.qty = (Number(L.qty)||0) + 1; recalc(); }
   if (act === "dec") { L.qty = Math.max(0.01, (Number(L.qty)||1) - 1); recalc(); }
+  if (act === "price") { openPriceSheet(id); return; }
   if (act === "rm") {
     state.lines = state.lines.filter(x => x.line_id !== id);
     state.unlocked.delete(id);
@@ -306,10 +352,30 @@ $("cart").addEventListener("change", (ev)=>{
   const row = el.closest(".line");
   const L = findLine(row && row.dataset.id);
   if (!L) return;
-  if (act === "qty") L.qty = Math.max(0.01, Number(el.value)||1);
-  if (act === "price") L.price = Number(el.value)||0;
+  if (act === "qty") { L.qty = Math.max(0.01, Number(el.value)||1); recalc(); }
+});
+
+$("priceTierList").addEventListener("click", (ev)=>{
+  const btn = ev.target.closest("[data-tier]");
+  if (!btn) return;
+  const L = findLine(state.priceEditId);
+  if (!L) return;
+  L.atprice = Number(btn.dataset.tier) || defaultAtprice();
+  L.price = null;
+  closeSheet("priceSheet");
+  state.priceEditId = null;
   recalc();
 });
+$("priceCustomApply").onclick = ()=>{
+  if (!CAN_UNLOCK) return;
+  const L = findLine(state.priceEditId);
+  if (!L) return;
+  L.price = Number($("priceCustomIn").value) || 0;
+  closeSheet("priceSheet");
+  state.priceEditId = null;
+  recalc();
+};
+$("priceCancel").onclick = ()=>{ state.priceEditId = null; closeSheet("priceSheet"); };
 
 async function addProduct(bcode){
   const code = String(bcode||"").trim();

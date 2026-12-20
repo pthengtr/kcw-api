@@ -30,12 +30,30 @@ def meta_payload(branch: str, *, sale_kind: str, write_enabled: bool, can_unlock
         "sale_kind": sale_kind,
         "write_enabled": write_enabled,
         "can_unlock_below_cost": can_unlock,
+        "can_override_price": can_unlock,  # same elevated gate
         "books": books_payload(branch, sale_kind),  # type: ignore[arg-type]
         "catchall_bcode": settings.catchall_bcode,
         "companion_url": (settings.companion_public_base_url or "").rstrip("/"),
         "receive_notes_url": (settings.receive_notes_public_base_url or "").rstrip("/"),
         "hq_po_url": (settings.hq_po_public_base_url or "").rstrip("/"),
     }
+
+
+def scrub_unauthorized_price_overrides(
+    lines: list[dict[str, Any]],
+    *,
+    allow_override: bool,
+) -> list[dict[str, Any]]:
+    """Non-elevated staff may only use PARTS9 PRICE1–5 tiers, not typed overrides."""
+    if allow_override:
+        return lines
+    out: list[dict[str, Any]] = []
+    for raw in lines:
+        row = dict(raw)
+        if row.get("price") is not None and str(row.get("price")).strip() != "":
+            row["price"] = None
+        out.append(row)
+    return out
 
 
 def enrich_lines(branch: str, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -70,8 +88,10 @@ def calc_payload(
     atprice: int,
     lines: list[dict[str, Any]],
     unlocked_line_ids: list[str] | None = None,
+    allow_price_override: bool = False,
 ) -> dict[str, Any]:
-    enriched = enrich_lines(branch, lines)
+    scrubbed = scrub_unauthorized_price_overrides(lines, allow_override=allow_price_override)
+    enriched = enrich_lines(branch, scrubbed)
     return calc_cart(
         enriched,
         vat_mode=vat_mode,
@@ -98,6 +118,7 @@ def post_payload(
     remarks: str = "",
     allow_oversell: bool = False,
     write_enabled: bool = False,
+    allow_price_override: bool = False,
 ) -> dict[str, Any]:
     if not write_enabled:
         raise CounterSaleError("write_disabled", "ยังไม่เปิด COUNTER_SALE_WRITE_ENABLED")
@@ -117,6 +138,7 @@ def post_payload(
         atprice=atprice,
         lines=lines,
         unlocked_line_ids=unlocked_line_ids,
+        allow_price_override=allow_price_override,
     )
     if calc.get("blocked"):
         raise CounterSaleError(
@@ -390,6 +412,7 @@ __all__ = [
     "meta_payload",
     "calc_payload",
     "post_payload",
+    "scrub_unauthorized_price_overrides",
     "unlock_below_cost",
     "search_customers",
     "search_products",

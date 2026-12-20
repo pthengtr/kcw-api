@@ -64,6 +64,12 @@ button:disabled{opacity:.55;cursor:default}
 .stepper button{border-radius:0;min-width:36px;min-height:36px;padding:0;background:#f8fafc;color:var(--text);font-size:18px;line-height:1}
 .stepper input{width:3.2rem;border:0;border-left:1px solid #d0d5dd;border-right:1px solid #d0d5dd;border-radius:0;text-align:center;padding:6px 2px;font-weight:650}
 .price-in{width:5.5rem;text-align:right;padding:6px 8px;border-radius:8px;font-weight:650}
+.price-btn{min-width:5.5rem;padding:6px 10px;border-radius:8px;font-weight:650;background:#f8fafc;color:var(--text);border:1px solid #d0d5dd;font-variant-numeric:tabular-nums}
+.price-tiers{display:grid;gap:8px;margin-top:4px}
+.price-tiers button{text-align:left;background:#fff;color:var(--text);border:1px solid var(--line);font-weight:600;display:flex;justify-content:space-between;gap:10px;align-items:center}
+.price-tiers button.on{outline:2px solid var(--bronze);background:var(--wash);color:var(--green)}
+.price-tiers button .lab{font-size:13px}
+.price-tiers button .val{font-variant-numeric:tabular-nums;font-size:14px}
 .amt{margin-left:auto;font-weight:700;font-variant-numeric:tabular-nums}
 .footer{position:fixed;left:0;right:0;bottom:0;z-index:25;background:#fff;border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom));display:flex;gap:10px;align-items:center;justify-content:space-between;box-shadow:0 -4px 16px rgba(15,23,42,.06)}
 .footer .tot{font-size:13px;line-height:1.35}
@@ -124,6 +130,19 @@ function $(id){ return document.getElementById(id); }
 function show(el, on){ if(!el) return; el.classList.toggle("hidden", !on); }
 function openSheet(id){ const d=$(id); if(d && d.showModal) d.showModal(); }
 function closeSheet(id){ const d=$(id); if(d && d.close) d.close(); }
+/** PARTS9 PRICE1–5 (or PRICEM) slots that are set (>0). */
+function priceTiersFrom(prices, usePack){
+  const bag = prices || {};
+  const prefix = usePack ? "PRICEM" : "PRICE";
+  const out = [];
+  for (let t = 1; t <= 5; t++) {
+    const key = prefix + t;
+    const raw = bag[key] != null ? bag[key] : bag[key.toLowerCase()];
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) out.push({ tier: t, price: n, key: key });
+  }
+  return out;
+}
 """
 
 REG_STORAGE_KEY = "kcw.counter_sale.register"

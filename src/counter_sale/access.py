@@ -26,6 +26,11 @@ def can_unlock_below_cost(line_user_id: str) -> bool:
     return is_elevated_access(access)
 
 
+def can_override_price(line_user_id: str) -> bool:
+    """Custom typed unit price — same elevated gate as below-cost unlock."""
+    return can_unlock_below_cost(line_user_id)
+
+
 def can_cancel_bill(line_user_id: str) -> bool:
     return can_unlock_below_cost(line_user_id)
 
@@ -47,6 +52,7 @@ def access_group(line_user_id: str) -> str:
 __all__ = [
     "ELEVATED_ACCESS_GROUPS",
     "can_cancel_bill",
+    "can_override_price",
     "can_unlock_below_cost",
     "access_group",
     "is_elevated_access",

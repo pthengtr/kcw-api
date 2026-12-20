@@ -9,7 +9,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from src.counter_sale import APP, SESSION_COOKIE, db, service
-from src.counter_sale.access import can_unlock_below_cost
+from src.counter_sale.access import can_override_price, can_unlock_below_cost
 from src.counter_sale.config import get_counter_sale_settings
 from src.counter_sale.errors import CounterSaleError
 from src.counter_sale.ui_backorder import page as backorder_page
@@ -351,6 +351,7 @@ def _mount_sale_ui(mode: str, page_fn):
                 atprice=body.atprice,
                 lines=body.lines,
                 unlocked_line_ids=body.unlocked_line_ids,
+                allow_price_override=can_override_price(ident.line_user_id),
             )
         except Exception as exc:
             return _err(exc)
@@ -379,6 +380,7 @@ def _mount_sale_ui(mode: str, page_fn):
                 remarks=body.remarks,
                 allow_oversell=body.allow_oversell,
                 write_enabled=_write_enabled(),
+                allow_price_override=can_override_price(ident.line_user_id),
             )
         except Exception as exc:
             return _err(exc)
