@@ -29,7 +29,14 @@ Sticky device register (localStorage) picks the Non-VAT cash book when several m
 
 - Default cash / walk-in: `ICMAS.PRICE1` (ราคาหน้าร้าน)
 - Credit customer: `ARMAS.ATPRICE` → `PRICE{n}` with fallback to PRICE1
+- Pack unit (`UI2`, `MTP2` > 1): `PRICEM{n}` for the large unit; stock cut = `qty × MTP`
+- Unit labels with `*` are compared after stripping `*` (PARTS9 values unchanged)
 - Override allowed → `SIDET.PRICE`
+
+## Dry Run
+
+With `COUNTER_SALE_WRITE_ENABLED` unset/false, cash/credit **post** returns a Dry Run plan
+(`dry_run: true`) — calc + MTP stock preview — without writing SIMAS/SIDET/ICMAS.
 
 ## Cost / margin gates
 

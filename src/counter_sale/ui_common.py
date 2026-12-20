@@ -71,6 +71,10 @@ button:disabled{opacity:.55;cursor:default}
 .price-tiers button.on{outline:2px solid var(--bronze);background:var(--wash);color:var(--green)}
 .price-tiers button .lab{font-size:13px}
 .price-tiers button .val{font-variant-numeric:tabular-nums;font-size:14px}
+.unit-pick{display:inline-flex;flex-wrap:nowrap;gap:4px;margin:4px 0 0;align-items:center}
+.unit-pick button.unit{min-height:30px;border:1px solid #d0d5dd;background:#fff;border-radius:999px;padding:3px 9px;font-size:12px;font-weight:650;color:#334155}
+.unit-pick button.unit.on{background:var(--bronze);color:#fff;border-color:var(--bronze)}
+.unit-stock{display:block;margin-top:2px;font-size:11px;color:var(--muted);white-space:nowrap}
 .amt{margin-left:auto;font-weight:700;font-variant-numeric:tabular-nums}
 .footer{position:fixed;left:0;right:0;bottom:0;z-index:25;background:#fff;border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom));display:flex;gap:10px;align-items:center;justify-content:space-between;box-shadow:0 -4px 16px rgba(15,23,42,.06)}
 .footer .tot{font-size:13px;line-height:1.35;flex:1;min-width:0}
@@ -192,6 +196,96 @@ function priceTiersFrom(prices, usePack){
     if (Number.isFinite(n) && n > 0) out.push({ tier: t, price: n, key: key });
   }
   return out;
+}
+/** Compare PARTS9 units after stripping ``*`` (logic only; labels stay as-is). */
+function normalizeUi(ui){
+  return String(ui == null ? "" : ui).replace(/\*/g, "").trim();
+}
+function uiEq(a, b){
+  const left = normalizeUi(a);
+  const right = normalizeUi(b);
+  return !!left && left === right;
+}
+function packFields(p){
+  const ui2 = String((p && p.ui2) || "").trim();
+  const mtp2 = Number((p && p.mtp2) || 0);
+  let ui1 = String((p && p.ui1) || "").trim();
+  if (!ui1) {
+    const ui = String((p && p.ui) || "").trim();
+    if (ui && (!ui2 || !uiEq(ui, ui2))) ui1 = ui;
+  }
+  return {
+    ui1,
+    ui2,
+    mtp2: (mtp2 > 1 && ui2 && !uiEq(ui1, ui2)) ? mtp2 : null,
+  };
+}
+function mtpForUi(ln, ui){
+  const asked = String(ui || (ln && ln.ui) || "").trim();
+  const ui2 = String((ln && ln.ui2) || "").trim();
+  const mtp2 = Number((ln && ln.mtp2) || 0);
+  if (asked && ui2 && uiEq(asked, ui2) && mtp2 > 1) return mtp2;
+  return 1;
+}
+function unitPickHtml(L){
+  const ui1 = String(L.ui1 || "").trim();
+  const ui2 = String(L.ui2 || "").trim();
+  const mtp2 = Number(L.mtp2);
+  const current = String(L.ui || ui1 || "").trim();
+  const id = L.line_id || "";
+  if (!ui1 || !ui2 || !(mtp2 > 1) || uiEq(ui1, ui2)) {
+    return `<span class="meta">${esc(current || "—")}</span>`;
+  }
+  const smallOn = !current || uiEq(current, ui1) ? " on" : "";
+  const largeOn = uiEq(current, ui2) ? " on" : "";
+  const mtp = Number(L.mtp) > 0 ? Number(L.mtp) : mtpForUi(L, current);
+  const stockHint = mtp > 1
+    ? `<span class="unit-stock">= ${((Number(L.qty)||0) * mtp).toLocaleString("th-TH")}${ui1 ? " " + esc(ui1) : ""}</span>`
+    : "";
+  return `<div class="unit-pick" role="group" aria-label="หน่วย ${esc(L.bcode || "")}">
+    <button type="button" class="unit${smallOn}" data-act="unit" data-u="${esc(ui1)}">${esc(ui1)}</button>
+    <button type="button" class="unit${largeOn}" data-act="unit" data-u="${esc(ui2)}">${esc(ui2)} ×${esc(String(mtp2))}</button>
+  </div>${stockHint}`;
+}
+function applyLineUnit(L, ui){
+  if (!L) return false;
+  const next = String(ui || "").trim();
+  if (!next || uiEq(next, L.ui)) return false;
+  const newMtp = mtpForUi(L, next);
+  L.ui = next;
+  L.mtp = newMtp;
+  L.use_pack = newMtp > 1;
+  L.price = null; // re-resolve PRICE vs PRICEM for the chosen unit
+  return true;
+}
+function lineFromProduct(p, extras){
+  const pack = packFields(p || {});
+  const ui = String((p && (p.ui || pack.ui1)) || "").trim() || "หน่วย";
+  const mtp = mtpForUi({...pack, ui}, ui);
+  return Object.assign({
+    line_id: uid(),
+    bcode: p.bcode,
+    detail: p.descr,
+    ui,
+    ui1: pack.ui1 || p.ui1 || p.ui || "",
+    ui2: pack.ui2 || p.ui2 || "",
+    mtp2: pack.mtp2 || p.mtp2 || null,
+    mtp,
+    use_pack: mtp > 1,
+    qty: 1,
+    price: null,
+    prices: p.prices,
+    costlast: p.costlast,
+    costnet: p.costnet,
+    fifo_unit: p.fifo_unit,
+    qtyoh2: p.qtyoh2,
+    isvat: p.isvat || "N",
+  }, extras || {});
+}
+function stockNeed(L){
+  const qty = Number(L && L.qty) || 0;
+  const mtp = Number(L && L.mtp) > 0 ? Number(L.mtp) : mtpForUi(L, L && L.ui);
+  return qty * (mtp || 1);
 }
 """
 

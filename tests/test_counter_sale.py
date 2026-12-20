@@ -284,6 +284,9 @@ def test_cash_ui_renders():
     assert "price-btn" in html
     assert 'data-act="price"' in html
     assert "priceTiersFrom" in html
+    assert "unitPickHtml" in html
+    assert "applyLineUnit" in html
+    assert "normalizeUi" in html
     assert "ยอดก่อน VAT" in html
     assert "VAT 7%" in html
     assert "ก่อน VAT" in html
@@ -299,7 +302,86 @@ def test_credit_ui_renders():
     assert "รวม VAT" not in html
     assert "เลือกระดับราคา" in html
     assert "price-btn" in html
+    assert "unitPickHtml" in html
+    assert "Dry Run" in html
     assert "ยอดก่อน VAT" in html
     assert "VAT 7%" in html
     assert "unitPriceBtnHtml" in html
     assert "billTotalsSheetHtml" in html
+
+
+def test_normalize_ui_strips_star_for_compare():
+    from src.counter_sale.units import line_mtp, normalize_ui, ui_eq
+
+    assert normalize_ui("ลัง*") == "ลัง"
+    assert normalize_ui("*กล่อง") == "กล่อง"
+    assert ui_eq("ลัง*", "ลัง")
+    product = {"UI1": "หน่วย", "UI2": "ลัง*", "MTP2": 12}
+    assert line_mtp("ลัง", product) == 12
+    assert line_mtp("ลัง*", product) == 12
+    assert line_mtp("หน่วย", product) == 1
+
+
+def test_pack_price_uses_pricem_and_mtp_stock():
+    lines = [
+        {
+            "line_id": "L0",
+            "bcode": "A",
+            "qty": 2,
+            "ui": "ลัง",
+            "ui1": "หน่วย",
+            "ui2": "ลัง*",
+            "mtp2": 10,
+            "prices": {"PRICE1": 10, "PRICEM1": 95},
+            "isvat": "N",
+            "costlast": 5,
+        }
+    ]
+    cart = calc_cart(lines, vat_mode="non_vat", atprice=1)
+    row = cart["lines"][0]
+    assert row["use_pack"] is True
+    assert row["mtp"] == 10
+    assert row["stock_qty"] == 20
+    assert row["price"] == 95.0
+    assert row["amount"] == 190.0
+    assert row["price_source"] == "pricem1"
+
+
+def test_dry_run_post_when_write_disabled(monkeypatch):
+    from src.counter_sale import service as svc
+
+    monkeypatch.setattr(
+        svc,
+        "lookup_product",
+        lambda _branch, _bcode: {
+            "bcode": "A1",
+            "descr": "test",
+            "ui": "หน่วย",
+            "ui1": "หน่วย",
+            "ui2": "ลัง",
+            "mtp2": 10,
+            "prices": {"PRICE1": 10, "PRICEM1": 90},
+            "isvat": "N",
+            "costlast": 1,
+            "qtyoh2": 100,
+        },
+    )
+    result = svc.post_payload(
+        "HQ",
+        sale_kind="cash",
+        vat_mode="non_vat",
+        bookno="0",
+        prefix="0K",
+        acctno="000",
+        acctname="เงินสด",
+        operator="Tester",
+        lines=[{"bcode": "A1", "qty": 1, "ui": "ลัง", "ui1": "หน่วย", "ui2": "ลัง", "mtp2": 10,
+                "prices": {"PRICE1": 10, "PRICEM1": 90}, "isvat": "N", "costlast": 1}],
+        write_enabled=False,
+        allow_price_override=True,
+    )
+    assert result["dry_run"] is True
+    assert result["billno"] is None
+    assert result["lines"][0]["mtp"] == 10
+    assert result["lines"][0]["stock_qty"] == 10
+    assert result["aftertax"] == 90.0

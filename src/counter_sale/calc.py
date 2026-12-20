@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from src.counter_sale.margin import evaluate_line_margin
 from src.counter_sale.pricing import resolve_unit_price
+from src.counter_sale.units import apply_pack_fields
 
 _CENT = Decimal("0.01")
 _VAT_RATE = Decimal("7")
@@ -128,15 +129,19 @@ def calc_cart(
     warn_count = 0
 
     for idx, raw in enumerate(lines):
-        bcode = str(raw.get("bcode") or "").strip()
-        qty = float(raw.get("qty") or 0)
-        line_id = str(raw.get("line_id") or f"L{idx}")
-        override = raw.get("price")
-        prices = raw.get("prices") or {}
-        use_pack = bool(raw.get("use_pack"))
-        isvat = line_is_vat(raw)
+        row = apply_pack_fields(dict(raw))
+        bcode = str(row.get("bcode") or "").strip()
+        qty = float(row.get("qty") or 0)
+        line_id = str(row.get("line_id") or f"L{idx}")
+        override = row.get("price")
+        prices = row.get("prices") or {}
+        use_pack = bool(row.get("use_pack"))
+        mtp = float(row.get("mtp") or 1) or 1.0
+        if mtp <= 0:
+            mtp = 1.0
+        isvat = line_is_vat(row)
         # Per-line tier (staff picked PRICE1–5) wins over cart default ATPRICE.
-        line_tier = raw.get("atprice")
+        line_tier = row.get("atprice")
         try:
             line_atprice = int(line_tier) if line_tier is not None and str(line_tier).strip() != "" else int(atprice or 1)
         except (TypeError, ValueError):
@@ -159,16 +164,24 @@ def calc_cart(
         # SIDET/UI unit is 2-dp; line amount may differ slightly when Ex-VAT was
         # kept precise through qty×unit (authoritative for bill totals).
         unit_price = money(unit_net)
-        # Margin compares net sell vs cost; unit_price is already net for VAT+ISVAT.
+        # Margin: PRICEM / pack sell is per pack; cost is per primary unit → × MTP.
+        cost_scale = Decimal(str(mtp)) if use_pack and mtp > 1 else Decimal("1")
+        fifo = row.get("fifo_unit")
+        costlast = row.get("costlast")
+        costnet = row.get("costnet")
+        if cost_scale != 1:
+            fifo = (Decimal(str(fifo)) * cost_scale) if fifo not in (None, "") else fifo
+            costlast = (Decimal(str(costlast)) * cost_scale) if costlast not in (None, "") else costlast
+            costnet = (Decimal(str(costnet)) * cost_scale) if costnet not in (None, "") else costnet
         margin = evaluate_line_margin(
             unit_price=unit_price,
             vat_mode=mode,
-            fifo_unit=raw.get("fifo_unit"),
-            costlast=raw.get("costlast"),
-            costnet=raw.get("costnet"),
+            fifo_unit=fifo,
+            costlast=costlast,
+            costnet=costnet,
         )
         below = bool(margin.get("below_cost"))
-        line_unlocked = line_id in unlocked or str(raw.get("below_cost_unlocked") or "") in {
+        line_unlocked = line_id in unlocked or str(row.get("below_cost_unlocked") or "") in {
             "1",
             "true",
             "Y",
@@ -178,13 +191,20 @@ def calc_cart(
             blocked = True
         if margin.get("low_margin") and not below:
             warn_count += 1
+        ui = str(row.get("ui") or "หน่วย")[:10]
         prepared.append(
             {
                 "line_id": line_id,
                 "bcode": bcode,
-                "detail": str(raw.get("detail") or raw.get("descr") or "")[:80],
+                "detail": str(row.get("detail") or row.get("descr") or "")[:80],
                 "qty": qty,
-                "ui": str(raw.get("ui") or "หน่วย")[:10],
+                "ui": ui,
+                "ui1": str(row.get("ui1") or "")[:10],
+                "ui2": str(row.get("ui2") or "")[:10],
+                "mtp2": float(row.get("mtp2") or 0) or None,
+                "mtp": mtp,
+                "use_pack": use_pack,
+                "stock_qty": float(qty) * mtp if qty > 0 else 0.0,
                 "price": float(unit_price),
                 "gross_price": float(gross),
                 "amount": float(amt),
@@ -194,7 +214,7 @@ def calc_cart(
                 "margin": margin,
                 "below_cost_blocked": hard_block,
                 "below_cost_unlocked": line_unlocked,
-                "remark": str(raw.get("remark") or "")[:60],
+                "remark": str(row.get("remark") or "")[:60],
             }
         )
 

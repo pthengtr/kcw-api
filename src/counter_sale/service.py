@@ -18,6 +18,7 @@ from src.counter_sale.notify import (
     notify_special_status,
 )
 from src.counter_sale.parts9 import get_customer, lookup_product, search_customers, search_products
+from src.counter_sale.units import apply_pack_fields, stock_units
 from src.counter_sale.writers.simas_sale import post_sale
 
 log = logging.getLogger("kcw.counter_sale.service")
@@ -61,22 +62,31 @@ def enrich_lines(branch: str, lines: list[dict[str, Any]]) -> list[dict[str, Any
     for raw in lines:
         row = dict(raw)
         bcode = str(row.get("bcode") or "").strip()
-        if bcode and not row.get("prices"):
+        product: dict[str, Any] | None = None
+        need_lookup = bool(bcode) and (
+            not row.get("prices")
+            or not row.get("isvat")
+            or not row.get("ui1")
+            or (row.get("ui2") is None and row.get("mtp2") is None)
+        )
+        if need_lookup:
             product = lookup_product(branch, bcode)
-            if product:
-                row.setdefault("detail", product.get("descr"))
-                row.setdefault("ui", product.get("ui"))
+        if product:
+            row.setdefault("detail", product.get("descr"))
+            row.setdefault("ui", product.get("ui") or product.get("ui1"))
+            row.setdefault("ui1", product.get("ui1") or product.get("ui"))
+            if product.get("ui2") is not None:
+                row.setdefault("ui2", product.get("ui2"))
+            if product.get("mtp2") is not None:
+                row.setdefault("mtp2", product.get("mtp2"))
+            if not row.get("prices"):
                 row["prices"] = product.get("prices") or {}
-                row.setdefault("costlast", product.get("costlast"))
-                row.setdefault("costnet", product.get("costnet"))
-                row.setdefault("fifo_unit", product.get("fifo_unit"))
-                row.setdefault("qtyoh2", product.get("qtyoh2"))
-                row.setdefault("isvat", product.get("isvat") or "N")
-        elif bcode and not row.get("isvat"):
-            product = lookup_product(branch, bcode)
-            if product:
-                row["isvat"] = product.get("isvat") or "N"
-                row.setdefault("prices", product.get("prices") or {})
+            row.setdefault("costlast", product.get("costlast"))
+            row.setdefault("costnet", product.get("costnet"))
+            row.setdefault("fifo_unit", product.get("fifo_unit"))
+            row.setdefault("qtyoh2", product.get("qtyoh2"))
+            row.setdefault("isvat", product.get("isvat") or "N")
+        apply_pack_fields(row, product)
         out.append(row)
     return out
 
@@ -100,6 +110,89 @@ def calc_payload(
     )
 
 
+def _post_lines_from_calc(calc: dict[str, Any]) -> list[dict[str, Any]]:
+    post_lines: list[dict[str, Any]] = []
+    for L in calc.get("lines") or []:
+        post_lines.append(
+            {
+                "bcode": L["bcode"],
+                "qty": L["qty"],
+                "price": L["price"],
+                # Authoritative line net from calc (may ≠ qty×2-dp price after Ex-VAT strip).
+                "amount": L["amount"],
+                "detail": L.get("detail"),
+                "ui": L.get("ui"),
+                "mtp": L.get("mtp"),
+                "use_pack": L.get("use_pack"),
+                "remark": L.get("remark"),
+            }
+        )
+    return post_lines
+
+
+def _dry_run_plan(
+    branch: str,
+    *,
+    sale_kind: str,
+    vat_mode: VatMode,
+    bookno: str | None,
+    prefix: str | None,
+    acctno: str,
+    acctname: str,
+    calc: dict[str, Any],
+    post_lines: list[dict[str, Any]],
+) -> dict[str, Any]:
+    from src.counter_sale.books import get_book
+    from src.counter_sale.calc import normalize_vat_mode
+
+    vat_kind = normalize_vat_mode(vat_mode)
+    book = get_book(
+        branch,
+        sale_kind=sale_kind,  # type: ignore[arg-type]
+        vat_kind=vat_kind,  # type: ignore[arg-type]
+        bookno=bookno,
+        prefix=prefix,
+    )
+    totals = calc.get("totals") or {}
+    preview_lines: list[dict[str, Any]] = []
+    for L in calc.get("lines") or []:
+        mtp = float(L.get("mtp") or 1) or 1.0
+        qty = float(L.get("qty") or 0)
+        preview_lines.append(
+            {
+                "bcode": L.get("bcode"),
+                "detail": L.get("detail"),
+                "qty": qty,
+                "ui": L.get("ui"),
+                "mtp": mtp,
+                "use_pack": bool(L.get("use_pack")),
+                "stock_qty": float(L.get("stock_qty") or stock_units(qty, mtp)),
+                "price": L.get("price"),
+                "amount": L.get("amount"),
+            }
+        )
+    return {
+        "dry_run": True,
+        "status": "dry_run",
+        "billno": None,
+        "message": "COUNTER_SALE_WRITE_ENABLED ยังปิด — ยังไม่เขียน PARTS9 (Dry Run)",
+        "branch": branch.upper(),
+        "sale_kind": sale_kind,
+        "vat_kind": vat_kind,
+        "bookno": book.bookno if book else bookno,
+        "prefix": book.prefix if book else prefix,
+        "acctno": acctno or ("000" if sale_kind == "cash" else ""),
+        "acctname": acctname or ("เงินสด" if sale_kind == "cash" else ""),
+        "beforetax": totals.get("beforetax"),
+        "tax": totals.get("tax"),
+        "aftertax": totals.get("aftertax"),
+        "lines": preview_lines,
+        "line_count": len(preview_lines),
+        "write_enabled": False,
+        "payload_lines": post_lines,
+    }
+
+
 def post_payload(
     branch: str,
     *,
@@ -120,10 +213,7 @@ def post_payload(
     write_enabled: bool = False,
     allow_price_override: bool = False,
 ) -> dict[str, Any]:
-    if not write_enabled:
-        raise CounterSaleError("write_disabled", "ยังไม่เปิด COUNTER_SALE_WRITE_ENABLED")
-
-    if draft_id and idempotency_key:
+    if draft_id and idempotency_key and write_enabled:
         claimed = db.claim_draft_idempotency(draft_id, idempotency_key)
         if claimed and claimed.get("posted_billno"):
             return {
@@ -147,19 +237,19 @@ def post_payload(
             details={"lines": [L for L in calc["lines"] if L.get("below_cost_blocked")]},
         )
 
-    post_lines = []
-    for L in calc["lines"]:
-        post_lines.append(
-            {
-                "bcode": L["bcode"],
-                "qty": L["qty"],
-                "price": L["price"],
-                # Authoritative line net from calc (may ≠ qty×2-dp price after Ex-VAT strip).
-                "amount": L["amount"],
-                "detail": L.get("detail"),
-                "ui": L.get("ui"),
-                "remark": L.get("remark"),
-            }
+    post_lines = _post_lines_from_calc(calc)
+
+    if not write_enabled:
+        return _dry_run_plan(
+            branch,
+            sale_kind=sale_kind,
+            vat_mode=vat_mode,
+            bookno=bookno,
+            prefix=prefix,
+            acctno=acctno,
+            acctname=acctname,
+            calc=calc,
+            post_lines=post_lines,
         )
 
     result = post_sale(
@@ -175,6 +265,7 @@ def post_payload(
         remarks=remarks,
         allow_oversell=allow_oversell,
     )
+    result["dry_run"] = False
 
     if draft_id:
         try:
@@ -306,6 +397,8 @@ def post_special_sale(
     if intent in {"inclusive", "exclusive", "vat"}:
         vat_mode = "vat"
     sale_kind = str(order.get("sale_kind") or "cash")
+    if not write_enabled:
+        raise CounterSaleError("write_disabled", "ยังไม่เปิด COUNTER_SALE_WRITE_ENABLED")
     result = post_payload(
         str(order.get("branch") or "HQ"),
         sale_kind=sale_kind,
@@ -325,7 +418,7 @@ def post_special_sale(
             }
         ],
         remarks=soft_sku[:30],
-        write_enabled=write_enabled,
+        write_enabled=True,
         allow_oversell=True,
     )
     order["status"] = "closed"

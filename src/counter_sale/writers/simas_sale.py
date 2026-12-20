@@ -18,6 +18,8 @@ from src.counter_sale.docno import (
     vat_stem,
 )
 from src.counter_sale.errors import CounterSaleError
+from src.counter_sale.units import line_mtp as _resolve_line_mtp
+from src.counter_sale.units import stock_units as _stock_units
 from src.transfer.writers._engine import (
     _fetch_icmas_row,
     transfer_write_permission_hint,
@@ -27,20 +29,8 @@ from src.transfer.writers.iclow_low import ensure_hq_low_stock_iclow
 
 
 def _line_mtp(product: dict[str, Any], ui: str) -> float:
-    chosen = (ui or "").strip()
-    ui2 = str(product.get("UI2") or "").strip()
-    try:
-        mtp2 = float(product.get("MTP2") or 1) or 1.0
-    except (TypeError, ValueError):
-        mtp2 = 1.0
-    if chosen and ui2 and chosen == ui2 and mtp2 > 1:
-        return mtp2
-    return 1.0
-
-
-def _stock_units(qty: float, mtp: float) -> float:
-    factor = float(mtp or 0) or 1.0
-    return abs(float(qty or 0)) * factor
+    """Match POS / Service: UI2 uses MTP2; strip ``*`` before comparing units."""
+    return _resolve_line_mtp(ui, product)
 
 
 def _next_billno(conn, book: SaleBook, when: datetime) -> str:

@@ -169,8 +169,8 @@ _HTML = r"""<!doctype html>
 </dialog>
 
 <dialog class="sheet" id="doneSheet">
-  <h3>บันทึกแล้ว</h3>
-  <p>เลขบิล <strong id="doneBill"></strong></p>
+  <h3 id="doneTitle">บันทึกแล้ว</h3>
+  <p id="doneMsg">เลขบิล <strong id="doneBill"></strong></p>
   <div class="acts">
     <a class="btn ok" id="doneRecv" href="#" target="_blank" rel="noopener">เปิดรับชำระ</a>
     <button type="button" class="ghost" id="doneCopy">คัดลอกเลขบิล</button>
@@ -196,7 +196,7 @@ const state = {
   custTimer: null, priceEditId: null,
 };
 
-$("writeBadge").textContent = WRITE ? "เขียนได้" : "อ่านอย่างเดียว";
+$("writeBadge").textContent = WRITE ? "เขียนได้" : "Dry Run (ยังไม่เขียน PARTS9)";
 
 function atprice(){ return Number(state.customer?.atprice) || 1; }
 
@@ -300,15 +300,35 @@ function openPriceSheet(lineId){
   openSheet("priceSheet");
 }
 
+function mergeCalcOntoLines(){
+  const calcLines = (state.calc && state.calc.lines) || [];
+  return (state.lines || []).map((raw)=>{
+    const calcL = calcLines.find(x => x.line_id === raw.line_id) || {};
+    return Object.assign({}, raw, calcL, {
+      ui: raw.ui || calcL.ui,
+      ui1: raw.ui1 || calcL.ui1,
+      ui2: raw.ui2 || calcL.ui2,
+      mtp2: raw.mtp2 != null ? raw.mtp2 : calcL.mtp2,
+      mtp: raw.mtp != null ? raw.mtp : calcL.mtp,
+      use_pack: raw.use_pack != null ? raw.use_pack : calcL.use_pack,
+      prices: raw.prices || calcL.prices,
+      qty: raw.qty,
+      price: calcL.price != null ? calcL.price : raw.price,
+      amount: calcL.amount != null ? calcL.amount : raw.amount,
+      line_id: raw.line_id,
+    });
+  });
+}
 function renderCart(){
   const box = $("cart");
-  const lines = (state.calc && state.calc.lines) || state.lines;
+  const lines = mergeCalcOntoLines();
   show($("emptyCart"), !lines.length);
   box.innerHTML = lines.map((L)=>{
     const id = L.line_id;
     return `<div class="line ${L.below_cost_blocked?"blocked":""}" data-id="${esc(id)}">
       <div class="title">${esc(L.detail||"—")}</div>
       <div class="code">${esc(L.bcode)}</div>
+      ${unitPickHtml(L)}
       <div style="margin-top:4px">${lineChips(L)}</div>
       <div class="acts">
         <div class="stepper">
@@ -329,7 +349,7 @@ function renderCart(){
   }, t, state.vatMode);
   $("qtyCount").textContent = String(lines.length);
   const blocked = !!(state.calc && state.calc.blocked);
-  $("btnPay").disabled = !WRITE || !state.customer || !lines.length || blocked || state.posting || !state.book;
+  $("btnPay").disabled = !state.customer || !lines.length || blocked || state.posting || !state.book;
   if (blocked) {
     $("blockBanner").textContent = state.calc.block_message || "ราคาต่ำกว่าทุน — ติดต่อแอดมินเพื่อปลดบล็อก หรือแก้ราคาให้ไม่ต่ำกว่าทุน";
     show($("blockBanner"), true);
@@ -354,6 +374,10 @@ $("cart").addEventListener("click", (ev)=>{
   const act = btn.dataset.act;
   if (act==="inc") { L.qty = (Number(L.qty)||0)+1; recalc(); }
   if (act==="dec") { L.qty = Math.max(0.01,(Number(L.qty)||1)-1); recalc(); }
+  if (act==="unit") {
+    if (applyLineUnit(L, btn.dataset.u)) recalc();
+    return;
+  }
   if (act==="price") { openPriceSheet(id); return; }
   if (act==="rm") { state.lines = state.lines.filter(x=>x.line_id!==id); state.unlocked.delete(id); recalc(); }
 });
@@ -421,10 +445,12 @@ async function addProduct(bcode){
   const code = String(bcode||"").trim(); if (!code) return;
   try {
     const p = await api("product?bcode="+encodeURIComponent(code));
+    const draft = lineFromProduct(p, { atprice: atprice() });
     const oh = Number(p.qtyoh2);
-    if (Number.isFinite(oh) && oh < 1) {
-      state.oos = { product:p, oh };
-      $("oosMsg").textContent = `${p.bcode} · OH ${oh}`;
+    const need = stockNeed(draft);
+    if (Number.isFinite(oh) && oh < need) {
+      state.oos = { product:p, oh, draft, need };
+      $("oosMsg").textContent = `${p.bcode} · OH ${oh} / ต้องการ ${need}${draft.ui ? " ("+draft.ui+")" : ""}`;
       $("oosQty").value = "1";
       $("oosPrice").value = String(p.prices?.["PRICE"+atprice()] || p.price1 || "");
       $("oosErr").textContent = "";
@@ -432,14 +458,9 @@ async function addProduct(bcode){
       $("scan").value = "";
       return;
     }
-    const prices = p.prices || {};
-    const existing = state.lines.find(L => L.bcode === p.bcode);
+    const existing = state.lines.find(L => L.bcode === p.bcode && uiEq(L.ui, draft.ui));
     if (existing) existing.qty = (Number(existing.qty)||0) + 1;
-    else state.lines.push({
-      line_id: uid(), bcode: p.bcode, detail: p.descr, ui: p.ui,
-      qty: 1, price: null, prices, costlast: p.costlast, costnet: p.costnet, fifo_unit: p.fifo_unit,
-      isvat: p.isvat || "N",
-    });
+    else state.lines.push(draft);
     $("scan").value = "";
     $("scanHint").textContent = p.descr || p.bcode;
     $("scanHint").className = "meta";
@@ -511,7 +532,8 @@ $("confOk").onclick = async ()=>{
     return;
   }
   state.posting = true; $("confOk").disabled = true;
-  $("confMsg").textContent = "กำลังบันทึก…";
+  $("confMsg").textContent = WRITE ? "กำลังบันทึก…" : "กำลัง Dry Run…";
+  $("confMsg").className = "meta";
   try {
     const res = await api("post", {method:"POST", body:{
       vat_mode: state.vatMode,
@@ -523,13 +545,22 @@ $("confOk").onclick = async ()=>{
       idempotency_key: "credit-"+Date.now()+"-"+Math.random().toString(36).slice(2,8),
     }});
     closeSheet("confirmSheet");
-    $("doneBill").textContent = res.billno || "—";
-    const url = res.receive_notes_url || (state.meta && state.meta.receive_notes_url);
-    const a = $("doneRecv");
-    if (url) { a.href = url; show(a, true); } else show(a, false);
+    if (res.dry_run) {
+      $("doneTitle").textContent = "Dry Run — ยังไม่เขียน PARTS9";
+      $("doneMsg").innerHTML = `${esc(res.message || "ทดสอบสำเร็จ")} · ยอดสุทธิ <strong>${money(res.aftertax)}</strong> · ${esc(String(res.line_count||0))} รายการ`;
+      show($("doneRecv"), false);
+      show($("doneCopy"), false);
+    } else {
+      $("doneTitle").textContent = "บันทึกแล้ว";
+      $("doneMsg").innerHTML = `เลขบิล <strong id="doneBill">${esc(res.billno || "—")}</strong>`;
+      const url = res.receive_notes_url || (state.meta && state.meta.receive_notes_url);
+      const a = $("doneRecv");
+      if (url) { a.href = url; show(a, true); } else show(a, false);
+      show($("doneCopy"), true);
+      state.lines = []; state.unlocked.clear(); state.calc = null;
+      renderCart();
+    }
     openSheet("doneSheet");
-    state.lines = []; state.unlocked.clear(); state.calc = null;
-    renderCart();
   } catch(e) {
     $("confMsg").textContent = e.message || String(e);
     $("confMsg").className = "err";
@@ -538,7 +569,11 @@ $("confOk").onclick = async ()=>{
   }
 };
 $("doneCopy").onclick = async ()=>{
-  try { await navigator.clipboard.writeText($("doneBill").textContent); $("doneCopy").textContent = "คัดลอกแล้ว"; } catch(e) {}
+  try {
+    const el = $("doneBill");
+    await navigator.clipboard.writeText(el ? el.textContent : "");
+    $("doneCopy").textContent = "คัดลอกแล้ว";
+  } catch(e) {}
 };
 $("doneClose").onclick = ()=>{
   closeSheet("doneSheet");
