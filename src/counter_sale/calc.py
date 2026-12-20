@@ -31,8 +31,13 @@ def money(value) -> Decimal:
 
 
 def strip_inclusive(gross: Decimal) -> Decimal:
-    """Pull VAT out of an ICMAS inclusive price (÷ 1.07)."""
-    return money(money(gross) * Decimal("100") / _VAT_DIV)
+    """Pull VAT out of an ICMAS inclusive unit price (÷ 1.07).
+
+    Keeps full Decimal precision — callers must round only after × qty
+    (see ``line_amount``) so bill totals match the set inclusive sell price
+    (e.g. 100 × 10 → 1,000.00, not 1,000.02 from early 2-dp unit rounding).
+    """
+    return money(gross) * Decimal("100") / _VAT_DIV
 
 
 def add_exclusive(net: Decimal) -> tuple[Decimal, Decimal, Decimal]:
@@ -43,7 +48,8 @@ def add_exclusive(net: Decimal) -> tuple[Decimal, Decimal, Decimal]:
 
 
 def line_amount(qty: float | Decimal, unit_price: Decimal) -> Decimal:
-    return money(Decimal(str(qty)) * unit_price)
+    """Round money only after qty × unit (unit may be unrounded Ex-VAT)."""
+    return money(Decimal(str(qty)) * Decimal(str(unit_price)))
 
 
 def line_is_vat(raw: dict[str, Any] | None) -> bool:
@@ -137,11 +143,14 @@ def calc_cart(
         )
         # Catalog ICMAS prices strip when ISVAT=Y; staff-typed override is already net.
         if price_source == "override":
-            unit_price = money(gross)
+            unit_net = money(gross)
         else:
-            unit_price = unit_price_for_mode(gross, vat_mode=mode, isvat=isvat)
-        amt = line_amount(qty, unit_price) if qty > 0 else money(0)
+            unit_net = unit_price_for_mode(gross, vat_mode=mode, isvat=isvat)
+        amt = line_amount(qty, unit_net) if qty > 0 else money(0)
         amounts.append(amt)
+        # SIDET/UI unit is 2-dp; line amount may differ slightly when Ex-VAT was
+        # kept precise through qty×unit (authoritative for bill totals).
+        unit_price = money(unit_net)
         # Margin compares net sell vs cost; unit_price is already net for VAT+ISVAT.
         margin = evaluate_line_margin(
             unit_price=unit_price,

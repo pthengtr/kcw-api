@@ -138,6 +138,26 @@ def test_vat_strips_isvat_y_then_adds_7pct_on_full_beforetax():
     assert cart["vat_mode"] == "vat"
 
 
+def test_vat_strip_keeps_precision_until_after_qty():
+    """Inclusive 100 × 10 must stay 1,000.00 (not 1,000.02 from early Ex-VAT 2-dp)."""
+    lines = [
+        {
+            "line_id": "L0",
+            "bcode": "A",
+            "qty": 10,
+            "prices": {"PRICE1": 100},
+            "isvat": "Y",
+            "costlast": 1,
+        }
+    ]
+    cart = calc_cart(lines, vat_mode="vat", atprice=1)
+    assert cart["lines"][0]["price"] == 93.46  # 2-dp unit for SIDET/UI
+    assert cart["lines"][0]["amount"] == 934.58  # round after × qty
+    assert cart["totals"]["beforetax"] == 934.58
+    assert cart["totals"]["tax"] == 65.42
+    assert cart["totals"]["aftertax"] == 1000.0
+
+
 def test_vat_mixed_isvat_still_taxes_full_beforetax():
     """ISVAT=Y strips; ISVAT=N as-is; 7% on sum of both nets."""
     lines = [

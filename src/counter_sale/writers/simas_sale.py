@@ -135,7 +135,13 @@ def post_sale(
             raise CounterSaleError("lines", f"จำนวนของ {bcode} ต้องมากกว่า 0")
         if price <= 0:
             raise CounterSaleError("lines", f"ราคาของ {bcode} ต้องมากกว่า 0")
-        amount = line_amount(qty, price)
+        # Prefer calc amount (precise Ex-VAT × qty) over re-multiplying 2-dp PRICE.
+        if raw.get("amount") is not None and raw.get("amount") != "":
+            amount = money(raw.get("amount"))
+        else:
+            amount = line_amount(qty, price)
+        if amount <= 0:
+            raise CounterSaleError("lines", f"ยอดของ {bcode} ต้องมากกว่า 0")
         amounts.append(amount)
         prepared.append(
             {
