@@ -42,7 +42,10 @@ def test_line_menu_icons_classic_navy_burgundy():
         "hand-coins",
         "file-text",
         "package-plus",
-        "package-search",
+        "clock",
+        "truck",
+        "shelves",
+        "cart",
     ):
         assert _dominant_stroke_rgb(_ICON_DIR / f"{name}.png") == navy
 
@@ -78,7 +81,7 @@ def test_menu_is_categorized_two_column():
         for c in body
     )
     titles = [c["text"] for c in body if c.get("type") == "text" and c.get("size") == "xs"]
-    assert titles == ["สินค้าและสต๊อก", "ขาย", "จัดซื้อ", "บัญชี"]
+    assert titles == ["สินค้าและสต็อก", "จัดซื้อ", "ขาย", "การเงิน"]
 
     # Grid rows: horizontal boxes whose children are tappable service cells.
     grid_rows = [
@@ -115,7 +118,7 @@ def test_menu_is_categorized_two_column():
             assert "gravity" not in label  # invalid inside baseline boxes
 
     sections = line_menu_sections()
-    assert [t for t, _ in sections] == ["สินค้าและสต๊อก", "ขาย", "จัดซื้อ", "บัญชี"]
+    assert [t for t, _ in sections] == ["สินค้าและสต็อก", "จัดซื้อ", "ขาย", "การเงิน"]
     assert all(services for _title, services in sections)
     # Help is footer-only, not a category grid item.
     assert all(svc.id != "help" for _t, svcs in sections for svc in svcs)

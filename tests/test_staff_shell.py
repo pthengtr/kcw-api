@@ -65,17 +65,23 @@ def test_filter_web_services_by_site():
 def test_line_menu_sections_cover_catalog():
     sections = line_menu_sections()
     titles = [t for t, _ in sections]
-    assert titles == ["สินค้าและสต๊อก", "ขาย", "จัดซื้อ", "บัญชี"]
+    assert titles == ["สินค้าและสต็อก", "จัดซื้อ", "ขาย", "การเงิน"]
     by_title = {t: [s.id for s in svcs] for t, svcs in sections}
-    assert by_title["สินค้าและสต๊อก"] == [
-        "stock-check",
+    assert by_title["สินค้าและสต็อก"] == [
         "parts9-explorer",
-        "product-image",
+        "stock-check",
         "transfer",
+        "product-image",
     ]
-    assert by_title["ขาย"] == ["companion", "online-sale"]
-    assert by_title["จัดซื้อ"] == ["hq-po", "hq-receive", "hq-transport", "hq-putaway"]
-    assert by_title["บัญชี"] == ["pay-notes", "receive-notes"]
+    assert by_title["จัดซื้อ"] == ["hq-po", "hq-transport", "hq-receive", "hq-putaway"]
+    assert by_title["ขาย"] == [
+        "sale-cash",
+        "sale-credit",
+        "sale-special",
+        "sale-backorder",
+        "online-sale",
+    ]
+    assert by_title["การเงิน"] == ["companion", "receive-notes", "pay-notes"]
     ids = {svc.id for _t, svcs in sections for svc in svcs}
     assert "transfer" in ids and "product-image" in ids
     assert "help" not in ids  # footer-only
@@ -83,6 +89,22 @@ def test_line_menu_sections_cover_catalog():
     assert resolve_line_menu_service_id("รูป") == "product-image"
     assert resolve_line_menu_service_id("help") == "help"
     assert resolve_line_menu_service_id("menu") is None
+
+
+def test_web_and_line_service_order_aligned():
+    """Web waffle follows the same category order as LINE (minus LINE-only)."""
+    hq_ids = [s.id for s in filter_web_services(site="HQ")]
+    line_web_ids = [
+        svc.id
+        for _title, svcs in line_menu_sections()
+        for svc in svcs
+        if svc.web
+    ]
+    assert hq_ids == [sid for sid in line_web_ids if sid in set(hq_ids)]
+    assert get_service("sale-backorder").icon == "clock"
+    assert get_service("hq-transport").icon == "truck"
+    assert get_service("hq-putaway").icon == "shelves"
+    assert get_service("online-sale").icon == "cart"
 
 
 def test_permissions_open_by_default():
