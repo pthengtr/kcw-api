@@ -6,7 +6,7 @@ import os
 from decimal import Decimal
 from typing import Any, Literal
 
-VatMode = Literal["inclusive", "exclusive", "non_vat"]
+VatMode = Literal["vat", "non_vat", "inclusive", "exclusive"]
 
 _EPS = Decimal("0.0001")
 
@@ -32,10 +32,12 @@ def _dec(value: Any) -> Decimal | None:
 
 
 def sell_net(unit_price: Any, vat_mode: VatMode) -> Decimal | None:
+    """unit_price is already net for VAT mode (stripped upstream when ISVAT=Y)."""
     price = _dec(unit_price)
     if price is None:
         return None
-    mode = (vat_mode or "inclusive").strip().lower()
+    # Legacy: if a caller still passes inclusive gross with vat_mode=inclusive, strip.
+    mode = (vat_mode or "vat").strip().lower()
     if mode == "inclusive":
         return (price / Decimal("1.07")).quantize(Decimal("0.0001"))
     return price

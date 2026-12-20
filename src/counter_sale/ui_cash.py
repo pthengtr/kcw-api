@@ -54,15 +54,14 @@ _HTML = r"""<!doctype html>
     <div id="kcwShellSlot"></div>
   </div>
   <div class="chrome">
-    <label class="field" style="flex:1.4;min-width:9rem"><span style="color:rgba(255,255,255,.85)">เครื่อง/สมุด</span>
-      <select id="bookSel"></select>
-    </label>
-    <label class="field" style="flex:1;min-width:7rem"><span style="color:rgba(255,255,255,.85)">VAT</span>
+    <label class="field" style="flex:1;min-width:7rem"><span style="color:rgba(255,255,255,.85)">ประเภทบิล</span>
       <select id="vatMode">
-        <option value="inclusive">รวม VAT</option>
-        <option value="exclusive">แยก VAT</option>
+        <option value="vat">VAT</option>
         <option value="non_vat">Non-VAT</option>
       </select>
+    </label>
+    <label class="field" style="flex:1.2;min-width:8rem"><span style="color:rgba(255,255,255,.85)">สมุด</span>
+      <div id="bookChip" class="scan" style="display:flex;align-items:center;min-height:42px;background:rgba(255,255,255,.12);color:#fff;border:0">—</div>
     </label>
   </div>
   <nav class="tabs">
@@ -157,7 +156,7 @@ const BOOK_KEY = __BOOK_KEY__;
 /*__JS_HELPERS__*/
 
 const state = {
-  books: [], book: null, vatMode: "inclusive",
+  books: [], book: null, vatMode: "vat",
   lines: [], unlocked: new Set(), calc: null,
   meta: null, posting: false, tender: "cash",
   oos: null, draftId: null,
@@ -169,7 +168,11 @@ function saveBookPrefs(){
   try {
     if (state.book) {
       localStorage.setItem(REG_KEY, state.book.register_hint || state.book.prefix || "");
-      localStorage.setItem(BOOK_KEY, JSON.stringify({prefix: state.book.prefix, bookno: state.book.bookno}));
+      localStorage.setItem(BOOK_KEY, JSON.stringify({
+        prefix: state.book.prefix,
+        bookno: state.book.bookno,
+        vat_kind: state.book.vat_kind || state.vatMode,
+      }));
     }
   } catch(e) {}
 }
@@ -180,26 +183,32 @@ function loadBookPrefs(){
   } catch(e) { return null; }
 }
 
-function fillBooks(){
-  const sel = $("bookSel");
-  const books = (state.meta && state.meta.books) || [];
-  state.books = books;
+function pickBookForVatMode(){
+  const books = state.books || [];
+  const want = state.vatMode === "non_vat" ? "non_vat" : "vat";
   const pref = loadBookPrefs();
-  sel.innerHTML = books.map((b,i)=>`<option value="${i}">${esc(b.label_th||b.prefix)} (${esc(b.prefix)})</option>`).join("");
-  let idx = 0;
-  if (pref) {
-    const j = books.findIndex(b => b.prefix===pref.prefix || b.bookno===pref.bookno);
-    if (j>=0) idx = j;
+  let hit = books.find(b => (b.vat_kind || "vat") === want && pref && b.prefix === pref.prefix);
+  if (!hit) hit = books.find(b => (b.vat_kind || "vat") === want);
+  state.book = hit || null;
+  const chip = $("bookChip");
+  if (chip) {
+    chip.textContent = state.book
+      ? `${state.book.prefix} · สมุด ${state.book.bookno}`
+      : "—";
   }
-  sel.value = String(idx);
-  state.book = books[idx] || null;
-  if (state.book) {
-    const vk = state.book.vat_kind || "vat";
-    if (vk === "non_vat") state.vatMode = "non_vat";
-    else if (state.vatMode === "non_vat") state.vatMode = "inclusive";
-    $("vatMode").value = state.vatMode;
-  }
+  $("vatMode").value = state.vatMode;
   saveBookPrefs();
+}
+function fillBooks(){
+  state.books = (state.meta && state.meta.books) || [];
+  const pref = loadBookPrefs();
+  if (pref && pref.vat_kind) {
+    state.vatMode = pref.vat_kind === "non_vat" ? "non_vat" : "vat";
+  } else if (pref && pref.prefix) {
+    const b = state.books.find(x => x.prefix === pref.prefix);
+    if (b) state.vatMode = b.vat_kind === "non_vat" ? "non_vat" : "vat";
+  }
+  pickBookForVatMode();
 }
 
 function lineChips(L){
@@ -299,7 +308,7 @@ $("cart").addEventListener("change", (ev)=>{
 async function addProduct(bcode){
   const code = String(bcode||"").trim();
   if (!code) return;
-  if (!state.book) { $("scanHint").textContent = "เลือกเครื่อง/สมุดก่อน"; $("scanHint").className="err"; return; }
+  if (!state.book) { $("scanHint").textContent = "เลือก VAT / Non-VAT ก่อน"; $("scanHint").className="err"; return; }
   $("scanHint").textContent = "กำลังค้น…"; $("scanHint").className="meta";
   try {
     const p = await api("product?bcode="+encodeURIComponent(code));
@@ -320,8 +329,9 @@ async function addProduct(bcode){
     if (existing) existing.qty = (Number(existing.qty)||0) + 1;
     else state.lines.push({
       line_id: uid(), bcode: p.bcode, detail: p.descr, ui: p.ui,
-      qty: 1, price: p.price1 ?? p.prices?.price1 ?? null,
+      qty: 1, price: null,
       prices: p.prices, costlast: p.costlast, costnet: p.costnet, fifo_unit: p.fifo_unit, qtyoh2: p.qtyoh2,
+      isvat: p.isvat || "N",
     });
     $("scan").value = "";
     $("scanHint").textContent = p.descr || p.bcode;
@@ -337,18 +347,9 @@ $("scan").addEventListener("keydown", (ev)=>{
   if (ev.key === "Enter") { ev.preventDefault(); addProduct($("scan").value); }
 });
 
-$("bookSel").addEventListener("change", ()=>{
-  const i = Number($("bookSel").value);
-  state.book = state.books[i] || null;
-  if (state.book?.vat_kind === "non_vat") { state.vatMode = "non_vat"; $("vatMode").value = "non_vat"; }
-  saveBookPrefs();
-  recalc();
-});
 $("vatMode").addEventListener("change", ()=>{
-  state.vatMode = $("vatMode").value;
-  if (state.vatMode !== "non_vat" && state.book?.vat_kind === "non_vat") {
-    /* keep selection; server books filter by vat_kind on post */
-  }
+  state.vatMode = $("vatMode").value === "non_vat" ? "non_vat" : "vat";
+  pickBookForVatMode();
   recalc();
 });
 
@@ -407,8 +408,9 @@ $("oosPartial").onclick = async ()=>{
   const p = state.oos.product;
   state.lines.push({
     line_id: uid(), bcode: p.bcode, detail: p.descr, ui: p.ui,
-    qty: state.oos.oh, price: p.price1 ?? p.prices?.price1 ?? null,
+    qty: state.oos.oh, price: null,
     prices: p.prices, costlast: p.costlast, costnet: p.costnet, fifo_unit: p.fifo_unit,
+    isvat: p.isvat || "N",
   });
   closeSheet("oosSheet"); state.oos=null; await recalc(); $("scan").focus();
 };

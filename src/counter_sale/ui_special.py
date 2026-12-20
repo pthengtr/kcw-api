@@ -97,11 +97,10 @@ main{padding-bottom:calc(24px + env(safe-area-inset-bottom))}
     <label class="field"><span>ราคา</span><input id="nPrice" type="number" min="0" step="0.01"></label>
   </div>
   <div class="row">
-    <label class="field"><span>VAT</span>
+    <label class="field"><span>ประเภทบิล</span>
       <select id="nVat">
         <option value="non_vat">Non-VAT</option>
-        <option value="inclusive">รวม VAT</option>
-        <option value="exclusive">แยก VAT</option>
+        <option value="vat">VAT</option>
       </select>
     </label>
     <label class="field"><span>ขายเป็น</span>

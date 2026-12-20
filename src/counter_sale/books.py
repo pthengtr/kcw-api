@@ -1,7 +1,7 @@
 """Bill book / register registry for counter sales (HQ + SYP).
 
-Sticky device ``register_id`` maps to one of these books. Sequences are
-per (branch, bookno, prefix) so parallel front-counter machines do not collide.
+HQ always BOOKNO 0; SYP always BOOKNO 3. Prefix distinguishes VAT vs Non-VAT
+and cash vs credit. Sequences are per (branch, bookno, prefix).
 """
 
 from __future__ import annotations
@@ -24,23 +24,18 @@ class SaleBook:
     register_hint: str = ""
 
 
-# Locked from field PARTS9 samples + plan.
+# Locked: HQ book 0, SYP book 3; prefixes carry channel.
 BOOKS: tuple[SaleBook, ...] = (
-    # HQ cash
-    SaleBook("HQ", "cash", "vat", "3", "TR", "สด VAT สมุด 3", "vat-cash"),
-    SaleBook("HQ", "cash", "non_vat", "5", "5K", "สด Non-VAT สมุด 5", "reg-5"),
-    SaleBook("HQ", "cash", "non_vat", "6", "6K", "สด Non-VAT สมุด 6", "reg-6"),
-    SaleBook("HQ", "cash", "non_vat", "8", "8K", "สด Non-VAT สมุด 8", "reg-8"),
-    # HQ credit
-    SaleBook("HQ", "credit", "vat", "4", "TD", "เชื่อ VAT สมุด 4", "credit-vat"),
-    SaleBook("HQ", "credit", "non_vat", "8", "8C", "เชื่อ Non-VAT สมุด 8", "credit-nv"),
-    # SYP cash
-    SaleBook("SYP", "cash", "vat", "3", "3TR", "สด VAT สมุด 3", "vat-cash"),
-    SaleBook("SYP", "cash", "non_vat", "2", "32K", "สด Non-VAT สมุด 2", "reg-2"),
-    SaleBook("SYP", "cash", "non_vat", "3", "33K", "สด Non-VAT สมุด 3", "reg-3"),
-    # SYP credit (new channel — start sequences at 1)
-    SaleBook("SYP", "credit", "vat", "4", "3TD", "เชื่อ VAT สมุด 4", "credit-vat"),
-    SaleBook("SYP", "credit", "non_vat", "2", "32C", "เชื่อ Non-VAT สมุด 2", "credit-nv"),
+    # HQ — BOOKNO 0
+    SaleBook("HQ", "cash", "vat", "0", "TR", "สด VAT TR", "vat-cash"),
+    SaleBook("HQ", "cash", "non_vat", "0", "0K", "สด Non-VAT 0K", "nv-cash"),
+    SaleBook("HQ", "credit", "vat", "0", "TD", "เชื่อ VAT TD", "vat-credit"),
+    SaleBook("HQ", "credit", "non_vat", "0", "0C", "เชื่อ Non-VAT 0C", "nv-credit"),
+    # SYP — BOOKNO 3
+    SaleBook("SYP", "cash", "vat", "3", "3TR", "สด VAT 3TR", "vat-cash"),
+    SaleBook("SYP", "cash", "non_vat", "3", "3K", "สด Non-VAT 3K", "nv-cash"),
+    SaleBook("SYP", "credit", "vat", "3", "3TD", "เชื่อ VAT 3TD", "vat-credit"),
+    SaleBook("SYP", "credit", "non_vat", "3", "3C", "เชื่อ Non-VAT 3C", "nv-credit"),
 )
 
 
@@ -82,15 +77,7 @@ def get_book(
         for book in books:
             if book.bookno == bn:
                 return book
-    # Default: first matching book (VAT cash → TR/3TR; Non-VAT cash → busiest HQ 8 / SYP 3)
-    if not books:
-        return None
-    if sale_kind == "cash" and vat_kind == "non_vat":
-        preferred = "8" if (branch or "").upper() == "HQ" else "3"
-        for book in books:
-            if book.bookno == preferred:
-                return book
-    return books[0]
+    return books[0] if books else None
 
 
 def books_payload(branch: str, sale_kind: SaleKind) -> list[dict]:
