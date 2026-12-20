@@ -11,27 +11,26 @@ from typing import Any
 # Phase A: open to every known access_group used in ops.line_access.
 OPEN_GROUPS = frozenset({"admin", "exec", "staff", "user", "guest", "cash_approver"})
 
-# Display order for LINE Flex category sections (id → Thai title).
+# Display order for LINE Flex + Web launcher category sections (id → Thai title).
 MENU_CATEGORIES: tuple[tuple[str, str], ...] = (
-    ("products", "สินค้าและสต๊อก"),
-    ("sales", "ขาย"),
+    ("products", "สินค้าและสต็อก"),
     ("procurement", "จัดซื้อ"),
-    ("accounting", "บัญชี"),
+    ("sales", "ขาย"),
+    ("accounting", "การเงิน"),
 )
 
-# Preferred service order within each category (and overall card flow).
+# Preferred service order within each category (and overall card / waffle flow).
 _CATEGORY_SERVICE_ORDER: dict[str, tuple[str, ...]] = {
-    "products": ("stock-check", "parts9-explorer", "product-image", "transfer"),
+    "products": ("parts9-explorer", "stock-check", "transfer", "product-image"),
+    "procurement": ("hq-po", "hq-transport", "hq-receive", "hq-putaway"),
     "sales": (
         "sale-cash",
         "sale-credit",
         "sale-special",
         "sale-backorder",
-        "companion",
         "online-sale",
     ),
-    "procurement": ("hq-po", "hq-receive", "hq-transport", "hq-putaway"),
-    "accounting": ("pay-notes", "receive-notes"),
+    "accounting": ("companion", "receive-notes", "pay-notes"),
 }
 
 HELP_SERVICE_ID = "help"
@@ -83,7 +82,7 @@ WEB_SERVICES: tuple[ServiceDef, ...] = (
         port=_port("COMPANION_LISTEN_PORT", 8000),
         hosts=frozenset({"HQ"}),
         icon="pay",
-        category="sales",
+        category="accounting",
     ),
     ServiceDef(
         id="parts9-explorer",
@@ -137,7 +136,7 @@ WEB_SERVICES: tuple[ServiceDef, ...] = (
         path="/hq-transport/",
         port=_port("HQ_RECEIVE_LISTEN_PORT", 8795),
         hosts=frozenset({"HQ"}),
-        icon="receive",
+        icon="truck",
         category="procurement",
     ),
     ServiceDef(
@@ -148,7 +147,7 @@ WEB_SERVICES: tuple[ServiceDef, ...] = (
         path="/hq-putaway/",
         port=_port("HQ_RECEIVE_LISTEN_PORT", 8795),
         hosts=frozenset({"HQ"}),
-        icon="receive",
+        icon="shelves",
         category="procurement",
     ),
     ServiceDef(
@@ -192,7 +191,7 @@ WEB_SERVICES: tuple[ServiceDef, ...] = (
         path="/sale-backorder/",
         port=_port("COUNTER_SALE_LISTEN_PORT", 8798),
         hosts=frozenset({"HQ", "SYP"}),
-        icon="package-search",
+        icon="clock",
         category="sales",
     ),
     ServiceDef(
@@ -203,7 +202,7 @@ WEB_SERVICES: tuple[ServiceDef, ...] = (
         path="/online-sale/",
         port=_port("ONLINE_SALE_LISTEN_PORT", 8796),
         hosts=frozenset({"HQ"}),
-        icon="sale",
+        icon="cart",
         category="sales",
     ),
     ServiceDef(
@@ -303,8 +302,9 @@ def filter_web_services(
     access_group: str | None = None,
     is_allowed: bool = True,
 ) -> list[ServiceDef]:
+    """Web waffle order matches LINE category order (``MENU_CATEGORIES``)."""
     site_u = (site or "").strip().upper() or "HQ"
-    out: list[ServiceDef] = []
+    allowed: dict[str, ServiceDef] = {}
     for svc in WEB_SERVICES:
         if site_u not in svc.hosts:
             continue
@@ -312,7 +312,30 @@ def filter_web_services(
             svc.id, access_group=access_group, is_allowed=is_allowed
         ):
             continue
-        out.append(svc)
+        allowed[svc.id] = svc
+
+    out: list[ServiceDef] = []
+    seen: set[str] = set()
+    for cid, _title in MENU_CATEGORIES:
+        order = _CATEGORY_SERVICE_ORDER.get(cid) or ()
+        for sid in order:
+            svc = allowed.get(sid)
+            if svc is None or sid in seen:
+                continue
+            out.append(svc)
+            seen.add(sid)
+        for svc in WEB_SERVICES:
+            if (
+                svc.category == cid
+                and svc.id in allowed
+                and svc.id not in seen
+            ):
+                out.append(svc)
+                seen.add(svc.id)
+    for svc in WEB_SERVICES:
+        if svc.id in allowed and svc.id not in seen:
+            out.append(svc)
+            seen.add(svc.id)
     return out
 
 
