@@ -28,7 +28,7 @@ header.top select,header.top input{border:0;border-radius:8px;padding:6px 8px;fo
 .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
 .tabs button{flex:1;min-width:4.5rem;min-height:36px;border:1px solid rgba(255,255,255,.45);background:transparent;color:#fff;border-radius:999px;padding:6px 10px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 .tabs button.on{background:#fff;color:var(--bronze);border-color:#fff}
-main{padding:10px 10px calc(88px + env(safe-area-inset-bottom));max-width:720px;margin:0 auto}
+main{padding:10px 10px calc(120px + env(safe-area-inset-bottom));max-width:720px;margin:0 auto}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:10px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:end}
 .field{display:grid;gap:3px;font-size:13px;flex:1;min-width:7rem}
@@ -64,7 +64,8 @@ button:disabled{opacity:.55;cursor:default}
 .stepper button{border-radius:0;min-width:36px;min-height:36px;padding:0;background:#f8fafc;color:var(--text);font-size:18px;line-height:1}
 .stepper input{width:3.2rem;border:0;border-left:1px solid #d0d5dd;border-right:1px solid #d0d5dd;border-radius:0;text-align:center;padding:6px 2px;font-weight:650}
 .price-in{width:5.5rem;text-align:right;padding:6px 8px;border-radius:8px;font-weight:650}
-.price-btn{min-width:5.5rem;padding:6px 10px;border-radius:8px;font-weight:650;background:#f8fafc;color:var(--text);border:1px solid #d0d5dd;font-variant-numeric:tabular-nums}
+.price-btn{min-width:5.5rem;padding:6px 10px;border-radius:8px;font-weight:650;background:#f8fafc;color:var(--text);border:1px solid #d0d5dd;font-variant-numeric:tabular-nums;display:inline-flex;flex-direction:column;align-items:flex-end;gap:1px;line-height:1.15}
+.price-btn .pre-vat{font-size:10px;font-weight:600;color:var(--muted)}
 .price-tiers{display:grid;gap:8px;margin-top:4px}
 .price-tiers button{text-align:left;background:#fff;color:var(--text);border:1px solid var(--line);font-weight:600;display:flex;justify-content:space-between;gap:10px;align-items:center}
 .price-tiers button.on{outline:2px solid var(--bronze);background:var(--wash);color:var(--green)}
@@ -72,10 +73,18 @@ button:disabled{opacity:.55;cursor:default}
 .price-tiers button .val{font-variant-numeric:tabular-nums;font-size:14px}
 .amt{margin-left:auto;font-weight:700;font-variant-numeric:tabular-nums}
 .footer{position:fixed;left:0;right:0;bottom:0;z-index:25;background:#fff;border-top:1px solid var(--line);padding:10px 12px calc(10px + env(safe-area-inset-bottom));display:flex;gap:10px;align-items:center;justify-content:space-between;box-shadow:0 -4px 16px rgba(15,23,42,.06)}
-.footer .tot{font-size:13px;line-height:1.35}
+.footer .tot{font-size:13px;line-height:1.35;flex:1;min-width:0}
 .footer .tot .n{font-size:20px;font-weight:750;font-variant-numeric:tabular-nums}
+.footer .tot-row{display:flex;justify-content:space-between;gap:12px;align-items:baseline;color:var(--muted);font-size:12px;max-width:14rem}
+.footer .tot-row span:last-child{font-variant-numeric:tabular-nums;font-weight:650;color:var(--text)}
+.footer .tot-row.net{color:var(--text);margin-top:2px}
+.footer .tot-row.net .n{font-size:20px;font-weight:750}
 .footer button.pay{min-width:7.5rem;min-height:48px;font-size:16px;background:var(--green)}
 .footer button.pay:disabled{background:#94a3b8}
+.bill-tot{display:grid;gap:4px;margin:8px 0;font-size:13px}
+.bill-tot .row{display:flex;justify-content:space-between;gap:12px;align-items:baseline;margin:0}
+.bill-tot .row span:last-child{font-variant-numeric:tabular-nums;font-weight:650}
+.bill-tot .row.net{font-size:15px;font-weight:700;margin-top:2px}
 .sheet{border:0;border-radius:16px 16px 0 0;padding:16px 14px calc(16px + env(safe-area-inset-bottom));max-width:720px;width:100%;margin:0 auto 0;position:fixed;left:0;right:0;bottom:0}
 .sheet::backdrop{background:rgba(15,23,42,.4)}
 .sheet h3{margin:0 0 10px;font-size:16px}
@@ -103,6 +112,47 @@ function money(n){
   const x = Number(n);
   if (!Number.isFinite(x)) return "0.00";
   return x.toLocaleString("th-TH",{minimumFractionDigits:2,maximumFractionDigits:2});
+}
+function isVatBill(mode){
+  return String(mode || "").trim().toLowerCase() !== "non_vat";
+}
+/** Unit price button contents — VAT bills label Ex-VAT unit price. */
+function unitPriceBtnHtml(price, vatMode){
+  const val = money(price);
+  if (!isVatBill(vatMode)) return val;
+  return `<span class="val">${val}</span><span class="pre-vat">ก่อน VAT</span>`;
+}
+/** Footer / confirm summary rows. VAT: before + 7% + net. Non-VAT: net only. */
+function fillBillTotals(ids, totals, vatMode){
+  const t = totals || {};
+  const after = t.aftertax != null ? t.aftertax : 0;
+  const before = t.beforetax != null ? t.beforetax : after;
+  const tax = t.tax != null ? t.tax : 0;
+  const vat = isVatBill(vatMode);
+  const beforeEl = $(ids.before);
+  const taxEl = $(ids.tax);
+  const afterEl = $(ids.after);
+  const beforeRow = $(ids.beforeRow);
+  const taxRow = $(ids.taxRow);
+  if (beforeEl) beforeEl.textContent = money(before);
+  if (taxEl) taxEl.textContent = money(tax);
+  if (afterEl) afterEl.textContent = money(after);
+  show(beforeRow, vat);
+  show(taxRow, vat);
+}
+function billTotalsSheetHtml(totals, vatMode){
+  const t = totals || {};
+  const after = t.aftertax != null ? t.aftertax : 0;
+  const before = t.beforetax != null ? t.beforetax : after;
+  const tax = t.tax != null ? t.tax : 0;
+  if (!isVatBill(vatMode)) {
+    return `<div class="bill-tot"><div class="row net"><span>ยอดสุทธิ</span><span>${money(after)}</span></div></div>`;
+  }
+  return `<div class="bill-tot">
+    <div class="row"><span>ยอดก่อน VAT</span><span>${money(before)}</span></div>
+    <div class="row"><span>VAT 7%</span><span>${money(tax)}</span></div>
+    <div class="row net"><span>ยอดสุทธิ</span><span>${money(after)}</span></div>
+  </div>`;
 }
 function api(path, opts){
   const p = String(path||"");

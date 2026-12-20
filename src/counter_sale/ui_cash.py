@@ -97,7 +97,9 @@ _HTML = r"""<!doctype html>
 <footer class="footer" id="payBar">
   <div class="tot">
     <div><span id="qtyCount">0</span> รายการ</div>
-    <div class="n"><span id="grand">0.00</span></div>
+    <div id="totBeforeRow" class="tot-row hidden"><span>ยอดก่อน VAT</span><span id="totBefore">0.00</span></div>
+    <div id="totVatRow" class="tot-row hidden"><span>VAT 7%</span><span id="totVat">0.00</span></div>
+    <div class="tot-row net"><span>ยอดสุทธิ</span><span class="n" id="grand">0.00</span></div>
   </div>
   <div class="row" style="margin:0">
     <button type="button" class="ghost" id="btnDraft" disabled>ร่าง</button>
@@ -145,7 +147,7 @@ _HTML = r"""<!doctype html>
 
 <dialog class="sheet" id="tenderSheet">
   <h3>ชำระเงิน</h3>
-  <p class="meta">ยอดสุทธิ <strong id="tenderAmt">0.00</strong></p>
+  <div id="tenderTotals"></div>
   <div class="tender-grid" id="tenderPick">
     <button type="button" data-t="cash" class="on">เงินสด</button>
     <button type="button" data-t="qr">QR</button>
@@ -288,7 +290,7 @@ function renderCart(){
           <input data-act="qty" type="number" min="0.01" step="1" value="${Number(L.qty)||1}">
           <button type="button" data-act="inc">+</button>
         </div>
-        <button type="button" class="price-btn" data-act="price">${money(L.price)}</button>
+        <button type="button" class="price-btn" data-act="price">${unitPriceBtnHtml(L.price, state.vatMode)}</button>
         <span class="amt">${money(L.amount)}</span>
         <button type="button" class="ghost danger" data-act="rm" style="padding:6px 8px">ลบ</button>
       </div>
@@ -296,7 +298,10 @@ function renderCart(){
   }).join("");
   const t = (state.calc && state.calc.totals) || {};
   const after = t.aftertax != null ? t.aftertax : lines.reduce((s,L)=>s+(Number(L.amount)||0),0);
-  $("grand").textContent = money(after);
+  fillBillTotals({
+    before: "totBefore", tax: "totVat", after: "grand",
+    beforeRow: "totBeforeRow", taxRow: "totVatRow",
+  }, { beforetax: t.beforetax != null ? t.beforetax : after, tax: t.tax, aftertax: after }, state.vatMode);
   $("qtyCount").textContent = String(lines.length);
   const blocked = !!(state.calc && state.calc.blocked);
   $("btnPay").disabled = !WRITE || !lines.length || blocked || state.posting || !state.book;
@@ -441,7 +446,7 @@ $("btnPay").addEventListener("click", ()=>{
     $("tenderBlock").textContent = state.calc.block_message || "ติดต่อแอดมินเพื่อปลดบล็อก หรือแก้ราคาให้ไม่ต่ำกว่าทุน";
     show($("tenderBlock"), true);
   } else show($("tenderBlock"), false);
-  $("tenderAmt").textContent = money(state.calc?.totals?.aftertax);
+  $("tenderTotals").innerHTML = billTotalsSheetHtml(state.calc?.totals, state.vatMode);
   $("tenderMsg").textContent = "";
   openSheet("tenderSheet");
 });
