@@ -435,18 +435,24 @@ function closeProdSearch(){
   $("prodSearchQ").value = "";
   $("scan").focus();
 }
-function openProdSearch(){
+function openProdSearch(seedQ){
   if (!state.book) {
     $("scanHint").textContent = "เลือก VAT / Non-VAT ก่อน";
     $("scanHint").className = "err";
     return;
   }
+  const seed = String(seedQ != null ? seedQ : ($("scan").value || "")).trim();
   $("prodSearchHits").innerHTML = "";
-  $("prodSearchHint").textContent = "พิมพ์เพื่อค้นหา (Logic เดียวกับ Service ค้นหา PARTS9)";
+  $("prodSearchHint").textContent = seed
+    ? "กำลังค้น…"
+    : "พิมพ์เพื่อค้นหา (Logic เดียวกับ Service ค้นหา PARTS9)";
   $("prodSearchHint").className = "meta";
-  $("prodSearchQ").value = "";
+  $("prodSearchQ").value = seed;
   openSheet("prodSearchSheet");
-  setTimeout(()=> $("prodSearchQ").focus(), 30);
+  setTimeout(()=>{
+    $("prodSearchQ").focus();
+    if (seed) runProdSearch(seed);
+  }, 30);
 }
 function renderProdSearchHits(items){
   const list = Array.isArray(items) ? items : [];
@@ -520,6 +526,13 @@ async function addProduct(bcode){
     await recalc();
     $("scan").focus();
   } catch(e) {
+    // Exact BCODE miss (e.g. "Fb 135") → PARTS9 search popup; keep cart intact.
+    if (e && (e.status === 404 || e.message === "not_found")) {
+      $("scan").value = "";
+      $("scanHint").textContent = "";
+      openProdSearch(code);
+      return;
+    }
     $("scanHint").textContent = e.message || "ไม่พบสินค้า";
     $("scanHint").className = "err";
   }
@@ -540,6 +553,11 @@ $("prodSearchQ").addEventListener("input", ()=>{
 });
 $("prodSearchQ").addEventListener("keydown", (ev)=>{
   if (ev.key === "Escape") { ev.preventDefault(); closeProdSearch(); }
+  if (ev.key === "Enter") {
+    ev.preventDefault();
+    clearTimeout(state.prodTimer);
+    runProdSearch($("prodSearchQ").value);
+  }
 });
 $("scan").addEventListener("keydown", (ev)=>{
   if (ev.key === "Enter") { ev.preventDefault(); addProduct($("scan").value); }

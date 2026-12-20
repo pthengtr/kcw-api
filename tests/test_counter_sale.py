@@ -387,7 +387,7 @@ def test_search_products_reuses_parts9_explorer(monkeypatch):
     assert captured["raw"] == "Fb 135"
     assert captured["site"] == "syp"
     assert captured["shop_only"] is True
-    assert captured["include_skip"] is False
+    assert captured["include_skip"] is True
     assert len(hits) == 1
     assert hits[0]["bcode"] == "02050135"
     assert hits[0]["brand"] == "FB"
@@ -396,6 +396,20 @@ def test_search_products_reuses_parts9_explorer(monkeypatch):
     assert hits[0]["mcode"] == "FB-135"
     assert hits[0]["location"] == "A-1"
     assert hits[0]["prices"]["PRICE2"] == 90.0
+
+
+def test_cash_ui_scan_miss_opens_prod_search():
+    """Scan Enter on a non-BCODE query (Fb 135) should open the PARTS9 search popup."""
+    html = cash_page(user_name="Tester", branch="HQ", write_enabled=False)
+    assert "openProdSearch(code)" in html
+    assert "e.status === 404" in html
+    assert "100dvh" in html
+
+
+def test_credit_ui_scan_miss_opens_prod_search():
+    html = credit_page(user_name="Tester", branch="SYP", write_enabled=False)
+    assert "openProdSearch(code)" in html
+    assert "e.status === 404" in html
 
 
 def test_normalize_ui_strips_star_for_compare():
