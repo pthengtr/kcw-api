@@ -34,7 +34,16 @@ def test_line_menu_icons_classic_navy_burgundy():
     navy = (32, 53, 77)  # #20354D
     assert _dominant_stroke_rgb(_ICON_DIR / "pay.png") == wine
     assert _dominant_stroke_rgb(_ICON_DIR / "ar.png") == wine
-    for name in ("stock", "search", "transfer", "app"):
+    for name in (
+        "stock",
+        "search",
+        "transfer",
+        "app",
+        "hand-coins",
+        "file-text",
+        "package-plus",
+        "package-search",
+    ):
         assert _dominant_stroke_rgb(_ICON_DIR / f"{name}.png") == navy
 
 
