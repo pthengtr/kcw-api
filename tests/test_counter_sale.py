@@ -193,6 +193,26 @@ def test_vat_strip_keeps_precision_until_after_qty():
     assert cart["totals"]["aftertax"] == 1000.0
 
 
+def test_vat_bill_end_preserves_inclusive_sell_price():
+    """Inclusive 130 × 1 must stay 130.00 (not 130.01 from before×7% re-add)."""
+    lines = [
+        {
+            "line_id": "L0",
+            "bcode": "22050139",
+            "qty": 1,
+            "prices": {"PRICE1": 130},
+            "isvat": "Y",
+            "costlast": 1,
+        }
+    ]
+    cart = calc_cart(lines, vat_mode="vat", atprice=1)
+    assert cart["lines"][0]["price"] == 121.5
+    assert cart["lines"][0]["amount"] == 121.5
+    assert cart["totals"]["beforetax"] == 121.5
+    assert cart["totals"]["tax"] == 8.5
+    assert cart["totals"]["aftertax"] == 130.0
+
+
 def test_vat_mixed_isvat_still_taxes_full_beforetax():
     """ISVAT=Y strips; ISVAT=N as-is; 7% on sum of both nets."""
     lines = [

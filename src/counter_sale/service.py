@@ -264,6 +264,7 @@ def post_payload(
         lines=post_lines,
         remarks=remarks,
         allow_oversell=allow_oversell,
+        totals=calc.get("totals"),
     )
     result["dry_run"] = False
 
