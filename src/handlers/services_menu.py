@@ -45,6 +45,8 @@ _SEPARATOR = "#E0E4E9"
 _DEFAULT_ICON_BASE = (
     "https://raw.githubusercontent.com/pthengtr/kcw-api/master/static/line_menu_icons"
 )
+# LINE caches Flex icon URLs aggressively; bump when PNGs change so clients refetch.
+_ICON_CACHE_VERSION = "20261220b"
 
 
 def _normalize_cmd(text: str) -> str:
@@ -65,7 +67,7 @@ def _icon_base_url() -> str:
 
 def _icon_url(icon_key: str) -> str:
     key = (icon_key or "app").strip() or "app"
-    return f"{_icon_base_url()}/{key}.png"
+    return f"{_icon_base_url()}/{key}.png?v={_ICON_CACHE_VERSION}"
 
 
 def _category_header(title: str, *, first: bool) -> dict:

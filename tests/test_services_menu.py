@@ -50,6 +50,25 @@ def test_line_menu_icons_classic_navy_burgundy():
         assert _dominant_stroke_rgb(_ICON_DIR / f"{name}.png") == navy
 
 
+def test_line_menu_icons_are_transparent_outlines():
+    """PR #760 baked opaque black pads; LINE then shows heavy squares vs search."""
+    for path in sorted(_ICON_DIR.glob("*.png")):
+        im = Image.open(path).convert("RGBA")
+        px = im.load()
+        w, h = im.size
+        transparent = 0
+        black_opaque = 0
+        for y in range(h):
+            for x in range(w):
+                r, g, b, a = px[x, y]
+                if a == 0:
+                    transparent += 1
+                elif r + g + b < 40:
+                    black_opaque += 1
+        assert transparent >= 1000, f"{path.name} missing transparent pad"
+        assert black_opaque == 0, f"{path.name} still has opaque black background"
+
+
 def test_menu_not_help():
     assert is_services_menu_request("menu")
     assert is_services_menu_request("เมนู")
@@ -110,7 +129,7 @@ def test_menu_is_categorized_two_column():
             assert cell.get("layout") == "baseline"
             icon = next(n for n in cell["contents"] if n.get("type") == "icon")
             assert icon["size"] == "20px"
-            assert icon["url"].endswith(".png")
+            assert ".png?v=" in icon["url"], icon["url"]
             label = next(n for n in cell["contents"] if n.get("type") == "text")
             assert label.get("size") == "sm"
             assert label.get("align") == "start"
