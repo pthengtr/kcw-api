@@ -19,6 +19,42 @@ def _site(branch: str) -> str:
     return "syp" if (branch or "").strip().upper() == "SYP" else "hq"
 
 
+def customer_credit_blocked(acctname: str = "", remarks: str = "") -> bool:
+    """PARTS9 marks งดเครดิต in ARMAS.ACCTNAME / REMARKS (no dedicated flag column)."""
+    name = str(acctname or "")
+    rem = str(remarks or "")
+    blob = f"{name}\n{rem}"
+    return (
+        "งดให้เครดิต" in blob
+        or "งดเครดิต" in blob
+        or "***งด" in name
+    )
+
+
+def _customer_row(
+    *,
+    acctno: str,
+    acctname: str,
+    mobile: str = "",
+    atprice: int = 1,
+    remarks: str = "",
+) -> dict[str, Any]:
+    tier = int(atprice or 1)
+    if tier < 1 or tier > 5:
+        tier = 1
+    blocked = customer_credit_blocked(acctname, remarks)
+    return {
+        "acctno": str(acctno or "").strip(),
+        "acctname": str(acctname or "").strip(),
+        "mobile": str(mobile or "").strip(),
+        "atprice": tier,
+        "credit_blocked": blocked,
+        # Aliases kept for older UI checks / clients.
+        "no_credit": blocked,
+        "credit_hold": blocked,
+    }
+
+
 def search_customers(branch: str, q: str, *, limit: int = 30) -> list[dict[str, Any]]:
     """ARMAS search with ATPRICE for price-tier defaults."""
     site = _site(branch)
@@ -51,23 +87,25 @@ def search_customers(branch: str, q: str, *, limit: int = 30) -> list[dict[str, 
     except Exception as exc:
         # Fallback without ATPRICE if column missing on a legacy DB.
         log.warning("customer search with ATPRICE failed: %s", exc)
-        return _rn_search_debtors(site, q, limit=limit)
+        raw = _rn_search_debtors(site, q, limit=limit)
+        return [
+            _customer_row(
+                acctno=str(r.get("acctno") or ""),
+                acctname=str(r.get("acctname") or ""),
+                mobile=str(r.get("tax_id") or r.get("mobile") or ""),
+            )
+            for r in raw
+        ]
     out: list[dict[str, Any]] = []
     for r in rows:
-        name = str(r.get("acctname") or "")
-        remarks = str(r.get("remarks") or "")
-        atprice = int(r.get("atprice") or 1)
-        if atprice < 1 or atprice > 5:
-            atprice = 1
-        credit_blocked = "งดให้เครดิต" in name or "งดให้เครดิต" in remarks or "***งด" in name
         out.append(
-            {
-                "acctno": str(r.get("acctno") or "").strip(),
-                "acctname": name.strip(),
-                "mobile": str(r.get("mobile") or "").strip(),
-                "atprice": atprice,
-                "credit_blocked": credit_blocked,
-            }
+            _customer_row(
+                acctno=str(r.get("acctno") or ""),
+                acctname=str(r.get("acctname") or ""),
+                mobile=str(r.get("mobile") or ""),
+                atprice=int(r.get("atprice") or 1),
+                remarks=str(r.get("remarks") or ""),
+            )
         )
     return out
 
@@ -82,13 +120,11 @@ def get_customer(branch: str, acctno: str) -> dict[str, Any] | None:
     row = _rn_get_debtor(_site(branch), acct)
     if not row:
         return None
-    return {
-        "acctno": str(row.get("acctno") or acct).strip(),
-        "acctname": str(row.get("acctname") or "").strip(),
-        "mobile": str(row.get("tax_id") or row.get("mobile") or "").strip(),
-        "atprice": 1,
-        "credit_blocked": False,
-    }
+    return _customer_row(
+        acctno=str(row.get("acctno") or acct),
+        acctname=str(row.get("acctname") or ""),
+        mobile=str(row.get("tax_id") or row.get("mobile") or ""),
+    )
 
 
 def fifo_unit_cost(bcode: str) -> float | None:
