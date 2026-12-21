@@ -346,6 +346,14 @@ def test_credit_ui_renders():
     assert "c.credit_blocked" in html
     assert "งดให้เครดิต" in html
     assert "ไม่สามารถยืนยันขายเชื่อได้" in html
+    # Change-customer control must use .hidden (show()) — not HTML hidden attr.
+    assert 'id="custClear"' in html
+    assert "เปลี่ยนลูกค้า" in html
+    assert 'class="ghost hidden" id="custClear"' in html
+    assert 'id="custClear" hidden' not in html
+    assert "function applyCustomerPricing" in html
+    assert "มีสินค้าในตะกร้า — ยืนยันเปลี่ยนลูกค้า" in html
+    assert "ระดับราคาและสถานะเครดิตจะอัปเดตตามลูกค้าคนใหม่" in html
 
 
 def test_search_products_reuses_parts9_explorer(monkeypatch):

@@ -86,7 +86,7 @@ _HTML = r"""<!doctype html>
       <label class="field" style="flex:2"><span>ลูกค้า (จำเป็น)</span>
         <input id="custQ" placeholder="ค้นรหัส / ชื่อลูกหนี้" autocomplete="off">
       </label>
-      <button type="button" class="ghost" id="custClear" hidden>เปลี่ยน</button>
+      <button type="button" class="ghost hidden" id="custClear">เปลี่ยนลูกค้า</button>
     </div>
     <div id="custPick" class="hits hidden"></div>
     <div id="custChip" class="hidden" style="margin-top:8px"></div>
@@ -260,6 +260,14 @@ function creditBlocked(c){
   return !!(c && (c.credit_blocked || c.no_credit || c.credit_hold));
 }
 
+function applyCustomerPricing(){
+  const tier = atprice();
+  for (const L of state.lines || []) {
+    const isOverride = L.price != null && String(L.price).trim() !== "";
+    if (!isOverride) L.atprice = tier;
+  }
+}
+
 function setCustomer(c){
   state.customer = c;
   show($("custPick"), false);
@@ -275,6 +283,7 @@ function setCustomer(c){
     $("custChip").innerHTML = `<strong>${esc(c.acctname||c.name||"")}</strong>
       <span class="meta"> · ${esc(c.acctno||"")}</span> ${flags}`;
     show($("custChip"), true);
+    applyCustomerPricing();
     if (creditBlocked(c)) {
       $("scanHint").textContent = "ลูกหนี้นี้งดให้เครดิต — ขายเชื่อไม่ได้ (ขายสดได้ตามปกติ)";
       $("scanHint").className = "err";
@@ -283,11 +292,14 @@ function setCustomer(c){
       $("scanHint").className = "meta";
       $("scan").focus();
     }
+    if (state.lines.length) { recalc(); return; }
   } else {
     show($("custChip"), false);
     $("custQ").value = "";
     $("scan").value = "";
-    $("scanHint").textContent = "เลือกลูกค้าก่อนเริ่มขาย";
+    $("scanHint").textContent = state.lines.length
+      ? "เลือกลูกค้าใหม่ — ระดับราคาจะอัปเดตตามลูกค้าคนใหม่"
+      : "เลือกลูกค้าก่อนเริ่มขาย";
     $("scanHint").className = "meta";
     $("scan").blur();
   }
@@ -470,7 +482,15 @@ $("custQ").addEventListener("input", ()=>{
     }
   }, 220);
 });
-$("custClear").onclick = ()=>{ setCustomer(null); state.lines=[]; state.calc=null; renderCart(); $("custQ").focus(); };
+$("custClear").onclick = ()=>{
+  if (state.lines.length) {
+    const ok = confirm("มีสินค้าในตะกร้า — ยืนยันเปลี่ยนลูกค้า?\nระดับราคาและสถานะเครดิตจะอัปเดตตามลูกค้าคนใหม่");
+    if (!ok) return;
+  }
+  // Keep cart lines; reprice + credit flags apply when the next customer is selected.
+  setCustomer(null);
+  $("custQ").focus();
+};
 
 function closeProdSearch(){
   clearTimeout(state.prodTimer);
