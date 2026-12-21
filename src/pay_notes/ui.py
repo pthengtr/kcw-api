@@ -1149,36 +1149,98 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
   </section>
 
   <section id="panelCashBuy" class="panel">
-    <p class="panel-intro">บิลซื้อสดที่รอบันทึกบัญชีธนาคารและวันที่โอน · ไม่ต้องปลดล็อกบิลสินค้า · บันทึกแล้วไปแนบสลิปที่แท็บรอแนบหลักฐาน</p>
-    <div class="card toolbar">
-      <div class="field grow">
-        <span class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2"/></svg></span>
-        <input id="cbQ" placeholder="ค้นหาเจ้าหนี้ / เลขบิล" autocomplete="off"/>
-      </div>
-      <button type="button" class="btn soft" id="btnRefreshCashBuy">↻ รีเฟรช</button>
-      <button type="button" class="btn primary" id="btnOpenCashSettle" disabled>บันทึกการชำระ</button>
+    <div class="seg" id="cashBuySeg" role="group" aria-label="จ่ายบิลซื้อสด" style="margin-bottom:.65rem">
+      <button type="button" class="on" data-cb-sub="pending" id="cbSubPending">รอจ่าย</button>
+      <button type="button" data-cb-sub="history" id="cbSubHistory">ประวัติซื้อสด</button>
     </div>
-    <div class="card card-table">
-      <div class="table-wrap mob-cards">
-        <table>
-          <thead>
-            <tr>
-              <th></th>
-              <th>รหัสเจ้าหนี้</th>
-              <th>ชื่อเจ้าหนี้</th>
-              <th>เลขที่บิล</th>
-              <th>วันที่บิล</th>
-              <th class="num">ยอด (บาท)</th>
-            </tr>
-          </thead>
-          <tbody id="cashBuyBody"></tbody>
-        </table>
+    <div id="cashBuyPendingBlock">
+      <p class="panel-intro">บิลซื้อสดที่รอบันทึกบัญชีธนาคารและวันที่โอน · ไม่ต้องปลดล็อกบิลสินค้า · บันทึกแล้วไปแนบสลิปที่แท็บรอแนบหลักฐาน</p>
+      <div class="card toolbar">
+        <div class="field grow">
+          <span class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2"/></svg></span>
+          <input id="cbQ" placeholder="ค้นหาเจ้าหนี้ / เลขบิล" autocomplete="off"/>
+        </div>
+        <button type="button" class="btn soft" id="btnRefreshCashBuy">↻ รีเฟรช</button>
+        <button type="button" class="btn primary" id="btnOpenCashSettle" disabled>บันทึกการชำระ</button>
       </div>
-      <div id="cashBuyEmpty" class="empty hidden">ไม่มีบิลซื้อสดที่รอบันทึก</div>
-      <div class="table-foot">
-        <div class="table-foot-meta" id="cashBuyStatus">เลือก 0 บิล · ยอดรวม 0.00</div>
-        <div class="table-foot-nav">
-          <div class="pager" id="cashBuyPager"></div>
+      <div class="card card-table">
+        <div class="table-wrap mob-cards">
+          <table>
+            <thead>
+              <tr>
+                <th></th>
+                <th>รหัสเจ้าหนี้</th>
+                <th>ชื่อเจ้าหนี้</th>
+                <th>เลขที่บิล</th>
+                <th>วันที่บิล</th>
+                <th class="num">ยอด (บาท)</th>
+              </tr>
+            </thead>
+            <tbody id="cashBuyBody"></tbody>
+          </table>
+        </div>
+        <div id="cashBuyEmpty" class="empty hidden">ไม่มีบิลซื้อสดที่รอบันทึก</div>
+        <div class="table-foot">
+          <div class="table-foot-meta" id="cashBuyStatus">เลือก 0 บิล · ยอดรวม 0.00</div>
+          <div class="table-foot-nav">
+            <div class="pager" id="cashBuyPager"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="cashBuyHistoryBlock" class="hidden">
+      <p class="panel-intro">บิลซื้อสดที่ชำระแล้วจากระบบใหม่และ PARTS9 · รวมรายการที่ไม่มีใบสำคัญจ่าย</p>
+      <div class="card toolbar" style="flex-wrap:wrap">
+        <div class="field grow">
+          <span class="ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.2-3.2"/></svg></span>
+          <input id="cbHistQ" placeholder="รหัสเจ้าหนี้ / ชื่อบริษัท / เลขบิล" autocomplete="off"/>
+        </div>
+        <div class="field" style="min-width:9.5rem">
+          <input id="cbHistFrom" type="date" class="inp date-ce" lang="en" inputmode="none" aria-label="วันที่บิลตั้งแต่" title="วันที่บิลตั้งแต่"/>
+        </div>
+        <div class="field" style="min-width:9.5rem">
+          <input id="cbHistTo" type="date" class="inp date-ce" lang="en" inputmode="none" aria-label="วันที่บิลถึง" title="วันที่บิลถึง"/>
+        </div>
+        <button type="button" class="btn soft" id="btnSearchCashHist">ค้นหา</button>
+        <button type="button" class="btn soft" id="btnRefreshCashHist">↻ รีเฟรช</button>
+      </div>
+      <div class="card card-table">
+        <div class="table-wrap mob-cards">
+          <table>
+            <thead>
+              <tr>
+                <th>รหัสเจ้าหนี้</th>
+                <th>ชื่อเจ้าหนี้</th>
+                <th>เลขบิล</th>
+                <th>วันที่บิล</th>
+                <th class="num">ยอด (บาท)</th>
+                <th>วันที่ชำระ</th>
+                <th>ผู้บันทึก</th>
+                <th>บัญชีที่จ่าย</th>
+                <th>ใบสำคัญจ่าย</th>
+                <th>สถานะ</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="cashHistBody"></tbody>
+          </table>
+        </div>
+        <div id="cashHistEmpty" class="empty hidden">ไม่พบประวัติซื้อสด</div>
+        <div class="table-foot">
+          <div class="table-foot-meta">
+            <span id="cashHistCount">แสดง 0 รายการ</span>
+            <span class="muted" id="cashHistTotal">ทั้งหมด 0 รายการ</span>
+          </div>
+          <div class="table-foot-nav">
+            <label class="page-size">แสดงต่อหน้า
+              <select id="cbHistSize" class="inp page-size-select">
+                <option value="25" selected>25</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+            </label>
+            <div class="pager" id="cashHistPager"></div>
+          </div>
         </div>
       </div>
     </div>
@@ -1865,7 +1927,10 @@ function showTab(name) {
   $('pageTitle').textContent = `ชำระเจ้าหนี้ · ${SITE}`;
   setCrumb(name);
   if (name === 'create' && !$('dueDate').value) $('dueDate').value = todayISO();
-  if (name === 'cashbuy') loadCashBuy();
+  if (name === 'cashbuy') {
+    if (cashBuySub === 'history') loadCashHist();
+    else loadCashBuy();
+  }
   if (name === 'pending') loadPending();
   if (name === 'awaitproof') loadAwaitProof();
   if (name === 'voucher') loadVouchers();
@@ -1920,6 +1985,30 @@ let cashBuyPage = 1;
 const CASH_BUY_PAGE_SIZE = 40;
 let cashBuySelected = new Set(); // BILLNO keys scoped by acct|billno
 let cashBuySettleAcct = null;
+let cashBuySub = 'pending';
+let cashHistRows = [];
+let cashHistPage = 1;
+let cashHistPages = 1;
+let cashHistTotal = 0;
+let cashHistSize = 25;
+
+function setCashBuySub(name) {
+  cashBuySub = name === 'history' ? 'history' : 'pending';
+  document.querySelectorAll('#cashBuySeg [data-cb-sub]').forEach(b => {
+    b.classList.toggle('on', b.dataset.cbSub === cashBuySub);
+  });
+  $('cashBuyPendingBlock')?.classList.toggle('hidden', cashBuySub !== 'pending');
+  $('cashBuyHistoryBlock')?.classList.toggle('hidden', cashBuySub !== 'history');
+  if (cashBuySub === 'history') {
+    wireDatePickers($('cashBuyHistoryBlock'));
+    loadCashHist();
+  } else {
+    loadCashBuy();
+  }
+}
+document.querySelectorAll('#cashBuySeg [data-cb-sub]').forEach(b => {
+  b.addEventListener('click', () => setCashBuySub(b.dataset.cbSub));
+});
 
 function cashBuyKey(row) {
   return `${String(row.ACCTNO || '').trim()}|${String(row.BILLNO || '').trim()}`;
@@ -2002,6 +2091,102 @@ async function loadCashBuy() {
 }
 $('btnRefreshCashBuy')?.addEventListener('click', () => loadCashBuy());
 $('cbQ')?.addEventListener('input', () => { cashBuyPage = 1; renderCashBuy(); });
+
+function cashHistProofCell(r) {
+  const imgs = Array.isArray(r.payment_images) ? r.payment_images : [];
+  if (!imgs.length) return r.voucno ? '<span class="muted">—</span>' : '<span class="muted">—</span>';
+  const first = imgs[0];
+  const url = first.url || first.public_url || '';
+  if (!url) return `<span class="muted">${imgs.length} รูป</span>`;
+  return `<a href="${esc(url)}" target="_blank" rel="noopener">${imgs.length > 1 ? imgs.length + ' รูป' : 'ดูหลักฐาน'}</a>`;
+}
+function renderCashHist() {
+  const empty = $('cashHistEmpty');
+  if (empty) empty.classList.toggle('hidden', cashHistRows.length > 0);
+  if ($('cashHistCount')) $('cashHistCount').textContent = `แสดง ${cashHistRows.length} รายการ`;
+  if ($('cashHistTotal')) $('cashHistTotal').textContent = `ทั้งหมด ${cashHistTotal} รายการ`;
+  renderPager($('cashHistPager'), cashHistPage, cashHistPages, (p) => {
+    cashHistPage = p;
+    loadCashHist({ keepPage: true });
+  });
+  $('cashHistBody').innerHTML = cashHistRows.map(r => {
+    const billno = String(r.BILLNO || '').trim();
+    const acct = String(r.ACCTNO || '').trim();
+    const vouc = String(r.voucno || r.VOUCNO2 || '').trim();
+    const status = r.pay_status || 'ชำระแล้ว';
+    const badge = !vouc ? 'b-pending' : (r.has_proof ? 'b-done' : 'b-wait');
+    return `<tr>
+      <td data-label="รหัสเจ้าหนี้">${esc(acct)}</td>
+      <td data-label="ชื่อเจ้าหนี้">${esc(r.ACCTNAME || '')}</td>
+      <td data-label="เลขบิล">${esc(billno)}</td>
+      <td data-label="วันที่บิล">${fmtDate(r.BILLDATE)}</td>
+      <td class="num" data-label="ยอด (บาท)">${fmtMoney(r.AFTERTAX)}</td>
+      <td data-label="วันที่ชำระ">${r.pay_date ? fmtDate(r.pay_date) : '—'}</td>
+      <td data-label="ผู้บันทึก">${esc(r.issuer_label || '—')}</td>
+      <td data-label="บัญชีที่จ่าย">${esc(r.pay_bank_label || '—')}</td>
+      <td data-label="ใบสำคัญจ่าย">${vouc ? `${esc(vouc)} · ${cashHistProofCell(r)}` : '<span class="muted">ไม่มี</span>'}</td>
+      <td data-label="สถานะ"><span class="badge ${badge}">${esc(status)}</span></td>
+      <td data-label=""><button type="button" class="btn sm soft" data-open-recv="${esc(billno)}" data-acct="${esc(acct)}">ดูบิลซื้อ</button></td>
+    </tr>`;
+  }).join('') || `<tr><td colspan="11" class="empty">${cashHistTotal ? 'ไม่มีในหน้านี้' : 'ไม่พบประวัติซื้อสด'}</td></tr>`;
+  $('cashHistBody').querySelectorAll('[data-open-recv]').forEach(btn => {
+    btn.addEventListener('click', () => openHqReceiveBill(btn.dataset.openRecv, btn.dataset.acct));
+  });
+}
+async function loadCashHist({ keepPage } = {}) {
+  if (!keepPage) cashHistPage = 1;
+  cashHistSize = Number(($('cbHistSize')?.value || '25')) || 25;
+  const q = ($('cbHistQ')?.value || '').trim();
+  const dateFrom = ($('cbHistFrom')?.value || '').trim();
+  const dateTo = ($('cbHistTo')?.value || '').trim();
+  const params = new URLSearchParams({
+    page: String(cashHistPage),
+    page_size: String(cashHistSize),
+  });
+  if (q) params.set('q', q);
+  if (dateFrom) params.set('date_from', dateFrom);
+  if (dateTo) params.set('date_to', dateTo);
+  $('cashHistBody').innerHTML = `<tr><td colspan="11" class="empty">กำลังโหลด…</td></tr>`;
+  try {
+    const data = await api('/cash-buy/history?' + params.toString());
+    cashHistRows = data.items || [];
+    cashHistTotal = Number(data.total || 0);
+    cashHistPage = Number(data.page || cashHistPage) || 1;
+    cashHistPages = Number(data.pages || 1) || 1;
+    cashHistSize = Number(data.page_size || cashHistSize) || 25;
+    if ($('cbHistSize')) $('cbHistSize').value = String(cashHistSize);
+    renderCashHist();
+  } catch (e) {
+    $('cashHistBody').innerHTML = `<tr><td colspan="11" class="err">${esc(e.message)}</td></tr>`;
+  }
+}
+async function openHqReceiveBill(billno, acctno) {
+  const bn = String(billno || '').trim();
+  if (!bn) { alert('ไม่มีเลขบิล'); return; }
+  try {
+    const res = await fetch('/pay-notes/_shell/switch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ service_id: 'hq-receive' }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || data.error || 'เปิดคีย์สินค้าเข้าไม่สำเร็จ');
+    let url = data.url || '/hq-receive/';
+    const join = url.includes('?') ? '&' : '?';
+    const extra = new URLSearchParams({ tab: 'history', q: bn, open: '1' });
+    if (acctno) extra.set('acctno', String(acctno).trim());
+    window.open(url + join + extra.toString(), '_blank', 'noopener');
+  } catch (e) {
+    alert(e.message || 'เปิดคีย์สินค้าเข้าไม่สำเร็จ');
+  }
+}
+$('btnRefreshCashHist')?.addEventListener('click', () => loadCashHist());
+$('btnSearchCashHist')?.addEventListener('click', () => loadCashHist());
+$('cbHistSize')?.addEventListener('change', () => loadCashHist());
+$('cbHistQ')?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); loadCashHist(); }
+});
 
 async function loadCashVendorBanks(acctno, selectedId) {
   const banks = await api('/banks?acctno=' + encodeURIComponent(acctno));
@@ -4109,6 +4294,10 @@ initPayBankSelect();
 (function boot() {
   const h = (location.hash || '').replace('#','');
   if (h === 'cashbuy' || h === 'cash') showTab('cashbuy');
+  else if (h === 'cashbuy-history' || h === 'cashhist') {
+    showTab('cashbuy');
+    setCashBuySub('history');
+  }
   else if (h === 'pending') showTab('pending');
   else if (h === 'awaitproof') showTab('awaitproof');
   else if (h === 'voucher' || h === 'vouchers') showTab('voucher');
