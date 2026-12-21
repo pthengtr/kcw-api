@@ -13,11 +13,11 @@ from src.hq_receive import db, db_v2
 from src.hq_receive.docno import bn_prefix, format_bn
 from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.legacy_text import (
-    clean_vendor_billno,
     format_pimas_remarks,
     normalize_return_claim_docno,
     parse_internal_docno_from_remarks,
     parse_kbn_from_remarks,
+    resolve_legacy_vendor_billno,
 )
 from src.transfer.writers._engine import writer_engine_for_branch
 
@@ -282,7 +282,7 @@ def _billtype_clause(kind: str, params: dict[str, Any]) -> str:
 
 def _row_to_legacy_bill(row: dict[str, Any]) -> dict[str, Any]:
     billno = str(row.get("BILLNO") or "").strip()
-    vendor_doc = clean_vendor_billno(row.get("NOTENO")) or billno
+    vendor_doc = resolve_legacy_vendor_billno(billno=billno, noteno=row.get("NOTENO"))
     kind = classify_legacy_kind(row) or "purchase"
     return {
         "kind": kind,
@@ -358,14 +358,16 @@ def search_legacy_pimas(
     # Column must not be named billno — SQL Server resolves unqualified BILLNO to the
     # inner column (case-insensitive) and NOT EXISTS would match every outer row.
     if overlaid:
-        # Match current PARTS9 BILLNO *or* NOTENO (vendor invoice) so renamed
-        # purchases already in overlay (legacy BN* pimas + vendor_billno) stay hidden.
+        # Exclude by current PARTS9 BILLNO (invoice or BN*). Only treat NOTENO as
+        # a vendor-invoice key on legacy BN* rows — shared pay-note NOTENO must
+        # not hide sibling bills that use the same ใบวางบิล.
         where = (
             f"{where} AND NOT EXISTS ("
             f"SELECT 1 FROM {_OVERLAY_TMP} AS o "
             "WHERE o.ov_billno = UPPER(LTRIM(RTRIM(BILLNO))) "
             "OR ("
-            "LTRIM(RTRIM(COALESCE(NOTENO,''))) <> '' "
+            "UPPER(LTRIM(RTRIM(BILLNO))) LIKE 'BN%' "
+            "AND LTRIM(RTRIM(COALESCE(NOTENO,''))) <> '' "
             "AND o.ov_billno = UPPER(LTRIM(RTRIM(NOTENO)))"
             "))"
         )
@@ -696,7 +698,9 @@ def _find_overlay_purchase(header: dict[str, Any]) -> dict[str, Any] | None:
     if existing:
         return existing
     acct = str(header.get("ACCTNO") or "").strip()
-    vendor_billno = clean_vendor_billno(header.get("NOTENO")) or clean_vendor_billno(billno)
+    vendor_billno = resolve_legacy_vendor_billno(
+        billno=billno, noteno=header.get("NOTENO")
+    )
     if not acct or not vendor_billno:
         return None
     # Same vendor doc already confirmed/confirming/editing — do not re-insert.
@@ -817,8 +821,12 @@ def _adopt_purchase(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
     cashed = str(header.get("CASHED") or "").strip().upper() == "Y"
     bookno = str(header.get("BOOKNO") or "").strip()
     pay_method = "cash" if cashed or bookno == "2" else "credit"
-    vendor_billno = clean_vendor_billno(header.get("NOTENO")) or clean_vendor_billno(billno) or billno
+    vendor_billno = (
+        resolve_legacy_vendor_billno(billno=billno, noteno=header.get("NOTENO"))
+        or billno
+    )
     # Belt-and-suspenders: unique index is (vendor_acctno, vendor_billno).
+    # Identity is the real supplier invoice — not a shared pay-note NOTENO.
     dup = db_v2.find_duplicate_vendor_bill(
         str(header.get("ACCTNO") or "").strip(), vendor_billno
     )

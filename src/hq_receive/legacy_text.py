@@ -197,6 +197,29 @@ def clean_vendor_billno(value: object) -> str:
     return truncate_sql_nvarchar_right(raw, VENDOR_BILLNO_LEN)
 
 
+def is_legacy_bn_billno(billno: object) -> bool:
+    """True when PARTS9 ``BILLNO`` is the old internal ``BN*`` id.
+
+    On those rows the supplier invoice lived in ``NOTENO``. New-shape rows use
+    the truncated invoice as ``BILLNO`` and leave ``NOTENO`` for pay-notes
+    (ใบวางบิล), which may be shared across many bills.
+    """
+    return str(billno or "").strip().upper().startswith("BN")
+
+
+def resolve_legacy_vendor_billno(*, billno: object, noteno: object = None) -> str:
+    """Supplier invoice for legacy adopt / search — never a shared pay-note label.
+
+    - New-shape: ``BILLNO`` is the invoice; ``NOTENO`` is ใบวางบิล (ignore for identity).
+    - Legacy ``BN*``: invoice is still in ``NOTENO``; fall back to ``BILLNO`` if empty.
+    """
+    raw_bn = str(billno or "").strip()
+    note = clean_vendor_billno(noteno)
+    if is_legacy_bn_billno(raw_bn) and note:
+        return note
+    return clean_vendor_billno(raw_bn) or note or raw_bn
+
+
 def clean_ocr_vendor_billno(value: object) -> str:
     """OCR / invoice-AI path: staff cleaner plus strip non-bill junk at the edges.
 

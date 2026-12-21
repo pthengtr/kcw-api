@@ -260,7 +260,8 @@ def test_search_legacy_skips_overlaid_newest_window(monkeypatch):
         for i in range(40)
     ] + [
         {
-            "BILLNO": "LEGACY1",
+            # Legacy BN* shape: invoice in NOTENO, BILLNO is internal.
+            "BILLNO": "BN691200001",
             "ACCTNO": "7VP",
             "ACCTNAME": "Old",
             "NOTENO": "INV-9",
@@ -319,8 +320,173 @@ def test_search_legacy_skips_overlaid_newest_window(monkeypatch):
     )
     found = legacy_adopt.search_legacy_pimas(limit=5)
     assert found["total"] == 1
-    assert [b["pimas_billno"] for b in found["bills"]] == ["LEGACY1"]
+    assert [b["pimas_billno"] for b in found["bills"]] == ["BN691200001"]
     assert found["bills"][0]["vendor_billno"] == "INV-9"
+
+
+def test_search_keeps_siblings_sharing_pay_note_noteno(monkeypatch):
+    """Shared ใบวางบิล NOTENO must not hide other invoices after one is adopted."""
+    from src.hq_receive import legacy_adopt
+
+    # First bill already in overlay (vendor invoice = BILLNO). Shared pay-note
+    # stamp must not exclude siblings for 7KTC / 7CMT / CRRK / 7STATE-style rows.
+    overlaid = {"KTC-001", "PN-7STATE-01"}
+    shared = "PN-7STATE-01"
+    rows = [
+        {
+            "BILLNO": "KTC-001",
+            "ACCTNO": "7KTC",
+            "ACCTNAME": "KTC",
+            "NOTENO": shared,
+            "BOOKNO": "1",
+            "JOURMODE": "1",
+            "CASHED": "N",
+            "PAID": "N",
+            "BILLTYPE": "1",
+            "BILLDATE": "2026-12-10",
+            "BEFORETAX": 100,
+            "TAX": 7,
+            "AFTERTAX": 107,
+            "DISCOUNT": 0,
+            "PO": "",
+            "RE": "",
+            "SALE": "",
+        },
+        {
+            "BILLNO": "KTC-002",
+            "ACCTNO": "7KTC",
+            "ACCTNAME": "KTC",
+            "NOTENO": shared,
+            "BOOKNO": "1",
+            "JOURMODE": "1",
+            "CASHED": "N",
+            "PAID": "N",
+            "BILLTYPE": "1",
+            "BILLDATE": "2026-12-09",
+            "BEFORETAX": 200,
+            "TAX": 14,
+            "AFTERTAX": 214,
+            "DISCOUNT": 0,
+            "PO": "",
+            "RE": "",
+            "SALE": "",
+        },
+        {
+            "BILLNO": "CMT-010",
+            "ACCTNO": "7CMT",
+            "ACCTNAME": "CMT",
+            "NOTENO": shared,
+            "BOOKNO": "1",
+            "JOURMODE": "1",
+            "CASHED": "N",
+            "PAID": "N",
+            "BILLTYPE": "1",
+            "BILLDATE": "2026-12-08",
+            "BEFORETAX": 50,
+            "TAX": 3.5,
+            "AFTERTAX": 53.5,
+            "DISCOUNT": 0,
+            "PO": "",
+            "RE": "",
+            "SALE": "",
+        },
+        {
+            "BILLNO": "CRRK-7",
+            "ACCTNO": "CRRK",
+            "ACCTNAME": "CRRK",
+            "NOTENO": shared,
+            "BOOKNO": "1",
+            "JOURMODE": "2",
+            "CASHED": "N",
+            "PAID": "N",
+            "BILLTYPE": "1",
+            "BILLDATE": "2026-12-07",
+            "BEFORETAX": 80,
+            "TAX": 0,
+            "AFTERTAX": 80,
+            "DISCOUNT": 0,
+            "PO": "",
+            "RE": "",
+            "SALE": "",
+        },
+        {
+            "BILLNO": "STATE-3",
+            "ACCTNO": "7STATE",
+            "ACCTNAME": "STATE",
+            "NOTENO": shared,
+            "BOOKNO": "1",
+            "JOURMODE": "1",
+            "CASHED": "N",
+            "PAID": "N",
+            "BILLTYPE": "1",
+            "BILLDATE": "2026-12-06",
+            "BEFORETAX": 90,
+            "TAX": 6.3,
+            "AFTERTAX": 96.3,
+            "DISCOUNT": 0,
+            "PO": "",
+            "RE": "",
+            "SALE": "",
+        },
+    ]
+
+    class _Cursor:
+        fast_executemany = False
+
+        def executemany(self, *a, **k):
+            return None
+
+        def close(self):
+            return None
+
+    class _Conn:
+        connection = SimpleNamespace(driver_connection=SimpleNamespace(cursor=lambda: _Cursor()))
+
+        def execute(self, statement, params=None):
+            sql_s = str(statement)
+            if "CREATE TABLE" in sql_s.upper() or "DROP TABLE" in sql_s.upper():
+                return SimpleNamespace(rowcount=0)
+            # Mirror SQL: hide when BILLNO in overlay; NOTENO match only for BN*.
+            visible = []
+            for r in rows:
+                bn = str(r["BILLNO"]).upper()
+                note = str(r.get("NOTENO") or "").strip().upper()
+                if bn in overlaid:
+                    continue
+                if bn.startswith("BN") and note and note in overlaid:
+                    continue
+                visible.append(r)
+            if "NOT EXISTS" in sql_s.upper():
+                assert "LIKE 'BN%'" in sql_s
+            if "COUNT(*)" in sql_s.replace(" ", "").upper() or "COUNT(*)" in sql_s.upper():
+                return SimpleNamespace(scalar=lambda: len(visible))
+            off = int((params or {}).get("off") or 0)
+            lim = int((params or {}).get("lim") or 30)
+            page_rows = visible[off : off + lim]
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: page_rows))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(legacy_adopt, "_overlay_pimas_keys", lambda: overlaid)
+    monkeypatch.setattr(
+        legacy_adopt,
+        "writer_engine_for_branch",
+        lambda branch: SimpleNamespace(connect=lambda: _Conn(), begin=lambda: _Conn()),
+    )
+    found = legacy_adopt.search_legacy_pimas(page_size=30)
+    billnos = [b["pimas_billno"] for b in found["bills"]]
+    assert "KTC-001" not in billnos  # already adopted
+    assert billnos == ["KTC-002", "CMT-010", "CRRK-7", "STATE-3"]
+    assert found["total"] == 4
+    by_bn = {b["pimas_billno"]: b for b in found["bills"]}
+    assert by_bn["KTC-002"]["vendor_billno"] == "KTC-002"
+    assert by_bn["CMT-010"]["vendor_billno"] == "CMT-010"
+    assert by_bn["CRRK-7"]["vendor_billno"] == "CRRK-7"
+    assert by_bn["STATE-3"]["vendor_billno"] == "STATE-3"
 
 
 def test_adopt_maps_pimas_pidet(memory, monkeypatch):
@@ -399,6 +565,8 @@ def test_adopt_maps_pimas_pidet(memory, monkeypatch):
     receipt = out["receipt"]
     assert receipt["status"] == "confirmed"
     assert receipt["pimas_billno"] == "V69120999"
+    # New-shape: BILLNO is the invoice; pay-note NOTENO must not become vendor_billno.
+    assert receipt["vendor_billno"] == "V69120999"
     assert str(receipt["kcw_billno"]).startswith("KBN")
     assert receipt["vendor_acctno"] == "7VP"
     assert receipt["vat_mode"] == "non_vat"
@@ -407,6 +575,131 @@ def test_adopt_maps_pimas_pidet(memory, monkeypatch):
     assert stamped and stamped[0]["bn"] == "V69120999"
     assert str(stamped[0]["remarks"]).startswith(str(receipt["kcw_billno"]))
     assert out.get("reused_kcw_from_remarks") is False
+
+
+def test_adopt_siblings_sharing_pay_note_noteno(memory, monkeypatch):
+    """Two PARTS9 bills with the same ใบวางบิล NOTENO adopt as distinct vendor bills."""
+    shared = "PN-7KTC-99"
+    headers = {
+        "KTC-A1": {
+            "BILLNO": "KTC-A1",
+            "ACCTNO": "7KTC",
+            "ACCTNAME": "KTC",
+            "NOTENO": shared,
+            "BOOKNO": "1",
+            "JOURMODE": "2",
+            "CASHED": "N",
+            "CANCELED": "N",
+            "BILLTYPE": "1",
+            "BILLDATE": "2026-12-01",
+            "BEFORETAX": 100.0,
+            "TAX": 0.0,
+            "AFTERTAX": 100.0,
+            "DISCOUNT": 0.0,
+            "VAT": 0.0,
+            "PO": "",
+            "RE": "a",
+            "SALE": "a",
+            "REMARKS": "",
+        },
+        "KTC-A2": {
+            "BILLNO": "KTC-A2",
+            "ACCTNO": "7KTC",
+            "ACCTNAME": "KTC",
+            "NOTENO": shared,
+            "BOOKNO": "1",
+            "JOURMODE": "2",
+            "CASHED": "N",
+            "CANCELED": "N",
+            "BILLTYPE": "1",
+            "BILLDATE": "2026-12-02",
+            "BEFORETAX": 50.0,
+            "TAX": 0.0,
+            "AFTERTAX": 50.0,
+            "DISCOUNT": 0.0,
+            "VAT": 0.0,
+            "PO": "",
+            "RE": "a",
+            "SALE": "a",
+            "REMARKS": "",
+        },
+    }
+    lines = [
+        {
+            "LINE": 10,
+            "BCODE": "15011657",
+            "DETAIL": "item",
+            "QTY": 1.0,
+            "UI": "ชิ้น",
+            "MTP": 1.0,
+            "PRICE": 100.0,
+            "AMOUNT": 100.0,
+            "CANCELED": "N",
+        }
+    ]
+    current: dict[str, Any] = {"bn": ""}
+
+    class _Conn:
+        def execute(self, *a, **k):
+            sql = str(a[0]) if a else ""
+            params = a[1] if len(a) > 1 and isinstance(a[1], dict) else {}
+            if "UPDATE dbo.PIMAS" in sql and "REMARKS" in sql:
+                return SimpleNamespace(rowcount=1)
+            if "FROM dbo.PIMAS" in sql:
+                bn = str(params.get("bn") or current["bn"])
+                return SimpleNamespace(
+                    mappings=lambda: SimpleNamespace(first=lambda: headers[bn])
+                )
+            if "FROM dbo.PIDET" in sql:
+                return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: lines))
+            raise AssertionError(sql)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class _Engine:
+        def connect(self):
+            return _Conn()
+
+        def begin(self):
+            return _Conn()
+
+    monkeypatch.setattr(
+        "src.hq_receive.legacy_adopt.writer_engine_for_branch",
+        lambda branch: _Engine(),
+    )
+    monkeypatch.setattr("src.hq_receive.legacy_adopt._overlay_pimas_keys", lambda: set())
+    monkeypatch.setattr("src.hq_receive.legacy_adopt._find_overlay_by_kcw", lambda bn: None)
+
+    def _max_seq(prefix: str) -> int:
+        n = 0
+        for r in db._MEMORY.values():
+            kcw = str(r.get("kcw_billno") or "")
+            if kcw.startswith(prefix):
+                try:
+                    n = max(n, int(kcw[len(prefix) :]))
+                except ValueError:
+                    pass
+        return n
+
+    monkeypatch.setattr(db_v2, "max_kcw_bn_seq", _max_seq)
+
+    current["bn"] = "KTC-A1"
+    first = adopt_legacy_pimas("KTC-A1", actor="admin")
+    assert first["receipt"]["vendor_billno"] == "KTC-A1"
+    assert first["receipt"]["pimas_billno"] == "KTC-A1"
+
+    current["bn"] = "KTC-A2"
+    second = adopt_legacy_pimas("KTC-A2", actor="admin")
+    assert second["receipt"]["vendor_billno"] == "KTC-A2"
+    assert second["receipt"]["pimas_billno"] == "KTC-A2"
+    # Distinct overlay rows — no false duplicate on shared pay-note NOTENO.
+    assert first["receipt"]["receipt_id"] != second["receipt"]["receipt_id"]
+    assert first["receipt"]["kcw_billno"] != second["receipt"]["kcw_billno"]
+    assert sum(1 for r in db._MEMORY.values() if r.get("vendor_acctno") == "7KTC") == 2
 
 
 def test_adopt_reuses_kbn_from_remarks(memory, monkeypatch):
