@@ -334,9 +334,9 @@ dialog h3{margin:0 0 10px;font-size:16px}
       </div>
       <div class="note" id="amendBar" hidden style="margin-bottom:10px">
         <strong>แก้ไขบิลที่ยืนยันแล้ว <span id="amendBill"></span></strong>
-        <div class="meta" style="margin-top:4px">แก้ได้: หัวบิล · เพิ่ม/ลบ/เปลี่ยนรายการ · จำนวน · ราคา · ส่วนลด · VAT — ระบบแก้บิลเดิมในระบบเก่า (เลขที่เดิม) ปรับสต็อก ยอดค้างรับ PO และยอดเจ้าหนี้เฉพาะส่วนต่าง ไม่เพิ่มซ้ำ ·
-          เปลี่ยนเจ้าหนี้ไม่ได้ · รายการที่จัดเก็บเข้าที่แล้วลดจำนวนต่ำกว่าที่เก็บไม่ได้ · บิลที่ชำระเจ้าหนี้แล้ว / ผูกใบวางบิล / ปิดงวด / มีใบลดหนี้ แก้ไม่ได้</div>
-        <label class="field" style="margin-top:8px"><span>เหตุผลการแก้ไข *</span><input id="amendReason" maxlength="200" placeholder="เช่น คีย์ราคาผิด / ส่วนลดไม่ครบ"/></label>
+        <div class="meta" style="margin-top:4px">แก้ได้: เจ้าหนี้ · หัวบิล · เพิ่ม/ลบ/เปลี่ยนรายการ · จำนวน · ราคา · ส่วนลด · VAT — ระบบแก้บิลเดิมในระบบเก่า (เลขที่เดิม) ปรับสต็อก ยอดค้างรับ PO และยอดเจ้าหนี้เฉพาะส่วนต่าง ไม่เพิ่มซ้ำ ·
+          เปลี่ยนเจ้าหนี้ย้ายยอด AP/ภาษีซื้อไปรหัสใหม่โดยสต็อกและทุนไม่เปลี่ยน · รายการที่จัดเก็บเข้าที่แล้วลดจำนวนต่ำกว่าที่เก็บไม่ได้ · บิลที่ชำระเจ้าหนี้แล้ว / ผูกใบวางบิล / ปิดงวด / มีใบลดหนี้ แก้ไม่ได้</div>
+        <label class="field" style="margin-top:8px"><span>เหตุผลการแก้ไข *</span><input id="amendReason" maxlength="200" placeholder="เช่น คีย์ราคาผิด / ส่วนลดไม่ครบ / เปลี่ยนเจ้าหนี้ผิด"/></label>
       </div>
       <div class="doc-grid">
         <div class="doc-row doc-row-1">
@@ -677,6 +677,7 @@ const state = {
   draftLines: [],
   receiptId: null,
   amendId: null,
+  amendOriginalVendor: null,
   amendSaving: false,
   extractionId: null,
   pimasBillno: null,
@@ -1339,12 +1340,13 @@ function poSummaryText(){
 function syncRecvSteps(){
   const v = state.vendor;
   const amend = !!state.amendId;
-  const step = amend ? 3 : (state.recvStep || 1);
+  /* During amend, recvStep 1 = picking a new creditor; otherwise stay on draft (3). */
+  const step = amend ? ((state.recvStep === 1) ? 1 : 3) : (state.recvStep || 1);
   const vendorCollapsed = !!v && step > 1;
   el('vendorPickBody').hidden = vendorCollapsed;
   el('vendorPicked').hidden = !vendorCollapsed;
   const cancelVend = el('btnCancelEditVendor');
-  if(cancelVend) cancelVend.hidden = vendorCollapsed || !v || amend;
+  if(cancelVend) cancelVend.hidden = vendorCollapsed || !v;
   if(v){
     el('vendorSummary').textContent = vendorLabel(v);
     el('vendorTitle').textContent = (v.name||v.acctno) + ' (' + v.acctno + ')';
@@ -1369,8 +1371,9 @@ function syncRecvSteps(){
     const resumeKey = el('btnResumeKeying');
     if(resumeKey) resumeKey.hidden = true;
   }
+  /* Keep draft visible while amend-picking vendor (lines stay in state). */
   const showDraft = amend || step >= 3;
-  el('draftPanel').hidden = !showDraft;
+  el('draftPanel').hidden = !showDraft || (amend && step === 1);
   const backBtn = el('btnBackToPo');
   if(backBtn) backBtn.hidden = amend || !v;
 }
@@ -1378,6 +1381,24 @@ function syncRecvSteps(){
 async function selectVendor(v){
   const prev = state.vendor;
   const same = prev && String(prev.acctno) === String(v.acctno);
+  /* Amend path: swap creditor in place — keep lines / bill fields / stock. */
+  if(state.amendId){
+    el('vendorResults').classList.add('hidden');
+    el('vendorQ').value = '';
+    if(same){
+      state.recvStep = 3;
+      syncRecvSteps();
+      return;
+    }
+    if(!window.confirm(
+      'เปลี่ยนเจ้าหนี้เป็น ' + vendorLabel(v)
+      + ' — ยอดเจ้าหนี้/ภาษีซื้อจะย้ายไปรหัสใหม่ สต็อกและทุนไม่เปลี่ยน ต้องการดำเนินการต่อหรือไม่?'
+    )) return;
+    state.vendor = v;
+    state.recvStep = 3;
+    syncRecvSteps();
+    return;
+  }
   if(!same && (state.draftLines.length || state.receiptId) && !state.confirmed){
     if(!window.confirm('เปลี่ยนเจ้าหนี้จะล้างรายการที่คีย์ไว้และ PO ที่เลือก — ต้องการดำเนินการต่อหรือไม่?')) return;
   }
@@ -1410,7 +1431,6 @@ async function selectVendor(v){
 }
 
 function beginEditVendor(){
-  if(state.amendId) return;
   state.recvStep = 1;
   el('vendorQ').value = '';
   el('vendorResults').classList.add('hidden');
@@ -1418,9 +1438,14 @@ function beginEditVendor(){
   setTimeout(()=>{ try{ el('vendorQ').focus(); }catch(_){} }, 0);
 }
 function cancelEditVendor(){
-  if(!state.vendor || state.amendId) return;
+  if(!state.vendor) return;
   el('vendorResults').classList.add('hidden');
   el('vendorQ').value = '';
+  if(state.amendId){
+    state.recvStep = 3;
+    syncRecvSteps();
+    return;
+  }
   state.recvStep = state.poPulled && state.draftLines.length ? 3 : 2;
   syncRecvSteps();
   if(state.recvStep === 3) openDraft();
@@ -2728,6 +2753,7 @@ async function resumeEditing(receiptId){
   if(r.status !== 'editing') throw new Error('เปิดแก้ไขได้เฉพาะบิลที่ปลดล็อกแล้ว');
   resetToVendorSelect();
   state.vendor = {acctno: r.vendor_acctno, name: r.vendor_name || r.vendor_acctno};
+  state.amendOriginalVendor = {acctno: r.vendor_acctno, name: r.vendor_name || r.vendor_acctno};
   state.amendId = r.receipt_id;
   state.receiptId = r.receipt_id;
   state.pimasBillno = r.pimas_billno || null;
@@ -2787,7 +2813,16 @@ async function submitAmend(confirmed=false){
   if(!reason){ draftError('ระบุเหตุผลการแก้ไขบิล'); el('amendReason').focus(); return; }
   const calc = await validateBillForPost();
   if(!calc) return;
-  if(!confirmed && !window.confirm('ยืนยันบันทึกการแก้ไขบิล ' + (state.pimasBillno || '') + '?\nระบบจะแก้บิลเดิมในระบบเก่า (เลขที่เดิม) ปรับสต็อก/ยอดเจ้าหนี้เฉพาะส่วนต่าง และบันทึกประวัติผู้แก้ไข')) return;
+  if(!confirmed){
+    const orig = state.amendOriginalVendor || {};
+    const vendorMoved = state.vendor && String(state.vendor.acctno||'') !== String(orig.acctno||'');
+    let msg = 'ยืนยันบันทึกการแก้ไขบิล ' + (state.pimasBillno || '') + '?\nระบบจะแก้บิลเดิมในระบบเก่า (เลขที่เดิม) ปรับสต็อก/ยอดเจ้าหนี้เฉพาะส่วนต่าง และบันทึกประวัติผู้แก้ไข';
+    if(vendorMoved){
+      msg += '\n\nเปลี่ยนเจ้าหนี้เป็น ' + vendorLabel(state.vendor)
+        + ' — ยอดเจ้าหนี้/ภาษีซื้อจะย้ายไปรหัสใหม่ สต็อกและทุนไม่เปลี่ยน';
+    }
+    if(!window.confirm(msg)) return;
+  }
   state.amendSaving = true;
   el('btnAmend').disabled = true;
   el('btnCancelAmend').disabled = true;
@@ -2809,6 +2844,7 @@ async function submitAmend(confirmed=false){
     state.stickerBillno = state.pimasBillno;
     state.receiptId = state.amendId;
     state.amendId = null;
+    state.amendOriginalVendor = null;
     state.confirmed = true;
     el('btnConfirm').disabled = true; el('btnSaveDraft').disabled = true; el('btnCancelBill').disabled = true;
     syncAmendMode();
@@ -3015,6 +3051,7 @@ function resetToVendorSelect(){
   state.draftLines = [];
   state.receiptId = null;
   state.amendId = null;
+  state.amendOriginalVendor = null;
   state.extractionId = null;
   state.pimasBillno = null;
   state.acceptRounding = false;

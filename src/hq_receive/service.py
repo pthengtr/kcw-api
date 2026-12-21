@@ -43,7 +43,11 @@ from src.hq_receive.writers.credit_note_pimas import (
     stamp_vendor_cn_doc,
     stamp_vendor_dn_doc,
 )
-from src.hq_receive.writers.receive_amend import amend_vendor_receive, plan_amend
+from src.hq_receive.writers.receive_amend import (
+    amend_vendor_receive,
+    plan_amend,
+    resolve_apmas_vendor,
+)
 from src.hq_receive.writers.receive_pimas import post_vendor_receive
 from src.transfer.writers._engine import writer_engine_for_branch
 
@@ -964,6 +968,8 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 _DIFF_HEADER = (
+    ("vendor_acctno", "รหัสเจ้าหนี้"),
+    ("vendor_name", "ชื่อเจ้าหนี้"),
     ("vendor_billno", "เลขบิลเจ้าหนี้"),
     ("vendor_bill_date", "วันที่บิล"),
     ("receive_date", "วันที่รับ"),
@@ -1238,8 +1244,9 @@ def adopt_legacy_bill(pimas_billno: str, *, actor: str) -> dict[str, Any]:
 def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
     """Edit an unlocked (editing) receipt: same PARTS9 bill, money/stock/PO as a difference.
 
-    Requires soft-unlock first (confirmed → editing). The vendor stays fixed; lines may be
-    removed / swapped / re-quantified and PO ค้างรับ follows. See ``writers/receive_amend.py``.
+    Requires soft-unlock first (confirmed → editing). Creditor (ACCTNO) may change to any
+    active APMAS on unpaid bills; lines may be removed / swapped / re-quantified and PO
+    ค้างรับ follows. See ``writers/receive_amend.py``.
     """
     from src.hq_receive import db_v2
 
@@ -1258,15 +1265,24 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
     reason = str(payload.get("reason") or "").strip() or str(old.get("unlock_reason") or "").strip()
     if not reason:
         raise HqReceiveError("missing_reason", "ระบุเหตุผลการแก้ไขบิล")
-    acct = str(old.get("vendor_acctno") or "").strip()
-    given = str(payload.get("vendor_acctno") or "").strip()
-    if given and given != acct:
-        raise HqReceiveError(
-            "vendor_locked", "เปลี่ยนเจ้าหนี้ของบิลที่ยืนยันแล้วไม่ได้ (กระทบยอดเจ้าหนี้) — ยกเลิกแล้วคีย์ใหม่"
+    old_acct = str(old.get("vendor_acctno") or "").strip()
+    given = str(payload.get("vendor_acctno") or "").strip() or old_acct
+    if not given:
+        raise HqReceiveError("vendor_not_found", "กรุณาเลือกเจ้าหนี้")
+    vendor_changed = given != old_acct
+    if vendor_changed:
+        apmas = resolve_apmas_vendor(given)
+        vendor_name = apmas["name"]
+        given = apmas["acctno"]
+    else:
+        vendor_name = (
+            str(payload.get("vendor_name") or "").strip()
+            or str(old.get("vendor_name") or "").strip()
+            or given
         )
 
     head = _header_body(
-        {**payload, "vendor_acctno": acct, "vendor_name": old.get("vendor_name"),
+        {**payload, "vendor_acctno": given, "vendor_name": vendor_name,
          "receiver": old.get("receiver"), "extraction_id": old.get("extraction_id"),
          "notes": payload.get("notes") if payload.get("notes") is not None else old.get("notes")},
         actor=actor,
@@ -1304,13 +1320,15 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
 
     new_vendor_billno = clean_vendor_billno(new_receipt.get("vendor_billno"))
     old_vendor_billno = clean_vendor_billno(old.get("vendor_billno"))
-    if new_vendor_billno and new_vendor_billno != old_vendor_billno:
-        dup = db_v2.find_duplicate_vendor_bill(acct, new_vendor_billno)
+    # Overlay unique (vendor_acctno, vendor_billno) — check when either side moves.
+    if new_vendor_billno and (vendor_changed or new_vendor_billno != old_vendor_billno):
+        dup = db_v2.find_duplicate_vendor_bill(given, new_vendor_billno)
         if dup and str(dup.get("receipt_id") or "") != rid:
             raise HqReceiveError(
                 "duplicate_vendor_bill",
                 f"บิลเจ้าหนี้ {new_vendor_billno} รับเข้าแล้วที่ใบ "
-                f"{dup.get('short_id') or dup.get('receipt_id')} — ไม่บันทึกซ้ำ",
+                f"{dup.get('short_id') or dup.get('receipt_id')} "
+                f"({given}) — ไม่บันทึกซ้ำ",
             )
 
     settings = get_hq_receive_settings()

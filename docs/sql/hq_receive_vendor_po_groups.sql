@@ -17,11 +17,15 @@ alter table hq_receive.vendor_po_groups enable row level security;
 
 grant all on table hq_receive.vendor_po_groups to anon, authenticated, service_role;
 
--- Known shared-PO pair (same supplier, separate AP codes)
+-- Known shared-PO pairs (same supplier, separate AP codes)
 insert into hq_receive.vendor_po_groups (vendor_acctno, group_key)
 values
   ('7SCL', '7SCL'),
-  ('7SCL5', '7SCL')
+  ('7SCL5', '7SCL'),
+  ('7TYI', '7TYI'),
+  ('7TYI2', '7TYI'),
+  ('KCY', 'KCY'),
+  ('7KCY', 'KCY')
 on conflict (vendor_acctno) do update
   set group_key = excluded.group_key;
 
