@@ -256,6 +256,10 @@ function fillBooks(){
   pickBookForVatMode();
 }
 
+function creditBlocked(c){
+  return !!(c && (c.credit_blocked || c.no_credit || c.credit_hold));
+}
+
 function setCustomer(c){
   state.customer = c;
   show($("custPick"), false);
@@ -266,19 +270,25 @@ function setCustomer(c){
   if (c) {
     const tier = Number(c.atprice)||1;
     let flags = `<span class="chip ok">ราคา ${tier}</span>`;
-    if (c.no_credit || c.credit_hold) flags += ` <span class="chip bad">งดให้เครดิต</span>`;
+    if (creditBlocked(c)) flags += ` <span class="chip bad">งดให้เครดิต</span>`;
     if (c.open_ar) flags += ` <span class="chip warn">มี AR ค้าง</span>`;
     $("custChip").innerHTML = `<strong>${esc(c.acctname||c.name||"")}</strong>
       <span class="meta"> · ${esc(c.acctno||"")}</span> ${flags}`;
     show($("custChip"), true);
-    $("scanHint").textContent = "สแกนหรือค้นหาสินค้าได้";
-    $("scanHint").className = "meta";
-    $("scan").focus();
+    if (creditBlocked(c)) {
+      $("scanHint").textContent = "ลูกหนี้นี้งดให้เครดิต — ขายเชื่อไม่ได้ (ขายสดได้ตามปกติ)";
+      $("scanHint").className = "err";
+    } else {
+      $("scanHint").textContent = "สแกนหรือค้นหาสินค้าได้";
+      $("scanHint").className = "meta";
+      $("scan").focus();
+    }
   } else {
     show($("custChip"), false);
     $("custQ").value = "";
     $("scan").value = "";
     $("scanHint").textContent = "เลือกลูกค้าก่อนเริ่มขาย";
+    $("scanHint").className = "meta";
     $("scan").blur();
   }
   renderCart();
@@ -366,9 +376,13 @@ function renderCart(){
     beforeRow: "totBeforeRow", taxRow: "totVatRow",
   }, t, state.vatMode);
   $("qtyCount").textContent = String(lines.length);
-  const blocked = !!(state.calc && state.calc.blocked);
-  $("btnPay").disabled = !state.customer || !lines.length || blocked || state.posting || !state.book;
-  if (blocked) {
+  const belowCost = !!(state.calc && state.calc.blocked);
+  const noCredit = creditBlocked(state.customer);
+  $("btnPay").disabled = !state.customer || !lines.length || belowCost || noCredit || state.posting || !state.book;
+  if (noCredit) {
+    $("blockBanner").textContent = "ลูกหนี้นี้งดให้เครดิต — ไม่สามารถยืนยันขายเชื่อได้";
+    show($("blockBanner"), true);
+  } else if (belowCost) {
     $("blockBanner").textContent = state.calc.block_message || "ราคาต่ำกว่าทุน — ติดต่อแอดมินเพื่อปลดบล็อก หรือแก้ราคาให้ไม่ต่ำกว่าทุน";
     show($("blockBanner"), true);
   } else show($("blockBanner"), false);
@@ -441,7 +455,7 @@ $("custQ").addEventListener("input", ()=>{
       $("custPick").innerHTML = list.slice(0,20).map(c=>`
         <button type="button" data-acct="${esc(c.acctno)}">
           ${esc(c.acctname||c.name||"")}
-          <span class="s">${esc(c.acctno)} · ราคา ${esc(c.atprice||1)}${c.no_credit||c.credit_hold?" · งดเครดิต":""}</span>
+          <span class="s">${esc(c.acctno)} · ราคา ${esc(c.atprice||1)}${creditBlocked(c)?" · งดเครดิต":""}</span>
         </button>`).join("") || `<p class="meta">ไม่พบ</p>`;
       show($("custPick"), true);
       $("custPick").querySelectorAll("button[data-acct]").forEach(b=>{
@@ -612,6 +626,11 @@ document.querySelectorAll(".tabs button").forEach(btn=>{
 
 $("btnPay").onclick = ()=>{
   if (!state.customer) return;
+  if (creditBlocked(state.customer)) {
+    $("blockBanner").textContent = "ลูกหนี้นี้งดให้เครดิต — ไม่สามารถยืนยันขายเชื่อได้";
+    show($("blockBanner"), true);
+    return;
+  }
   if (state.calc?.blocked) {
     $("confBlock").textContent = state.calc.block_message || "ติดต่อแอดมินเพื่อปลดบล็อก หรือแก้ราคาให้ไม่ต่ำกว่าทุน";
     show($("confBlock"), true);
@@ -645,6 +664,11 @@ $("oosCreate").onclick = async ()=>{
 
 $("confOk").onclick = async ()=>{
   if (state.posting) return;
+  if (creditBlocked(state.customer)) {
+    $("confMsg").textContent = "ลูกหนี้นี้งดให้เครดิต — ไม่สามารถขายเชื่อได้";
+    $("confMsg").className = "err";
+    return;
+  }
   if (state.calc?.blocked) {
     $("confBlock").textContent = state.calc.block_message || "ติดต่อแอดมินเพื่อปลดบล็อก หรือแก้ราคาให้ไม่ต่ำกว่าทุน";
     show($("confBlock"), true);

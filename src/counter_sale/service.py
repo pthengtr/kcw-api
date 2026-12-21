@@ -222,6 +222,23 @@ def post_payload(
                 "draft_id": draft_id,
             }
 
+    if sale_kind == "credit":
+        acct = (acctno or "").strip()
+        if not acct:
+            raise CounterSaleError("customer", "เลือกลูกหนี้ก่อนขายเชื่อ")
+        cust = get_customer(branch, acct)
+        if not cust:
+            raise CounterSaleError("customer", f"ไม่พบลูกหนี้ {acct}")
+        if cust.get("credit_blocked"):
+            raise CounterSaleError(
+                "credit_blocked",
+                "ลูกหนี้นี้งดให้เครดิต — ไม่สามารถขายเชื่อได้",
+                details={
+                    "acctno": cust.get("acctno"),
+                    "acctname": cust.get("acctname"),
+                },
+            )
+
     calc = calc_payload(
         branch,
         vat_mode=vat_mode,

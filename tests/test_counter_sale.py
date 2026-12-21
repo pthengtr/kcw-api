@@ -342,6 +342,10 @@ def test_credit_ui_renders():
     assert "prodSearchHitHtml" in html
     assert "เบอร์แท้" in html
     assert "เบอร์โรงงาน" in html
+    assert "function creditBlocked" in html
+    assert "c.credit_blocked" in html
+    assert "งดให้เครดิต" in html
+    assert "ไม่สามารถยืนยันขายเชื่อได้" in html
 
 
 def test_search_products_reuses_parts9_explorer(monkeypatch):
@@ -487,3 +491,100 @@ def test_dry_run_post_when_write_disabled(monkeypatch):
     assert result["lines"][0]["mtp"] == 10
     assert result["lines"][0]["stock_qty"] == 10
     assert result["aftertax"] == 90.0
+
+
+def test_customer_credit_blocked_from_parts9_markers():
+    from src.counter_sale.parts9 import customer_credit_blocked
+
+    assert customer_credit_blocked("ร้าน A ***งดให้เครดิต***") is True
+    assert customer_credit_blocked("ร้าน B", "งดเครดิต จนกว่าจะเคลียร์หนี้") is True
+    assert customer_credit_blocked("***งด*** ร้าน C") is True
+    assert customer_credit_blocked("ร้านปกติ") is False
+    assert customer_credit_blocked("ร้านปกติ", "ลูกค้าประจำ") is False
+
+
+def test_credit_post_rejects_credit_blocked_customer(monkeypatch):
+    from src.counter_sale import service as svc
+    from src.counter_sale.errors import CounterSaleError
+
+    monkeypatch.setattr(
+        svc,
+        "get_customer",
+        lambda _branch, _acct: {
+            "acctno": "C001",
+            "acctname": "ลูกค้า ***งดให้เครดิต***",
+            "atprice": 1,
+            "credit_blocked": True,
+        },
+    )
+    monkeypatch.setattr(
+        svc,
+        "lookup_product",
+        lambda *_a, **_k: {
+            "bcode": "A1",
+            "descr": "test",
+            "ui": "หน่วย",
+            "ui1": "หน่วย",
+            "ui2": "",
+            "mtp2": 1,
+            "prices": {"PRICE1": 100},
+            "isvat": "N",
+            "costlast": 10,
+            "qtyoh2": 50,
+        },
+    )
+    try:
+        svc.post_payload(
+            "HQ",
+            sale_kind="credit",
+            vat_mode="non_vat",
+            bookno="0",
+            prefix="0C",
+            acctno="C001",
+            acctname="ลูกค้า ***งดให้เครดิต***",
+            operator="Tester",
+            lines=[{"bcode": "A1", "qty": 1, "prices": {"PRICE1": 100}, "isvat": "N", "costlast": 10}],
+            write_enabled=False,
+            allow_price_override=True,
+        )
+        raise AssertionError("expected CounterSaleError")
+    except CounterSaleError as exc:
+        assert exc.code == "credit_blocked"
+        assert "งดให้เครดิต" in exc.message
+
+
+def test_cash_post_allows_credit_blocked_customer_name(monkeypatch):
+    """ขายสด must still work even if the walk-in name text mentions งดเครดิต."""
+    from src.counter_sale import service as svc
+
+    monkeypatch.setattr(
+        svc,
+        "lookup_product",
+        lambda *_a, **_k: {
+            "bcode": "A1",
+            "descr": "test",
+            "ui": "หน่วย",
+            "ui1": "หน่วย",
+            "ui2": "",
+            "mtp2": 1,
+            "prices": {"PRICE1": 100},
+            "isvat": "N",
+            "costlast": 10,
+            "qtyoh2": 50,
+        },
+    )
+    result = svc.post_payload(
+        "HQ",
+        sale_kind="cash",
+        vat_mode="non_vat",
+        bookno="0",
+        prefix="0K",
+        acctno="000",
+        acctname="ลูกค้า ***งดให้เครดิต***",
+        operator="Tester",
+        lines=[{"bcode": "A1", "qty": 1, "prices": {"PRICE1": 100}, "isvat": "N", "costlast": 10}],
+        write_enabled=False,
+        allow_price_override=True,
+    )
+    assert result["dry_run"] is True
+    assert result["aftertax"] == 100.0
