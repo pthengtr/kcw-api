@@ -1047,6 +1047,28 @@ def test_service_amend_keeps_space_in_vendor_billno_dry_run(memory):
     assert memory.get_receipt(rid)["status"] == "editing"
 
 
+def test_service_amend_keeps_leading_hyphen_in_vendor_billno_dry_run(memory):
+    """7PB-style: leading '-' is part of the invoice no (13 chars) — must not no-op."""
+    old = _unlocked(memory)
+    rid = old["receipt_id"]
+    memory._MEMORY[rid].update(
+        pimas_billno="202612/01807",
+        kcw_billno="KBN691200718",
+        vendor_billno="202612/01807",
+    )
+    old = memory.get_receipt(rid)
+    payload = _edit_payload(old, vendor_billno="-202612/01807", reason="แก้เลขบิลเจ้าหนี้")
+    out = service.amend_receipt(rid, payload, actor="t")
+    assert out["dry_run"] is True
+    assert any(
+        c.get("field") == "vendor_billno"
+        and c.get("old") == "202612/01807"
+        and c.get("new") == "-202612/01807"
+        for c in out["changes"]
+    )
+    assert memory.get_receipt(rid)["status"] == "editing"
+
+
 def test_service_rejects_unconfirmed_missing_reason_vendor_change_and_noop(memory):
     draft = service.create_draft(_payload(), actor="t")
     with pytest.raises(HqReceiveError) as e:

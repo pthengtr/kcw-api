@@ -3,6 +3,7 @@ from src.hq_receive.legacy_text import (
     NOTENO_COL_LEN,
     NOTENO_LEN,
     VENDOR_BILLNO_LEN,
+    clean_ocr_vendor_billno,
     clean_text,
     clean_vendor_billno,
     legacy_staff_name,
@@ -48,12 +49,26 @@ def test_vendor_billno_keeps_last_13():
     assert clean_vendor_billno("SHORT") == "SHORT"
     assert clean_vendor_billno("") == ""
     assert _units(clean_vendor_billno("X" * 40)) == 13
-    # OCR/keyboard junk (Thai sara i) must not become PARTS9 BILLNO.
+    # Combining marks (Thai sara i) are never bill chars — strip even on staff path.
     assert clean_vendor_billno("ิBV6912000006") == "BV6912000006"
+    # Leading/trailing bill marks staff typed must survive (7PB-style invoice nos).
+    assert clean_vendor_billno("-202612/01807") == "-202612/01807"
+    assert _units(clean_vendor_billno("-202612/01807")) == 13
+    assert clean_vendor_billno("202612/01807") == "202612/01807"
+    assert clean_vendor_billno("-202612/01807") != clean_vendor_billno("202612/01807")
     # Spaces between letters/digits (real invoices) are kept; still right-fit to 13.
     assert clean_vendor_billno("BV 6911000018") == "BV 6911000018"
     assert clean_vendor_billno("XX BV 6911000018") == "BV 6911000018"
     assert clean_vendor_billno("  BV  6911  ") == "BV 6911"
+
+
+def test_ocr_vendor_billno_strips_edge_junk_keeps_bill_marks():
+    assert clean_ocr_vendor_billno("ิBV6912000006") == "BV6912000006"
+    assert clean_ocr_vendor_billno("***-202612/01807***") == "-202612/01807"
+    assert clean_ocr_vendor_billno("  -202612/01807  ") == "-202612/01807"
+    # Staff path must not strip decorative stars the way OCR does.
+    assert clean_vendor_billno("***IV-1***") == "***IV-1***"
+    assert clean_ocr_vendor_billno("***IV-1***") == "IV-1"
 
 
 def test_legacy_noteno_match_keeps_pre_change_left_fit():

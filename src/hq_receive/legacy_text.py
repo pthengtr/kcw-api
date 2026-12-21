@@ -49,8 +49,14 @@ def rcvdno_for_billno(billno: object) -> str:
     return clean_text(billno, RCVDNO_LEN)
 
 _CTRL = re.compile(r"[\x00-\x1f\x7f]+")
-# Leading/trailing Thai vowels, punctuation, etc. (e.g. OCR ``ิBV6912…``).
-_INVOICE_JUNK_EDGE = re.compile(r"^[^A-Za-z0-9]+|[^A-Za-z0-9]+$")
+# OCR-only: strip edge junk that is not a letter/digit or a common bill mark.
+# Keep ``-`` ``/`` ``#`` ``.`` ``&`` — real invoices use them (e.g. ``-202612/01807``).
+_OCR_INVOICE_EDGE_JUNK = re.compile(r"^[^-A-Za-z0-9/#.&]+|[^-A-Za-z0-9/#.&]+$")
+
+
+def _strip_combining_marks(value: str) -> str:
+    """Drop Mn marks (e.g. Thai sara i) that are never part of a bill number."""
+    return "".join(c for c in value if unicodedata.category(c) != "Mn")
 
 
 def normalize_kcw_billno(value: object) -> str | None:
@@ -175,17 +181,32 @@ def clean_text(value: object, max_len: int) -> str:
 
 
 def clean_vendor_billno(value: object) -> str:
-    """Normalize vendor invoice no. for PARTS9 ``BILLNO`` / overlay (max 13, keep the end).
+    """Normalize staff-entered vendor invoice for PARTS9 ``BILLNO`` / overlay (max 13).
 
-    Example: ``ID-O-261200113`` → ``D-O-261200113`` so the running number is kept.
+    Keeps the trailing side when truncating (``ID-O-261200113`` → ``D-O-261200113``).
+    Preserves leading/trailing bill marks such as ``-`` / ``/`` that staff typed.
+    OCR edge-junk stripping belongs in ``clean_ocr_vendor_billno`` only.
+
     New HQ-receive posts use this value as ``PIMAS.BILLNO``. Do not use it to
     re-derive an already-stored legacy ``PIMAS.NOTENO`` for matching — use
     ``clean_text(..., NOTENO_COL_LEN)`` so pre-change left-fitted values still match.
     """
     raw = unicodedata.normalize("NFC", str(value or ""))
     raw = " ".join(_CTRL.sub(" ", raw).split())
-    raw = _INVOICE_JUNK_EDGE.sub("", raw)
+    raw = _strip_combining_marks(raw)
     return truncate_sql_nvarchar_right(raw, VENDOR_BILLNO_LEN)
+
+
+def clean_ocr_vendor_billno(value: object) -> str:
+    """OCR / invoice-AI path: staff cleaner plus strip non-bill junk at the edges.
+
+    Example: ``ิBV6912000006`` → ``BV6912000006``, ``***-202612/01807***`` →
+    ``-202612/01807``. Does not strip hyphens or other common bill marks.
+    """
+    raw = unicodedata.normalize("NFC", str(value or ""))
+    raw = " ".join(_CTRL.sub(" ", raw).split())
+    raw = _OCR_INVOICE_EDGE_JUNK.sub("", raw)
+    return clean_vendor_billno(raw)
 
 
 def _is_legacy_safe_char(ch: str) -> bool:
