@@ -37,7 +37,7 @@ input,select,button,textarea{font:inherit;color:var(--text)}
 input,select,textarea{border:1px solid #d0d5dd;border-radius:10px;padding:9px 11px;background:#fff;min-width:0;width:100%}
 button,.btn{border:0;border-radius:10px;padding:9px 12px;background:var(--bronze);color:#fff;font-weight:600;cursor:pointer}
 button.ghost,.btn.ghost{background:#fff;color:#334155;border:1px solid #d0d5dd}
-button.ok{background:var(--green)}
+button.ok,.btn.ok{background:var(--green);color:#fff}
 button.danger{background:#fff;color:var(--bad);border:1px solid #fda29b}
 button:disabled{opacity:.55;cursor:default}
 .scan{width:100%;font-size:16px;min-height:48px;font-weight:600}

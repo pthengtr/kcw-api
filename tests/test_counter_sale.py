@@ -333,6 +333,10 @@ def test_cash_ui_renders():
     assert "ระดับราคาจะอัปเดตตามลูกค้าคนใหม่" in html
     assert 'id="tenderCust"' in html
     assert "$(\"scan\").disabled" not in html
+    # Confirm without prior draft; green OK buttons must keep white label text.
+    assert 'draft_id: state.draftId || ""' in html
+    assert "button.ok,.btn.ok{background:var(--green);color:#fff}" in html
+    assert 'id="tenderConfirm">ยืนยันขาย</button>' in html
 
 
 def test_credit_ui_renders():
@@ -367,6 +371,29 @@ def test_credit_ui_renders():
     assert "function applyCustomerPricing" in html
     assert "มีสินค้าในตะกร้า — ยืนยันเปลี่ยนลูกค้า" in html
     assert "ระดับราคาและสถานะเครดิตจะอัปเดตตามลูกค้าคนใหม่" in html
+    assert 'draft_id: state.draftId || ""' in html
+    assert "button.ok,.btn.ok{background:var(--green);color:#fff}" in html
+    assert 'id="confOk">บันทึกบิล</button>' in html
+
+
+def test_post_body_accepts_null_draft_id():
+    """Confirm sale must work without saving a draft first (JS sends null)."""
+    from app.routers.counter_sale import PostBody
+
+    body = PostBody.model_validate(
+        {
+            "vat_mode": "non_vat",
+            "draft_id": None,
+            "idempotency_key": None,
+            "bookno": None,
+            "prefix": None,
+            "lines": [],
+        }
+    )
+    assert body.draft_id == ""
+    assert body.idempotency_key == ""
+    assert body.bookno == ""
+    assert body.prefix == ""
 
 
 def test_search_products_reuses_parts9_explorer(monkeypatch):

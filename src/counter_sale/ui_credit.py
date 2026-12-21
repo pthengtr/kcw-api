@@ -704,7 +704,7 @@ $("confOk").onclick = async ()=>{
       acctno: state.customer.acctno, acctname: state.customer.acctname,
       operator: USER, lines: state.lines, atprice: atprice(),
       unlocked_line_ids: [...state.unlocked],
-      draft_id: state.draftId,
+      draft_id: state.draftId || "",
       idempotency_key: "credit-"+Date.now()+"-"+Math.random().toString(36).slice(2,8),
     }});
     closeSheet("confirmSheet");
