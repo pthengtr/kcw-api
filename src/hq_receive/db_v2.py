@@ -1096,6 +1096,8 @@ def delete_transport_event(event_id: str) -> None:
 _MEMORY_AMENDMENTS: list[dict[str, Any]] = []
 
 _AMEND_RECEIPT_KEYS = (
+    "vendor_acctno",
+    "vendor_name",
     "vendor_billno",
     "vendor_bill_date",
     "receive_date",

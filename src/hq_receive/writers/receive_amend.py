@@ -50,6 +50,7 @@ from src.hq_receive.calc import icmas_purchase_costs, resolve_bill_unit_price
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.legacy_text import (
+    ACCTNAME_LEN,
     NOTENO_COL_LEN,
     clean_text,
     clean_vendor_billno,
@@ -85,6 +86,60 @@ from src.transfer.writers._engine import (
 logger = logging.getLogger(__name__)
 
 _MONEY_TOL = 0.011
+
+
+def resolve_apmas_vendor(acctno: str) -> dict[str, str]:
+    """Return ``{acctno, name}`` for an active HQ APMAS code, or raise ``vendor_not_found``."""
+    from src.transfer.writers._engine import reader_engine_for_branch
+
+    acct = str(acctno or "").strip()
+    if not acct:
+        raise HqReceiveError("vendor_not_found", "กรุณาเลือกเจ้าหนี้")
+    engine = reader_engine_for_branch("hq")
+    with engine.connect() as conn:
+        row = conn.execute(
+            text(
+                """
+                SELECT LTRIM(RTRIM(CONVERT(nvarchar(40), ACCTNO))) AS ACCTNO,
+                       LTRIM(RTRIM(CONVERT(nvarchar(200), COALESCE(ACCTNAME,'')))) AS ACCTNAME
+                FROM dbo.APMAS WITH (NOLOCK)
+                WHERE LTRIM(RTRIM(CONVERT(nvarchar(40), ACCTNO))) = :a
+                  AND UPPER(LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,''))))) <> 'Y'
+                """
+            ),
+            {"a": acct},
+        ).mappings().first()
+    if not row:
+        raise HqReceiveError(
+            "vendor_not_found",
+            f"ไม่พบรหัสเจ้าหนี้ {acct} ในระบบ — ตรวจรหัส APMAS แล้วลองใหม่",
+        )
+    name = str(row.get("ACCTNAME") or "").strip() or acct
+    return {"acctno": str(row.get("ACCTNO") or acct).strip(), "name": name}
+
+
+def _apmas_name_on_conn(conn, acctno: str) -> str:
+    """Resolve ACCTNAME inside an open writer transaction; raises ``vendor_not_found``."""
+    acct = str(acctno or "").strip()
+    if not acct:
+        raise HqReceiveError("vendor_not_found", "กรุณาเลือกเจ้าหนี้")
+    row = conn.execute(
+        text(
+            """
+            SELECT LTRIM(RTRIM(COALESCE(ACCTNAME,''))) AS ACCTNAME
+            FROM dbo.APMAS WITH (NOLOCK)
+            WHERE LTRIM(RTRIM(ACCTNO)) = :a
+              AND UPPER(LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,''))))) <> 'Y'
+            """
+        ),
+        {"a": acct},
+    ).mappings().first()
+    if not row:
+        raise HqReceiveError(
+            "vendor_not_found",
+            f"ไม่พบรหัสเจ้าหนี้ {acct} ในระบบ — ตรวจรหัส APMAS แล้วลองใหม่",
+        )
+    return clean_text(row.get("ACCTNAME") or acct, ACCTNAME_LEN)
 
 
 def _flag(value: Any) -> str:
@@ -614,7 +669,11 @@ def amend_vendor_receive(
     if not overlay_billno or overlay_billno == "(preview)":
         raise HqReceiveError("missing_billno", "บิลนี้ไม่มีเลขที่บิลในระบบเก่า — แก้ไขไม่ได้")
 
-    acctno = str(old_receipt.get("vendor_acctno") or "").strip()
+    # Lock/assert against the posted creditor; write the (possibly new) creditor.
+    old_acctno = str(old_receipt.get("vendor_acctno") or "").strip()
+    new_acctno = str(new_receipt.get("vendor_acctno") or "").strip() or old_acctno
+    vendor_changed = bool(new_acctno) and new_acctno != old_acctno
+    acctno = new_acctno  # PIDET / ICMAS.VENDOR / duplicate checks under target creditor
     # Legacy HQ-receive put supplier invoice in PIMAS.NOTENO (left-fit). New
     # posts leave NOTENO null and use the truncated invoice as BILLNO — compare
     # with the historical width so old rows still amend.
@@ -683,7 +742,7 @@ def amend_vendor_receive(
                 overlay_billno=overlay_billno,
                 vendor_billno=str(old_receipt.get("vendor_billno") or ""),
                 kcw_billno=kcw_id,
-                acctno=acctno,
+                acctno=old_acctno,
             )
             if not head:
                 raise HqReceiveError(
@@ -701,7 +760,14 @@ def amend_vendor_receive(
                 and not legacy_parts9_bn
             )
             effective_billno = new_vendor_doc if rename_billno else billno
-            assert_pimas_amendable(head, old_noteno=old_noteno, acctno=acctno)
+            # Assert against the posted creditor (still old until UPDATE below).
+            assert_pimas_amendable(head, old_noteno=old_noteno, acctno=old_acctno)
+            new_acctname = clean_text(
+                new_receipt.get("vendor_name") or old_receipt.get("vendor_name") or new_acctno,
+                ACCTNAME_LEN,
+            )
+            if vendor_changed:
+                new_acctname = _apmas_name_on_conn(conn, new_acctno)
             head_day = head.get("BILLDATE")
             assert_not_period_locked(
                 head_day.date() if isinstance(head_day, datetime) else head_day
@@ -758,10 +824,15 @@ def amend_vendor_receive(
                     "— แก้ไขไม่ได้ กรุณาแจ้งทีมไอที",
                 )
 
-            if new_vendor_doc and (
-                new_vendor_doc != old_noteno or new_vendor_doc.upper() != billno.upper()
-            ):
-                # Same-vendor+date legacy NOTENO / trunc BILLNO collision (exclude self).
+            # Collision under the *target* creditor (exclude self). Fires when the
+            # vendor invoice changes, or when only the creditor changes onto a code
+            # that already has the same invoice.
+            need_dup_check = bool(new_vendor_doc) and (
+                vendor_changed
+                or new_vendor_doc != old_noteno
+                or new_vendor_doc.upper() != billno.upper()
+            )
+            if need_dup_check:
                 dup = conn.execute(
                     text(
                         """
@@ -779,7 +850,7 @@ def amend_vendor_receive(
                         """
                     ),
                     {
-                        "a": acctno,
+                        "a": new_acctno,
                         "n": new_vendor_doc,
                         "d": billdate,
                         "bn": billno,
@@ -790,7 +861,7 @@ def amend_vendor_receive(
                     raise HqReceiveError(
                         "duplicate_vendor_bill",
                         f"บิลเจ้าหนี้ {new_vendor_doc} ถูกบันทึกเป็น {dup.get('BILLNO')} "
-                        "ในระบบเก่าแล้ว — ไม่บันทึกซ้ำ",
+                        f"ของ {new_acctno} ในระบบเก่าแล้ว — ไม่บันทึกซ้ำ",
                     )
 
             for line in new_lines:
@@ -805,9 +876,10 @@ def amend_vendor_receive(
             }
 
             # ---- Rename PARTS9 identity when trunc vendor invoice changes (new-shape) ----
+            # Rename while the row still has the old ACCTNO (PIDET filter uses old).
             if rename_billno:
                 _rename_purchase_billno(
-                    conn, old_billno=billno, new_billno=effective_billno, acctno=acctno
+                    conn, old_billno=billno, new_billno=effective_billno, acctno=old_acctno
                 )
 
             # Legacy BN*: keep BILLNO; refresh NOTENO only when it still holds the old invoice
@@ -824,6 +896,11 @@ def amend_vendor_receive(
                 legacy_noteno_params["noteno"] = clean_text(new_vendor_doc, NOTENO_COL_LEN)
 
             # ---- PIMAS header (effective BILLNO after optional rename); never NOTEDATE ----
+            vendor_sql = ""
+            vendor_params: dict[str, Any] = {}
+            if vendor_changed:
+                vendor_sql = ", ACCTNO = :acctno, ACCTNAME = :acctname"
+                vendor_params = {"acctno": new_acctno[:10], "acctname": new_acctname}
             updated = conn.execute(
                 text(
                     f"""
@@ -835,6 +912,7 @@ def amend_vendor_receive(
                         CASHED = :cashed, DUEAMT = :dueamt,
                         REMARKS = :remarks
                         {legacy_noteno_sql}
+                        {vendor_sql}
                     WHERE LTRIM(RTRIM(BILLNO)) = :bn
                       AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
                     """
@@ -855,6 +933,7 @@ def amend_vendor_receive(
                     "bn": effective_billno,
                     "bt": BILLTYPE,
                     **legacy_noteno_params,
+                    **vendor_params,
                 },
             )
             if updated.rowcount != 1:

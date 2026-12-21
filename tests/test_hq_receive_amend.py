@@ -34,6 +34,16 @@ def memory(monkeypatch):
     db._MEMORY.clear()
     db_v2._MEMORY_AMENDMENTS.clear()
     monkeypatch.setattr(service, "_MARK_CONFIRMED_RETRY_DELAYS", (0, 0))
+    monkeypatch.setattr(
+        service,
+        "resolve_apmas_vendor",
+        lambda a: {"acctno": str(a).strip(), "name": f"Vendor {str(a).strip()}"},
+    )
+    monkeypatch.setattr(
+        receive_amend,
+        "resolve_apmas_vendor",
+        lambda a: {"acctno": str(a).strip(), "name": f"Vendor {str(a).strip()}"},
+    )
     yield db
     db._MEMORY.clear()
     db_v2._MEMORY_AMENDMENTS.clear()
@@ -244,6 +254,41 @@ def test_amend_renames_truncated_vendor_billno_identity(memory, monkeypatch):
     assert out["stock_changes"] == []
     assert out["po_changes"] == []
     assert not conn.sql("UPDATE dbo.ICMAS SET")
+
+
+def test_amend_vendor_only_updates_pimas_acctno(memory, monkeypatch):
+    """Wrong AP code: move unpaid bill 7TYI→7TYI2 without stock/PO churn."""
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    old = {
+        **old,
+        "pimas_billno": "INV-1",
+        "kcw_billno": BILLNO,
+        "vendor_billno": "INV-1",
+        "vendor_acctno": "7TYI",
+        "vendor_name": "TYI HQ",
+    }
+    memory._MEMORY[old["receipt_id"]] = old
+    conn = _conn_for(old, BILLNO="INV-1", NOTENO="", ACCTNO="7TYI")
+    conn.apmas = {"7TYI2": "TYI Branch 2"}
+    _wire_writer(monkeypatch, conn)
+    new = {
+        **_amended(old, lambda ls: ls),
+        "vendor_acctno": "7TYI2",
+        "vendor_name": "TYI Branch 2",
+    }
+    out = receive_amend.amend_vendor_receive(old, new, operator="t")
+    assert out["status"] == "amended"
+    assert out["stock_changes"] == []
+    assert out["po_changes"] == []
+    assert conn.pimas["ACCTNO"] == "7TYI2"
+    assert conn.pimas["ACCTNAME"] == "TYI Branch 2"
+    ((upd_sql, p),) = conn.sql("UPDATE dbo.PIMAS SET JOURMODE")
+    assert "ACCTNO = :acctno" in upd_sql
+    assert p["acctno"] == "7TYI2"
+    pidet_updates = conn.sql("UPDATE dbo.PIDET SET JOURMODE")
+    assert pidet_updates
+    assert all(params.get("acctno") == "7TYI2" for _, params in pidet_updates)
 
 
 def test_amend_heals_stale_bn_after_parts9_vendor_rename(memory, monkeypatch):
@@ -690,6 +735,15 @@ class FakeConn:
             return _Res([])
         if "FROM dbo.ICMAS" in sql:
             return _Res([dict(self.icmas[params["bcode"]])])
+        if "FROM dbo.APMAS" in sql:
+            want = str(params.get("a") or "").strip()
+            names = getattr(self, "apmas", None) or {}
+            if want in names:
+                return _Res([{"ACCTNO": want, "ACCTNAME": names[want]}])
+            # Default: any code exists as "Vendor <acct>".
+            if want:
+                return _Res([{"ACCTNO": want, "ACCTNAME": f"Vendor {want}"}])
+            return _Res([])
         if sql.startswith("UPDATE dbo.PIDET") and "SET BILLNO" in sql:
             old_bn = params.get("old_bn")
             new_bn = params.get("new_bn")
@@ -709,6 +763,12 @@ class FakeConn:
             return _Res([], rowcount=0)
         if sql.startswith("UPDATE dbo.PIMAS") and "SET BILLNO" in sql and "JOURMODE" not in sql:
             self.pimas["BILLNO"] = params.get("new_bn")
+            return _Res([], rowcount=1)
+        if sql.startswith("UPDATE dbo.PIMAS") and "SET JOURMODE" in sql:
+            if "acctno" in params:
+                self.pimas["ACCTNO"] = params["acctno"]
+            if "acctname" in params:
+                self.pimas["ACCTNAME"] = params["acctname"]
             return _Res([], rowcount=1)
         if sql.startswith("UPDATE dbo.ICMAS SET") and params.get("bcode") in self.icmas:
             self.icmas[params["bcode"]]["QTYOH2"] = params["qty"]
@@ -1069,7 +1129,7 @@ def test_service_amend_keeps_leading_hyphen_in_vendor_billno_dry_run(memory):
     assert memory.get_receipt(rid)["status"] == "editing"
 
 
-def test_service_rejects_unconfirmed_missing_reason_vendor_change_and_noop(memory):
+def test_service_rejects_unconfirmed_missing_reason_and_noop(memory):
     draft = service.create_draft(_payload(), actor="t")
     with pytest.raises(HqReceiveError) as e:
         service.amend_receipt(draft["receipt_id"], {"reason": "x"}, actor="t")
@@ -1089,11 +1149,54 @@ def test_service_rejects_unconfirmed_missing_reason_vendor_change_and_noop(memor
         service.amend_receipt(rid, _edit_payload(old, reason=""), actor="t")
     assert e.value.code == "missing_reason"
     with pytest.raises(HqReceiveError) as e:
-        service.amend_receipt(rid, _edit_payload(old, vendor_acctno="V9"), actor="t")
-    assert e.value.code == "vendor_locked"
-    with pytest.raises(HqReceiveError) as e:
         service.amend_receipt(rid, _edit_payload(old), actor="t")
     assert e.value.code == "no_changes"
+
+
+def test_service_vendor_only_amend_dry_run(memory):
+    old = _unlocked(memory)
+    out = service.amend_receipt(
+        old["receipt_id"],
+        _edit_payload(old, vendor_acctno="V9", reason="คีย์เจ้าหนี้ผิด"),
+        actor="t",
+    )
+    assert out["dry_run"] is True
+    assert out["write"]["stock_changes"] == []
+    assert out["write"]["po_changes"] == []
+    assert any(
+        c.get("field") == "vendor_acctno" and c.get("old") == "V1" and c.get("new") == "V9"
+        for c in out["changes"]
+    )
+    # Overlay untouched until live write.
+    assert memory.get_receipt(old["receipt_id"])["vendor_acctno"] == "V1"
+
+
+def test_service_vendor_change_refuses_unknown_and_duplicate(memory, monkeypatch):
+    old = _unlocked(memory)
+    rid = old["receipt_id"]
+
+    def boom(acct):
+        raise HqReceiveError("vendor_not_found", f"ไม่พบรหัสเจ้าหนี้ {acct}")
+
+    monkeypatch.setattr(service, "resolve_apmas_vendor", boom)
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(rid, _edit_payload(old, vendor_acctno="NOPE"), actor="t")
+    assert e.value.code == "vendor_not_found"
+
+    monkeypatch.setattr(
+        service,
+        "resolve_apmas_vendor",
+        lambda a: {"acctno": str(a).strip(), "name": f"Vendor {a}"},
+    )
+    # Another confirmed receipt already owns INV-1 under V9.
+    other = service.create_draft(_payload(vendor_acctno="V9", vendor_billno="INV-1"), actor="t")
+    memory.mark_confirmed(
+        other["receipt_id"], kcw_billno="BN691200099", pimas_billno="BN691200099",
+        actor="t", dry_run=False,
+    )
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(rid, _edit_payload(old, vendor_acctno="V9"), actor="t")
+    assert e.value.code == "duplicate_vendor_bill"
 
 
 def test_service_allows_removing_po_line_in_dry_run(memory):
@@ -1268,8 +1371,12 @@ def test_ui_has_edit_bill_flow():
         "Array.isArray(a.changes)",
         'id="legacyAdoptPanel"', "/legacy-bills",
         'id="historySubtabs"', "setHistorySub", 'id="legacyPager"',
+        "amendOriginalVendor",
+        "ยอดเจ้าหนี้/ภาษีซื้อจะย้ายไปรหัสใหม่",
+        "เปลี่ยนเจ้าหนี้เป็น",
     ):
         assert needle in html
+    assert "เปลี่ยนเจ้าหนี้ไม่ได้" not in html
 
 
 def test_save_amendment_retry_keeps_single_history_row(memory, monkeypatch):
