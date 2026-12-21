@@ -596,8 +596,6 @@ dialog h3{margin:0 0 10px;font-size:16px}
     <div id="hdAmendLog" style="margin-top:12px;font-size:13px"></div>
     <div class="bar" style="margin-top:12px;justify-content:flex-end">
       <button type="button" id="hdResume" hidden>ทำรายการต่อ</button>
-      <button type="button" id="hdToPendingTax" hidden>เปลี่ยนเป็นรอใบกำกับ</button>
-      <button type="button" id="hdToTaxInvoice" hidden>เปลี่ยนเป็นบิล VAT</button>
       <button type="button" id="hdUnlock" hidden>ปลดล็อกแก้ไข</button>
       <button type="button" id="hdLock" hidden>ล็อกกลับ (ไม่แก้)</button>
       <button type="button" id="hdReturn" hidden>คืน / เคลม</button>
@@ -3999,23 +3997,6 @@ async function resumeDraft(receiptId){
   showBanner('เปิดบิลร่าง ' + (r.short_id || '') + ' แล้ว — ตรวจรายการแล้วกดยืนยันรับเข้าได้');
 }
 
-async function changeHistDocType(receiptId, docType){
-  /* Overlay-only doc_type flip — no unlock/amend, no PARTS9 / stock / PO / AP. */
-  const toPending = docType === 'delivery_note';
-  const msg = toPending
-    ? 'เปลี่ยนบิลนี้เป็นบิลรอใบกำกับภาษี?\nแก้เฉพาะประเภทบิลในระบบใหม่ — ไม่กระทบสต็อก PO เจ้าหนี้ และยอดเงินเดิม'
-    : 'เปลี่ยนกลับเป็นบิล VAT?\nใช้ได้เมื่อยังไม่ได้จับคู่ใบกำกับภาษี — ไม่กระทบสต็อก PO เจ้าหนี้ และยอดเงินเดิม';
-  if(!window.confirm(msg)) return;
-  const data = await api('/receipts/' + encodeURIComponent(receiptId) + '/doc-type', {
-    method:'POST', body: JSON.stringify({ doc_type: docType }),
-  });
-  const label = (data && data.status_label) || (toPending ? 'รอใบกำกับภาษี' : 'รับเข้าแล้ว');
-  showBanner('เปลี่ยนประเภทบิลแล้ว · สถานะ ' + label);
-  await loadHistory().catch(()=>{});
-  await loadQueue().catch(()=>{});
-  await openHistoryDetail({ receipt_id: receiptId });
-}
-
 async function openHistoryDetail(r){
   /* viewing is read-only: GET only; never touches stock / PO / cost / AP (editing goes through unlock → resumeEditing) */
   const data = await api('/receipts/' + encodeURIComponent(r.receipt_id) + '/detail');
@@ -4026,14 +4007,12 @@ async function openHistoryDetail(r){
   el('hdTitle').textContent = 'รายละเอียดบิลรับสินค้า ' + (histBillNo(h) || histBillNo(r) || h.short_id || '');
   el('hdNote').textContent = confirmed
     ? (histWaitingTax(h)
-      ? (data.can_to_tax_invoice
-        ? 'บิลรอใบกำกับภาษี — จับคู่ใบกำกับได้ที่แท็บรอจัดการ · หรือกด "เปลี่ยนเป็นบิล VAT" หากยังไม่ได้จับคู่ (ไม่กระทบสต็อก/เจ้าหนี้)'
-        : 'บิลรอใบกำกับภาษี — จับคู่ใบกำกับแล้ว เปลี่ยนกลับเป็นบิล VAT ไม่ได้')
-      : (data.can_to_pending_tax
-        ? 'บิล VAT ที่ยืนยันแล้ว — กด "เปลี่ยนเป็นรอใบกำกับ" เพื่อรอจับคู่ใบกำกับ (แก้เฉพาะประเภทบิล · ไม่ unlock/amend) · หรือปลดล็อกแก้ไข/คืนสินค้าตามสิทธิ์'
-        : (data.can_unlock
-          ? 'บิลที่ยืนยันรับเข้าแล้ว — กด "ปลดล็อกแก้ไข" (admin/exec) เพื่อให้คีย์แก้ได้ · หรือ "คืนสินค้า" เพื่อตัดสต็อก+ใบลดหนี้'
-          : 'บิลที่ยืนยันรับเข้าแล้ว — การดูไม่เปลี่ยนแปลงสต็อก PO ทุน หรือเจ้าหนี้ · ปลดล็อกแก้ไขได้เฉพาะ admin/exec')))
+      ? (data.tax_invoice_matched
+        ? 'บิลรอใบกำกับภาษี — จับคู่ใบกำกับแล้ว (เอกสาร VAT แยกจาก GR) · ปลดล็อกแก้ไข/คืนสินค้าตามสิทธิ์'
+        : 'บิลรอใบกำกับภาษี — จับคู่ใบกำกับได้ที่แท็บรอจัดการ (อย่าเปลี่ยนประเภทบิล) · หรือปลดล็อกแก้ไข/คืนสินค้าตามสิทธิ์')
+      : (data.can_unlock
+        ? 'บิลที่ยืนยันรับเข้าแล้ว — กด "ปลดล็อกแก้ไข" (admin/exec) เพื่อให้คีย์แก้ได้ · หรือ "คืนสินค้า" เพื่อตัดสต็อก+ใบลดหนี้'
+        : 'บิลที่ยืนยันรับเข้าแล้ว — การดูไม่เปลี่ยนแปลงสต็อก PO ทุน หรือเจ้าหนี้ · ปลดล็อกแก้ไขได้เฉพาะ admin/exec'))
     : (editing
       ? 'บิลปลดล็อกแก้ไขแล้ว — กด "ทำรายการต่อ" เพื่อคีย์แก้ แล้วบันทึกการแก้ไข (ปรับ PARTS9 เฉพาะส่วนต่าง)'
       : (data.can_recover
@@ -4055,11 +4034,6 @@ async function openHistoryDetail(r){
   el('hdRecover').onclick = ()=> recoverConfirming(h.receipt_id || r.receipt_id).catch(err=> showBanner(err.message||String(err), true));
   el('hdReturn').hidden = !(data.can_return || data.can_claim);
   el('hdReturn').onclick = ()=> openReturnDlg(data);
-  const rid = h.receipt_id || r.receipt_id;
-  el('hdToPendingTax').hidden = !data.can_to_pending_tax;
-  el('hdToPendingTax').onclick = ()=> changeHistDocType(rid, 'delivery_note').catch(err=> showBanner(err.message||String(err), true));
-  el('hdToTaxInvoice').hidden = !data.can_to_tax_invoice;
-  el('hdToTaxInvoice').onclick = ()=> changeHistDocType(rid, 'tax_invoice').catch(err=> showBanner(err.message||String(err), true));
   renderAmendLog(data.amendments);
   renderReturnHistory(data.returns, data.claims);
   const vatMode = {inclusive:'รวม VAT', exclusive:'แยก VAT', non_vat:'ไม่มี VAT'}[h.vat_mode] || (h.vat_mode || '-');

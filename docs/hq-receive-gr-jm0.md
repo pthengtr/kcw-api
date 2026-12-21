@@ -54,3 +54,9 @@ and VAT doc `IN6911046` (JOURMODE=0). Working bug case: 7SKW `GRDS6912/149` / KB
 
 - `doc_type=tax_invoice` → unchanged single `JOURMODE=1` PI.
 - `doc_type=non_vat` → unchanged single `JOURMODE=2` PI (no later JM0).
+
+## 6. Do not flip overlay `doc_type` after confirm
+
+- Choose `delivery_note` / `tax_invoice` / `non_vat` **at key-in**, then confirm.
+- After confirm, a GR (`delivery_note`) gets its tax paper via **จับคู่ใบกำกับภาษี** (JM0) — never by changing overlay type to `tax_invoice`.
+- The History “เปลี่ยนเป็นรอใบกำกับ / เปลี่ยนเป็นบิล VAT” controls and `POST /api/receipts/{id}/doc-type` are removed; overlay-only flips desync PARTS9 amounts (GR AFTERTAX = ex-VAT vs VAT PI AFTERTAX = inc-VAT).

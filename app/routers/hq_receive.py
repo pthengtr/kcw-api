@@ -24,7 +24,6 @@ from src.hq_receive.service import (
     amend_receipt,
     calc_payload,
     cancel_receipt,
-    change_receipt_doc_type,
     confirm_receipt,
     create_draft,
     create_product_payload,
@@ -121,12 +120,6 @@ class AmendBody(ReceiptBody):
 
 class UnlockBody(BaseModel):
     reason: str = ""
-
-
-class DocTypeBody(BaseModel):
-    """Overlay-only VAT ↔ รอใบกำกับภาษี (doc_type). No unlock/amend / PARTS9."""
-
-    doc_type: str = ""
 
 
 class AdoptBody(BaseModel):
@@ -880,20 +873,6 @@ def api_recover_confirming(request: Request, receipt_id: str):
         return err
     try:
         return recover_confirming_receipt(receipt_id, actor=_actor(ident))
-    except Exception as exc:
-        return _err(exc)
-
-
-@router.post("/api/receipts/{receipt_id}/doc-type")
-def api_change_doc_type(request: Request, receipt_id: str, body: DocTypeBody):
-    """Overlay-only: confirmed VAT ↔ รอใบกำกับภาษี. No PARTS9 / unlock / amend."""
-    ident, err = _require_api(request)
-    if err is not None:
-        return err
-    try:
-        return change_receipt_doc_type(
-            receipt_id, doc_type=body.doc_type, actor=_actor(ident)
-        )
     except Exception as exc:
         return _err(exc)
 
