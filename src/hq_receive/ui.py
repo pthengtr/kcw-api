@@ -701,8 +701,9 @@ function esc(s){
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 /* Kacc9-facing vendor bill max 13 chars — keep the trailing digits (significant).
-   Spaces between letters/digits are allowed (real invoices e.g. "BV 6911000018").
-   Match Python clean_vendor_billno: collapse runs, trim ends, right-fit to 13. */
+   Spaces and bill marks (- / # . &) are allowed (e.g. "BV 6911000018", "-202612/01807").
+   Match Python clean_vendor_billno: collapse runs, keep marks staff typed, right-fit to 13.
+   Do not strip leading/trailing hyphens — OCR junk cleaning is server-side only. */
 const VENDOR_BILLNO_MAX = 13;
 function scrubVendorBillnoRaw(raw, opts){
   /* opts.live: keep one trailing space so typing "BV 6911…" works keystroke-by-keystroke. */
