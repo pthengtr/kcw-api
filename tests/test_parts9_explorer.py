@@ -1209,7 +1209,7 @@ def test_only_admin_and_exec_see_explorer_cost(monkeypatch):
     assert can_see_explorer_cost("Uexec") is True
     assert can_see_explorer_cost("Ustaff") is False
     assert can_see_explorer_cost("Uunknown") is False
-    assert can_see_explorer_cost("tailscale") is False
+    assert can_see_explorer_cost("tailscale") is True
     assert can_see_explorer_cost("") is False
 
 

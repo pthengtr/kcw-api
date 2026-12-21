@@ -1,6 +1,7 @@
-"""Cost figures in the explorer are visible to LINE access_group admin and exec only.
+"""Cost figures in the explorer are visible to LINE access_group admin and exec,
+and to Tailscale CGNAT sessions (synthetic uid ``tailscale``).
 
-Deleting a wrongly created BCODE is admin-only (not exec).
+Deleting a wrongly created BCODE is admin-only (not exec); Tailscale cannot delete.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ log = logging.getLogger(__name__)
 
 _COST_ACCESS_GROUPS = frozenset({"admin", "exec"})
 _DELETE_PRODUCT_GROUPS = frozenset({"admin"})
+_TAILSCALE_UID = "tailscale"
 
 _INSIGHT_COST_KEYS = frozenset(
     {
@@ -51,7 +53,7 @@ _TRADE_SALES_COST = frozenset({"cost", "profit", "cost_status"})
 
 def _access_group(line_user_id: str | None) -> str:
     uid = (line_user_id or "").strip()
-    if not uid or uid == "tailscale":
+    if not uid or uid == _TAILSCALE_UID:
         return ""
     try:
         from src.access.helper import get_line_access
@@ -65,6 +67,10 @@ def _access_group(line_user_id: str | None) -> str:
 
 
 def can_see_explorer_cost(line_user_id: str | None) -> bool:
+    """Admin/exec via LINE, or Tailscale-only explorer sessions."""
+    uid = (line_user_id or "").strip()
+    if uid == _TAILSCALE_UID:
+        return True
     return _access_group(line_user_id) in _COST_ACCESS_GROUPS
 
 
