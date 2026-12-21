@@ -35,10 +35,12 @@ from src.pay_notes.baht_text import baht_text
 from src.pay_notes.noteno import display_noteno, noteno_meta
 from src.pay_notes.remark import resolve_remark_fields
 from src.pay_notes.parts9 import (
+    bpdet_pay_info_map,
     get_note_by_voucno,
     get_note_header,
     list_bills_for_edit,
     list_cash_buy_bills,
+    list_cash_buy_history,
     list_note_bills_with_lines,
     list_pending_notes,
     list_pickable_bills,
@@ -502,6 +504,106 @@ def api_cash_buy_bills(request: Request, acctno: str = ""):
         return list_cash_buy_bills(settings.site, acctno=acct)
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=502)
+
+
+def _cash_buy_history_status(*, voucno: str, has_proof: bool) -> str:
+    vo = (voucno or "").strip()
+    if not vo:
+        return "ชำระแล้ว · ไม่มีใบสำคัญจ่าย"
+    if has_proof:
+        return "ชำระแล้ว"
+    return "ชำระแล้ว · รอหลักฐาน"
+
+
+@router.get("/api/cash-buy/history")
+def api_cash_buy_history(
+    request: Request,
+    q: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    page: int = 1,
+    page_size: int = 25,
+):
+    """Paid cash / COD bills from PARTS9 (and new-system vouchers), paginated."""
+    _, err = _require_api(request)
+    if err:
+        return err
+    settings = _settings()
+    try:
+        board = list_cash_buy_history(
+            settings.site,
+            q=q,
+            date_from=date_from or None,
+            date_to=date_to or None,
+            page=page,
+            page_size=page_size,
+        )
+    except RuntimeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=502)
+
+    items = list(board.get("items") or [])
+    client = get_pay_notes_supabase_client()
+    reminders = list_reminders(client)
+    rem_by_key = {
+        (str(r.get("acctno") or "").strip(), str(r.get("noteno") or "").strip()): r
+        for r in reminders
+        if r.get("acctno") and r.get("noteno")
+    }
+    voucnums = [str(r.get("VOUCNO2") or "").strip() for r in items if str(r.get("VOUCNO2") or "").strip()]
+    pay_info = bpdet_pay_info_map(settings.site, voucnums)
+
+    out_rows: list[dict[str, Any]] = []
+    for row in items:
+        acct = str(row.get("ACCTNO") or "").strip()
+        note = str(row.get("NOTENO") or "").strip()
+        voucno = str(row.get("VOUCNO2") or "").strip()
+        rem = rem_by_key.get((acct, note)) if acct and note else None
+        proofs = list_folder(client, payment_image_prefix(voucno)) if voucno else []
+        has_proof = bool(proofs)
+        bp = pay_info.get(voucno) or {}
+        pay_bank_key = str((rem or {}).get("pay_bank") or "").strip()
+        pay_bank_label = ""
+        if pay_bank_key:
+            pay_bank_label = resolve_company_pay_account(pay_bank_key).get("label") or pay_bank_key
+        elif bp.get("bankname"):
+            pay_bank_label = str(bp.get("bankname") or "")
+        pay_date = (
+            str(bp.get("chkdate") or "").strip()
+            or str(row.get("VOUCDATE2") or "").strip()
+            or str((rem or {}).get("due_date") or "").strip()
+        )
+        issuer = ""
+        if rem:
+            rem = _enrich_reminder_issuer(rem)
+            issuer = str(rem.get("issuer_label") or "").strip()
+        status = _cash_buy_history_status(voucno=voucno, has_proof=has_proof)
+        out_rows.append(
+            {
+                **row,
+                "voucno": voucno,
+                "pay_date": pay_date or None,
+                "issuer_label": issuer or None,
+                "pay_bank": pay_bank_key or None,
+                "pay_bank_label": pay_bank_label or None,
+                "has_proof": has_proof,
+                "payment_images": proofs,
+                "reminder": rem,
+                "chkno": bp.get("chkno") or None,
+                "settle_method": bp.get("settle_method")
+                or (str((rem or {}).get("settle_method") or "").strip().lower() or None),
+                "pay_status": status,
+                "pay_status_code": (
+                    "paid_no_voucher"
+                    if not voucno
+                    else ("paid" if has_proof else "paid_await_proof")
+                ),
+            }
+        )
+
+    return {
+        **board,
+        "items": out_rows,
+    }
 
 
 @router.post("/api/cash-buy/settle")

@@ -4278,6 +4278,24 @@ el('btnConfirm').addEventListener('click', ()=> setTimeout(loadStatusBar, 800));
       .then(v=>{ if(v && v.version) el('prnHelperVer').textContent = '· v'+v.version; })
       .catch(()=>{});
     syncRecvSteps();
+    /* Deep-link from pay-notes ดูบิลซื้อ: ?tab=history&q=BILLNO&open=1 */
+    const sp = new URLSearchParams(location.search || '');
+    const deepTab = (sp.get('tab') || '').trim().toLowerCase();
+    const deepQ = (sp.get('q') || sp.get('billno') || '').trim();
+    const deepOpen = sp.get('open') === '1' || sp.get('open') === 'true';
+    if(deepTab === 'history' || deepQ){
+      if(deepQ) el('historyQ').value = deepQ;
+      setTab('history');
+      await loadHistory({page: 1});
+      if(deepOpen && histState.rows.length){
+        const qLow = deepQ.toLowerCase();
+        const exact = histState.rows.find(r => [
+          r.pimas_billno, r.vendor_billno, r.kcw_billno, r.short_id
+        ].some(v => String(v || '').trim().toLowerCase() === qLow))
+          || (histState.rows.length === 1 ? histState.rows[0] : null);
+        if(exact) await openHistoryDetail(exact).catch(()=>{});
+      }
+    }
   }catch(e){ showBanner(e.message || String(e), true); }
 })();
 </script>

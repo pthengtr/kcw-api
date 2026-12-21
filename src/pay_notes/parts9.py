@@ -208,6 +208,123 @@ def list_cash_buy_bills(
     return _format_bill_rows(rows)
 
 
+_CASH_BUY_HISTORY_PAGE_SIZES = (25, 50, 100)
+
+
+def _parse_iso_date(raw: str | None) -> date | None:
+    text = (raw or "").strip()[:10]
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def list_cash_buy_history(
+    site: str,
+    *,
+    q: str = "",
+    date_from: str | None = None,
+    date_to: str | None = None,
+    page: int = 1,
+    page_size: int = 25,
+) -> dict[str, Any]:
+    """Paid cash / COD purchase bills (PARTS9 + new-system), paginated.
+
+    Includes bills with PAID='Y' and/or VOUCNO2 set — even when there is no
+    payment voucher — so staff can find PARTS9-settled COD history.
+    """
+    needle = (q or "").strip()
+    d_from = _parse_iso_date(date_from)
+    d_to = _parse_iso_date(date_to)
+    size = int(page_size or 25)
+    if size not in _CASH_BUY_HISTORY_PAGE_SIZES:
+        size = 25
+    pg = max(1, int(page or 1))
+
+    eng = get_site_engine(_site_key(site))
+    cash = cash_buy_sql("i")
+    paid = """(
+          ISNULL(i.PAID, 'N') = 'Y'
+          OR ISNULL(LTRIM(RTRIM(i.VOUCNO2)), '') <> ''
+        )"""
+    clauses = [
+        "ISNULL(i.CANCELED, 'N') <> 'Y'",
+        f"AND {cash}",
+        f"AND {paid}",
+    ]
+    params: dict[str, Any] = {}
+    if needle:
+        clauses.append(
+            """
+          AND (
+            LTRIM(RTRIM(i.ACCTNO)) LIKE :pat
+            OR LTRIM(RTRIM(i.ACCTNAME)) LIKE :pat
+            OR LTRIM(RTRIM(i.BILLNO)) LIKE :pat
+          )
+            """
+        )
+        params["pat"] = f"%{needle}%"
+    if d_from is not None:
+        clauses.append("AND CAST(i.BILLDATE AS date) >= :d_from")
+        params["d_from"] = d_from
+    if d_to is not None:
+        clauses.append("AND CAST(i.BILLDATE AS date) <= :d_to")
+        params["d_to"] = d_to
+    where = "\n          ".join(clauses)
+    count_sql = text(
+        f"""
+        SELECT COUNT(1) AS total
+        FROM dbo.PIMAS i
+        WHERE {where}
+        """
+    )
+    data_sql = text(
+        f"""
+        SELECT
+          LTRIM(RTRIM(i.BILLNO)) AS BILLNO,
+          i.BILLDATE,
+          LTRIM(RTRIM(i.ACCTNO)) AS ACCTNO,
+          LTRIM(RTRIM(i.ACCTNAME)) AS ACCTNAME,
+          i.AFTERTAX,
+          LTRIM(RTRIM(COALESCE(i.PAID, 'N'))) AS PAID,
+          LTRIM(RTRIM(COALESCE(i.NOTENO, ''))) AS NOTENO,
+          LTRIM(RTRIM(COALESCE(i.VOUCNO2, ''))) AS VOUCNO2,
+          i.VOUCDATE2,
+          LTRIM(RTRIM(COALESCE(i.BOOKNO, ''))) AS BOOKNO,
+          LTRIM(RTRIM(COALESCE(i.CASHED, ''))) AS CASHED
+        FROM dbo.PIMAS i
+        WHERE {where}
+        ORDER BY
+          COALESCE(i.VOUCDATE2, i.BILLDATE) DESC,
+          i.ACCTNO,
+          i.BILLNO DESC
+        OFFSET :off ROWS FETCH NEXT :lim ROWS ONLY
+        """
+    )
+    try:
+        with eng.connect() as conn:
+            total = int(conn.execute(count_sql, params).scalar() or 0)
+            pages = max(1, (total + size - 1) // size) if total else 1
+            pg = min(pg, pages)
+            page_params = {**params, "lim": size, "off": (pg - 1) * size}
+            rows = conn.execute(data_sql, page_params).mappings().all()
+    except Exception as exc:
+        raise RuntimeError(format_sql_error(exc, site=site)) from exc
+
+    items = _format_bill_rows(rows)
+    for item in items:
+        item["VOUCDATE2"] = _iso_date(item.get("VOUCDATE2"))
+    return {
+        "items": items,
+        "total": total,
+        "page": pg,
+        "page_size": size,
+        "pages": pages,
+    }
+
+
 def _iso_date(val: Any) -> Any:
     if isinstance(val, datetime):
         return val.date().isoformat()
@@ -233,6 +350,45 @@ def _format_bill_rows(rows) -> list[dict[str, Any]]:
         if "AFTERTAX" in item:
             item["AFTERTAX"] = _to_float(item.get("AFTERTAX"))
         out.append(item)
+    return out
+
+
+def bpdet_pay_info_map(site: str, voucnums: list[str]) -> dict[str, dict[str, Any]]:
+    """First BPDET line per VOUCNO: chkdate, bankname, chkno (for cash-buy history)."""
+    nums = [v.strip() for v in voucnums if (v or "").strip()]
+    if not nums:
+        return {}
+    eng = get_site_engine(_site_key(site))
+    placeholders = ", ".join(f":v{i}" for i in range(len(nums)))
+    params = {f"v{i}": n for i, n in enumerate(nums)}
+    sql = text(
+        f"""
+        SELECT LTRIM(RTRIM(VOUCNO)) AS voucno,
+               LTRIM(RTRIM(COALESCE(CHKNO, ''))) AS chkno,
+               CHKDATE,
+               LTRIM(RTRIM(COALESCE(BANKNAME, ''))) AS bankname
+        FROM dbo.BPDET
+        WHERE LTRIM(RTRIM(VOUCNO)) IN ({placeholders})
+          AND ISNULL(CANCELED, 'N') <> 'Y'
+        ORDER BY VOUCNO, CHKDATE, CHKNO
+        """
+    )
+    try:
+        with eng.connect() as conn:
+            rows = conn.execute(sql, params).mappings().all()
+    except Exception:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        vo = str(row.get("voucno") or "").strip()
+        if not vo or vo in out:
+            continue
+        out[vo] = {
+            "chkno": str(row.get("chkno") or ""),
+            "chkdate": _iso_date(row.get("CHKDATE")),
+            "bankname": str(row.get("bankname") or ""),
+            "settle_method": infer_settle_method(str(row.get("chkno") or "")),
+        }
     return out
 
 

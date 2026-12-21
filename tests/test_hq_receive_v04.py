@@ -488,6 +488,10 @@ def test_history_ui_has_table_search_sort_and_view():
         "renderHistoryPager",
         "loadHistory({page:",
         "histState.page = 1",
+        # Deep-link from pay-notes ดูบิลซื้อ (?tab=history&q=&open=1).
+        "tab=history",
+        "deepOpen",
+        "openHistoryDetail(exact)",
     ):
         assert token in _HTML
 

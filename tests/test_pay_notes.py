@@ -2069,6 +2069,12 @@ def test_ui_includes_cash_buy_tab():
     assert "cash-buy/settle" in html
     assert "cashbuy" in html
     assert "จ่ายบิลซื้อสด" in html
+    assert 'id="cbSubPending"' in html
+    assert 'id="cbSubHistory"' in html
+    assert "ประวัติซื้อสด" in html
+    assert "cash-buy/history" in html
+    assert "ดูบิลซื้อ" in html
+    assert 'id="cbHistSize"' in html
     # Tools (cash-buy + AP search) sit outside numbered steps 1–4.
     flow_nav = '<nav class="tabs tabs-flow"'
     tools_nav = '<nav class="tabs tabs-tools"'
@@ -2086,3 +2092,129 @@ def test_ui_includes_cash_buy_tab():
         < html.index('id="tabCashBuy"')
         < html.index('id="tabByAp"')
     )
+
+
+def test_list_cash_buy_history_sql_and_paging(monkeypatch):
+    from src.pay_notes.parts9 import list_cash_buy_history
+
+    seen: dict[str, object] = {}
+
+    class _Result:
+        def __init__(self, *, scalar=0, rows=None):
+            self._scalar = scalar
+            self._rows = rows or []
+
+        def scalar(self):
+            return self._scalar
+
+        def mappings(self):
+            return self
+
+        def all(self):
+            return self._rows
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, sql, params=None):
+            text_sql = str(sql)
+            seen.setdefault("sqls", []).append(text_sql)
+            seen["params"] = dict(params or {})
+            if "COUNT(1)" in text_sql.upper().replace(" ", ""):
+                return _Result(scalar=1)
+            return _Result(
+                rows=[
+                    {
+                        "BILLNO": "IV0101047",
+                        "BILLDATE": None,
+                        "ACCTNO": "7KT",
+                        "ACCTNAME": "Vendor",
+                        "AFTERTAX": 1840.40,
+                        "PAID": "Y",
+                        "NOTENO": "",
+                        "VOUCNO2": "",
+                        "VOUCDATE2": None,
+                        "BOOKNO": "2",
+                        "CASHED": "N",
+                    }
+                ]
+            )
+
+    class _Eng:
+        def connect(self):
+            return _Conn()
+
+    monkeypatch.setattr("src.pay_notes.parts9.get_site_engine", lambda *_a, **_k: _Eng())
+    board = list_cash_buy_history(
+        "HQ", q="IV0101047", date_from="2026-01-01", page=1, page_size=25
+    )
+    assert board["total"] == 1
+    assert board["page_size"] == 25
+    assert board["items"][0]["BILLNO"] == "IV0101047"
+    assert board["items"][0]["ACCTNO"] == "7KT"
+    joined = "\n".join(seen["sqls"])
+    assert "PAID" in joined.upper()
+    assert "VOUCNO2" in joined.upper()
+    assert "BOOKNO" in joined.upper()
+    assert "OFFSET" in joined.upper()
+    assert seen["params"]["pat"] == "%IV0101047%"
+    assert seen["params"]["lim"] == 25
+
+    # Invalid page_size falls back to 25.
+    board2 = list_cash_buy_history("HQ", page_size=99)
+    assert board2["page_size"] == 25
+
+
+def test_api_cash_buy_history_enriches_no_voucher():
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+
+    board = {
+        "items": [
+            {
+                "BILLNO": "IV0101047",
+                "BILLDATE": "2026-01-10",
+                "ACCTNO": "7KT",
+                "ACCTNAME": "7KT Co",
+                "AFTERTAX": 1840.40,
+                "PAID": "Y",
+                "NOTENO": "",
+                "VOUCNO2": "",
+                "VOUCDATE2": None,
+                "BOOKNO": "2",
+                "CASHED": "N",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 25,
+        "pages": 1,
+    }
+    with (
+        patch("app.routers.pay_notes._require_api", return_value=(_pay_notes_ident(), None)),
+        patch("app.routers.pay_notes._settings", return_value=PayNotesSettings()),
+        patch("app.routers.pay_notes.list_cash_buy_history", return_value=board),
+        patch("app.routers.pay_notes.get_pay_notes_supabase_client", return_value=object()),
+        patch("app.routers.pay_notes.list_reminders", return_value=[]),
+        patch("app.routers.pay_notes.bpdet_pay_info_map", return_value={}),
+        patch("app.routers.pay_notes.list_folder", return_value=[]),
+    ):
+        from app.pay_notes_app import app
+
+        client = TestClient(app)
+        res = client.get("/pay-notes/api/cash-buy/history?q=IV0101047")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["total"] == 1
+    row = body["items"][0]
+    assert row["BILLNO"] == "IV0101047"
+    assert row["ACCTNO"] == "7KT"
+    assert row["voucno"] == ""
+    assert row["has_proof"] is False
+    assert row["pay_status_code"] == "paid_no_voucher"
+    assert "ไม่มีใบสำคัญจ่าย" in row["pay_status"]
