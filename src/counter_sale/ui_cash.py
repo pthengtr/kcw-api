@@ -761,7 +761,7 @@ $("tenderConfirm").onclick = async ()=>{
       atprice: saleAtprice(),
       unlocked_line_ids: [...state.unlocked],
       tender: state.tender,
-      draft_id: state.draftId,
+      draft_id: state.draftId || "",
       idempotency_key: "cash-"+Date.now()+"-"+Math.random().toString(36).slice(2,8),
     }});
     closeSheet("tenderSheet");

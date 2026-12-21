@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from src.counter_sale import APP, SESSION_COOKIE, db, service
 from src.counter_sale.access import can_override_price, can_unlock_below_cost
@@ -63,11 +63,31 @@ class PostBody(BaseModel):
     lines: list[dict[str, Any]] = Field(default_factory=list)
     unlocked_line_ids: list[str] = Field(default_factory=list)
 
+    @field_validator(
+        "bookno",
+        "prefix",
+        "acctno",
+        "acctname",
+        "remarks",
+        "draft_id",
+        "idempotency_key",
+        mode="before",
+    )
+    @classmethod
+    def _none_to_empty(cls, value: Any) -> Any:
+        # POS may post without a draft; JS null must not 422.
+        return "" if value is None else value
+
 
 class UnlockBody(BaseModel):
     draft_id: str = ""
     line_id: str = ""
     reason: str = ""
+
+    @field_validator("draft_id", "line_id", "reason", mode="before")
+    @classmethod
+    def _none_to_empty(cls, value: Any) -> Any:
+        return "" if value is None else value
 
 
 class HoldBody(BaseModel):
