@@ -48,7 +48,10 @@ _HTML = r"""<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
 <title>ขายสด</title>
 <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600;700&display=swap" rel="stylesheet"/>
-<style>/*__CSS__*/</style>
+<style>/*__CSS__*/
+.cust-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.cust-bar .chip{font-size:12px}
+</style>
 </head>
 <body>
 <header class="top">
@@ -78,6 +81,16 @@ _HTML = r"""<!doctype html>
 
 <main>
 <section id="tab-sale">
+  <div class="panel" id="custPanel">
+    <div class="cust-bar">
+      <label class="field" style="flex:2"><span>ลูกค้า (ไม่บังคับ)</span>
+        <input id="custQ" placeholder="ค้นรหัส / ชื่อลูกค้า — ว่าง = ราคา 1" autocomplete="off">
+      </label>
+      <button type="button" class="ghost hidden" id="custClear">เปลี่ยนลูกค้า</button>
+    </div>
+    <div id="custPick" class="hits hidden"></div>
+    <div id="custChip" class="hidden" style="margin-top:8px"></div>
+  </div>
   <div class="panel">
     <div class="scan-row">
       <input id="scan" class="scan" type="text" inputmode="search" autocomplete="off" autofocus
@@ -165,6 +178,7 @@ _HTML = r"""<!doctype html>
 
 <dialog class="sheet" id="tenderSheet">
   <h3>ชำระเงิน</h3>
+  <p class="meta">ลูกค้า <strong id="tenderCust">เงินสด</strong></p>
   <div id="tenderTotals"></div>
   <div class="tender-grid" id="tenderPick">
     <button type="button" data-t="cash" class="on">เงินสด</button>
@@ -203,10 +217,54 @@ const state = {
   books: [], book: null, vatMode: "vat",
   lines: [], unlocked: new Set(), calc: null,
   meta: null, posting: false, tender: "cash",
-  oos: null, draftId: null, priceEditId: null,
-  prodTimer: null, prodSeq: 0,
+  customer: null, oos: null, draftId: null, priceEditId: null,
+  custTimer: null, prodTimer: null, prodSeq: 0,
 };
-function saleAtprice(){ return 1; }
+function saleAtprice(){ return Number(state.customer?.atprice) || 1; }
+function defaultAtprice(){ return saleAtprice(); }
+function creditBlocked(c){
+  return !!(c && (c.credit_blocked || c.no_credit || c.credit_hold));
+}
+function applyCustomerPricing(){
+  const tier = saleAtprice();
+  for (const L of state.lines || []) {
+    const isOverride = L.price != null && String(L.price).trim() !== "";
+    if (!isOverride) L.atprice = tier;
+  }
+}
+function setCustomer(c){
+  state.customer = c;
+  show($("custPick"), false);
+  show($("custClear"), !!c);
+  $("custQ").disabled = !!c;
+  if (c) {
+    const tier = Number(c.atprice)||1;
+    let flags = `<span class="chip ok">ราคา ${tier}</span>`;
+    if (creditBlocked(c)) flags += ` <span class="chip warn">งดเครดิต · ขายสดได้</span>`;
+    $("custChip").innerHTML = `<strong>${esc(c.acctname||c.name||"")}</strong>
+      <span class="meta"> · ${esc(c.acctno||"")}</span> ${flags}`;
+    show($("custChip"), true);
+    applyCustomerPricing();
+    if (creditBlocked(c)) {
+      $("scanHint").textContent = "ลูกค้านี้งดเครดิต — ขายสดได้ตามปกติ";
+      $("scanHint").className = "meta";
+    } else {
+      $("scanHint").textContent = "สแกนหรือค้นหาสินค้าได้ · ใช้ระดับราคา "+tier;
+      $("scanHint").className = "meta";
+    }
+    if (state.lines.length) { recalc(); return; }
+  } else {
+    show($("custChip"), false);
+    $("custQ").value = "";
+    applyCustomerPricing();
+    $("scanHint").textContent = state.lines.length
+      ? "ไม่เลือกลูกค้า — ใช้ราคา 1"
+      : "";
+    $("scanHint").className = "meta";
+    if (state.lines.length) { recalc(); return; }
+  }
+  renderCart();
+}
 
 document.getElementById("writeBadge").textContent = WRITE ? "เขียนได้" : "Dry Run (ยังไม่เขียน PARTS9)";
 
@@ -268,8 +326,6 @@ function lineChips(L){
   else if (m.has_cost === false) html += `<span class="chip muted">ไม่มีทุน</span>`;
   return html;
 }
-
-function defaultAtprice(){ return 1; }
 
 function openPriceSheet(lineId){
   const L = findLine(lineId);
@@ -360,7 +416,7 @@ async function recalc(){
       method:"POST",
       body:{
         vat_mode: state.vatMode,
-        atprice: 1,
+        atprice: saleAtprice(),
         lines: state.lines,
         unlocked_line_ids: [...state.unlocked],
       },
@@ -371,6 +427,45 @@ async function recalc(){
   }
   renderCart();
 }
+
+let custSeq = 0;
+$("custQ").addEventListener("input", ()=>{
+  clearTimeout(state.custTimer);
+  const q = $("custQ").value.trim();
+  if (q.length < 1) { show($("custPick"), false); return; }
+  state.custTimer = setTimeout(async ()=>{
+    const seq = ++custSeq;
+    try {
+      const rows = await api("customers?q="+encodeURIComponent(q));
+      if (seq !== custSeq) return;
+      const list = Array.isArray(rows) ? rows : (rows.items || rows.customers || []);
+      $("custPick").innerHTML = list.slice(0,20).map(c=>`
+        <button type="button" data-acct="${esc(c.acctno)}">
+          ${esc(c.acctname||c.name||"")}
+          <span class="s">${esc(c.acctno)} · ราคา ${esc(c.atprice||1)}${creditBlocked(c)?" · งดเครดิต":""}</span>
+        </button>`).join("") || `<p class="meta">ไม่พบ</p>`;
+      show($("custPick"), true);
+      $("custPick").querySelectorAll("button[data-acct]").forEach(b=>{
+        b.onclick = ()=>{
+          const c = list.find(x => String(x.acctno)===b.dataset.acct);
+          if (c) setCustomer(c);
+        };
+      });
+    } catch(e) {
+      $("custPick").innerHTML = `<p class="err">${esc(e.message)}</p>`;
+      show($("custPick"), true);
+    }
+  }, 220);
+});
+$("custClear").onclick = ()=>{
+  if (state.lines.length) {
+    const ok = confirm("มีสินค้าในตะกร้า — ยืนยันเปลี่ยนลูกค้า?\nระดับราคาจะอัปเดตตามลูกค้าคนใหม่");
+    if (!ok) return;
+  }
+  // Keep cart; reprice to PRICE1 until the next customer is selected.
+  setCustomer(null);
+  $("custQ").focus();
+};
 
 function findLine(id){ return state.lines.find(L => L.line_id === id); }
 
@@ -503,14 +598,18 @@ async function addProduct(bcode){
   $("scanHint").textContent = "กำลังค้น…"; $("scanHint").className="meta";
   try {
     const p = await api("product?bcode="+encodeURIComponent(code));
-    const draft = lineFromProduct(p);
+    const draft = lineFromProduct(p, { atprice: saleAtprice() });
     const oh = Number(p.qtyoh2);
     const need = stockNeed(draft);
     if (Number.isFinite(oh) && oh < need) {
       state.oos = { product:p, need, oh, draft };
       $("oosMsg").textContent = `${p.bcode} · OH ${oh} / ต้องการ ${need}${draft.ui ? " ("+draft.ui+")" : ""}`;
       $("oosQty").value = String(Math.max(need - Math.max(oh,0), 1));
-      $("oosPrice").value = String(p.price1 || p.prices?.PRICE1 || p.prices?.price1 || "");
+      const tier = saleAtprice();
+      $("oosPrice").value = String(p.prices?.["PRICE"+tier] || p.price1 || p.prices?.PRICE1 || p.prices?.price1 || "");
+      $("oosCust").value = state.customer
+        ? ((state.customer.acctname||"") + (state.customer.acctno ? " ("+state.customer.acctno+")" : "")).trim()
+        : "";
       $("oosErr").textContent = "";
       show($("oosPartial"), oh > 0);
       openSheet("oosSheet");
@@ -585,6 +684,11 @@ $("btnPay").addEventListener("click", ()=>{
     $("tenderBlock").textContent = state.calc.block_message || "ติดต่อแอดมินเพื่อปลดบล็อก หรือแก้ราคาให้ไม่ต่ำกว่าทุน";
     show($("tenderBlock"), true);
   } else show($("tenderBlock"), false);
+  if (state.customer) {
+    $("tenderCust").textContent = (state.customer.acctname||"") + " (" + (state.customer.acctno||"") + ")";
+  } else {
+    $("tenderCust").textContent = "เงินสด";
+  }
   $("tenderTotals").innerHTML = billTotalsSheetHtml(state.calc?.totals, state.vatMode);
   $("tenderMsg").textContent = "";
   openSheet("tenderSheet");
@@ -606,7 +710,8 @@ $("oosCreate").onclick = async ()=>{
       bcode: state.oos.product.bcode,
       qty: Number($("oosQty").value)||1,
       price: Number($("oosPrice").value)||null,
-      customer_name: $("oosCust").value.trim(),
+      acctno: state.customer?.acctno || "",
+      customer_name: $("oosCust").value.trim() || (state.customer?.acctname || ""),
       fulfill: $("oosFulfill").value,
       notes: $("oosNote").value.trim(),
       source: "pos_oos",
@@ -649,11 +754,11 @@ $("tenderConfirm").onclick = async ()=>{
       vat_mode: state.vatMode,
       bookno: state.book?.bookno,
       prefix: state.book?.prefix,
-      acctno: "000",
-      acctname: "เงินสด",
+      acctno: state.customer?.acctno || "000",
+      acctname: state.customer?.acctname || "เงินสด",
       operator: USER,
       lines: state.lines,
-      atprice: 1,
+      atprice: saleAtprice(),
       unlocked_line_ids: [...state.unlocked],
       tender: state.tender,
       draft_id: state.draftId,
@@ -662,15 +767,22 @@ $("tenderConfirm").onclick = async ()=>{
     closeSheet("tenderSheet");
     if (res.dry_run) {
       $("doneTitle").textContent = "Dry Run — ยังไม่เขียน PARTS9";
-      $("doneMsg").innerHTML = `${esc(res.message || "ทดสอบสำเร็จ")} · ยอดสุทธิ <strong>${money(res.aftertax)}</strong> · ${esc(String(res.line_count||0))} รายการ`;
+      const who = state.customer
+        ? `${esc(state.customer.acctname||"")} (${esc(state.customer.acctno||"")})`
+        : "เงินสด";
+      $("doneMsg").innerHTML = `${esc(res.message || "ทดสอบสำเร็จ")} · ลูกค้า <strong>${who}</strong> · ยอดสุทธิ <strong>${money(res.aftertax)}</strong> · ${esc(String(res.line_count||0))} รายการ`;
       show($("doneCompanion"), false);
     } else {
       $("doneTitle").textContent = "บันทึกแล้ว";
-      $("doneMsg").innerHTML = `เลขบิล <strong id="doneBill">${esc(res.billno || "—")}</strong>`;
+      const who = state.customer
+        ? `${esc(state.customer.acctname||"")} (${esc(state.customer.acctno||"")})`
+        : "เงินสด";
+      $("doneMsg").innerHTML = `เลขบิล <strong id="doneBill">${esc(res.billno || "—")}</strong> · ลูกค้า <strong>${who}</strong>`;
       const comp = res.companion_url || (state.meta && state.meta.companion_url);
       const a = $("doneCompanion");
       if (comp) { a.href = comp; show(a, true); } else show(a, false);
       state.lines = []; state.unlocked.clear(); state.calc = null; state.draftId = null;
+      setCustomer(null);
       renderCart();
     }
     openSheet("doneSheet");

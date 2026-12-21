@@ -320,6 +320,19 @@ def test_cash_ui_renders():
     assert "prodSearchHitHtml" in html
     assert "เบอร์แท้" in html
     assert "เบอร์โรงงาน" in html
+    # Optional customer (like credit) — walk-in stays PRICE1; scan never locked.
+    assert "ลูกค้า (ไม่บังคับ)" in html
+    assert 'id="custQ"' in html
+    assert 'id="custClear"' in html
+    assert 'class="ghost hidden" id="custClear"' in html
+    assert "function applyCustomerPricing" in html
+    assert "function saleAtprice" in html
+    assert "state.customer?.acctno" in html
+    assert "ขายสดได้ตามปกติ" in html
+    assert "มีสินค้าในตะกร้า — ยืนยันเปลี่ยนลูกค้า" in html
+    assert "ระดับราคาจะอัปเดตตามลูกค้าคนใหม่" in html
+    assert 'id="tenderCust"' in html
+    assert "$(\"scan\").disabled" not in html
 
 
 def test_credit_ui_renders():
@@ -596,3 +609,63 @@ def test_cash_post_allows_credit_blocked_customer_name(monkeypatch):
     )
     assert result["dry_run"] is True
     assert result["aftertax"] == 100.0
+
+
+def test_cash_post_with_customer_uses_atprice_and_allows_credit_hold(monkeypatch):
+    """Optional cash customer: ATPRICE tier + credit-hold still allowed; acct saved."""
+    from src.counter_sale import service as svc
+
+    monkeypatch.setattr(
+        svc,
+        "get_customer",
+        lambda *_a, **_k: {
+            "acctno": "C009",
+            "acctname": "ร้าน ***งดให้เครดิต***",
+            "atprice": 2,
+            "credit_blocked": True,
+        },
+    )
+    monkeypatch.setattr(
+        svc,
+        "lookup_product",
+        lambda *_a, **_k: {
+            "bcode": "A1",
+            "descr": "test",
+            "ui": "หน่วย",
+            "ui1": "หน่วย",
+            "ui2": "",
+            "mtp2": 1,
+            "prices": {"PRICE1": 100, "PRICE2": 80},
+            "isvat": "N",
+            "costlast": 10,
+            "qtyoh2": 50,
+        },
+    )
+    result = svc.post_payload(
+        "SYP",
+        sale_kind="cash",
+        vat_mode="vat",
+        bookno="3",
+        prefix="3TR",
+        acctno="C009",
+        acctname="ร้าน ***งดให้เครดิต***",
+        operator="Tester",
+        lines=[
+            {
+                "bcode": "A1",
+                "qty": 1,
+                "prices": {"PRICE1": 100, "PRICE2": 80},
+                "isvat": "Y",
+                "costlast": 10,
+            }
+        ],
+        atprice=2,
+        write_enabled=False,
+        allow_price_override=True,
+    )
+    assert result["dry_run"] is True
+    assert result["acctno"] == "C009"
+    assert result["acctname"] == "ร้าน ***งดให้เครดิต***"
+    # Catalog ISVAT=Y PRICE2=80 inclusive → aftertax stays 80; unit net ≈ 74.77.
+    assert result["aftertax"] == 80.0
+    assert result["lines"][0]["price"] == 74.77
