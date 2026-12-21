@@ -79,6 +79,30 @@ def test_legacy_noteno_match_keeps_pre_change_left_fit():
     assert clean_text(stored, NOTENO_COL_LEN) != clean_vendor_billno(stored)
 
 
+def test_resolve_legacy_vendor_billno_separates_pay_note():
+    from src.hq_receive.legacy_text import (
+        is_legacy_bn_billno,
+        resolve_legacy_vendor_billno,
+    )
+
+    # New-shape: BILLNO is the invoice; shared ใบวางบิล NOTENO must not win.
+    assert (
+        resolve_legacy_vendor_billno(billno="KTC-001", noteno="PN-SHARED") == "KTC-001"
+    )
+    assert (
+        resolve_legacy_vendor_billno(billno="CMT-002", noteno="PN-SHARED") == "CMT-002"
+    )
+    assert resolve_legacy_vendor_billno(billno="CRRK-9", noteno="") == "CRRK-9"
+    # Legacy BN*: invoice still lives in NOTENO.
+    assert is_legacy_bn_billno("BN691200310")
+    assert not is_legacy_bn_billno("0IS69120103")
+    assert (
+        resolve_legacy_vendor_billno(billno="BN691200310", noteno="0IS69120103")
+        == "0IS69120103"
+    )
+    assert resolve_legacy_vendor_billno(billno="BN691200310", noteno="") == "BN691200310"
+
+
 def test_truncate_sql_nvarchar_right_utf16():
     # emoji = 2 UTF-16 units; keep the end within 4 units
     assert truncate_sql_nvarchar_right("ab😀cd", 4) == "😀cd"
