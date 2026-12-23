@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 
 from src.companion.bill_mapping import BANGKOK_TZ
 from src.companion.bills import get_open_bill
-from src.tiger_pay import cloud_qr_repos, external_transfer_repos, repos
+from src.tiger_pay import bill_lock, cloud_qr_repos, external_transfer_repos, repos
 from src.tiger_pay.submitter import normalize_submitter
 
 logger = logging.getLogger("kcw.tiger_pay.external_transfer")
@@ -247,6 +247,43 @@ def record_external_transfer(
             "รูปใหญ่เกิน 10 MB", code="invalid_image"
         )
 
+    try:
+        lock_token = bill_lock.acquire_bill_process_lock(
+            engine,
+            pos_bill_id,
+            action="external_transfer",
+            submitted_by=submitted_by,
+            submitted_by_name=submitted_by_name,
+        )
+    except bill_lock.BillProcessBusy as exc:
+        raise ExternalTransferError(
+            exc.message, code="bill_processing", details=exc.holder
+        ) from exc
+
+    try:
+        return _record_external_transfer_locked(
+            engine,
+            pos_bill_id,
+            image_bytes=image_bytes,
+            mime=mime,
+            note=note,
+            submitted_by=submitted_by,
+            submitted_by_name=submitted_by_name,
+        )
+    finally:
+        bill_lock.release_bill_process_lock(engine, pos_bill_id, lock_token)
+
+
+def _record_external_transfer_locked(
+    engine: Engine,
+    pos_bill_id: str,
+    *,
+    image_bytes: bytes,
+    mime: str,
+    note: str | None,
+    submitted_by: str | None,
+    submitted_by_name: str | None,
+) -> dict[str, Any]:
     bill = get_open_bill(pos_bill_id)
     if bill is None:
         raise ExternalTransferError("ไม่พบบิล POS", code="bill_not_found")
@@ -282,6 +319,9 @@ def record_external_transfer(
     slip_path = _upload_slip(transfer_id, image_bytes, mime)
 
     clean_note = (note or "").strip()[:500] or None
+    # Slip AI and upload take seconds. A cash send can finish its free-bill
+    # check in that window, so re-check immediately before the durable insert.
+    _assert_bill_open_for_transfer(engine, pos_bill_id)
     try:
         row = external_transfer_repos.create_external_transfer(
             engine,

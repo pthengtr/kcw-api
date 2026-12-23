@@ -407,10 +407,14 @@ def freeze_daily_close(
     external_transfers = cash_repos.list_external_transfers_for_day(
         engine, biz_day=biz_day
     )
+    withdrawals = cash_repos.list_cash_withdrawals_for_day(
+        engine, biz_day=biz_day, shop_code=shop_code
+    )
     report = build_daily_report(
         txns,
         vouchers=vouchers,
         external_transfers=external_transfers,
+        withdrawals=withdrawals,
         opening_items=parse_cash_items((opening or {}).get("items")),
         closing_items=parse_cash_items(closing_snapshot.get("items")),
     )
@@ -456,10 +460,14 @@ def rebuild_daily_close_report(
     external_transfers = cash_repos.list_external_transfers_for_day(
         engine, biz_day=biz_day
     )
+    withdrawals = cash_repos.list_cash_withdrawals_for_day(
+        engine, biz_day=biz_day, shop_code=shop_code
+    )
     report = build_daily_report(
         txns,
         vouchers=vouchers,
         external_transfers=external_transfers,
+        withdrawals=withdrawals,
         opening_items=parse_cash_items((opening or {}).get("items")),
         closing_items=parse_cash_items(closing.get("items")),
     )
@@ -478,9 +486,24 @@ def build_daily_report(
     opening_items: list[dict[str, Any]],
     closing_items: list[dict[str, Any]],
     external_transfers: list[dict[str, Any]] | None = None,
+    withdrawals: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    from src.tiger_pay.cash_withdraw import (
+        reversed_success_payment_nos,
+        successful_withdrawals,
+        uncounted_cash_in,
+        withdraw_denoms,
+        withdraw_out_amount,
+    )
+
+    reversed_nos = reversed_success_payment_nos(txns, withdrawals)
     success = [row for row in txns if str(row.get("status") or "").lower() == "success"]
-    billed = _sum_money(success, "amount")
+    billed_rows = [
+        row
+        for row in success
+        if str(row.get("payment_no") or "").strip() not in reversed_nos
+    ]
+    billed = _sum_money(billed_rows, "amount")
     cash_success = [
         row for row in success if str(row.get("payment_type") or "").lower() == "cash"
     ]
@@ -536,6 +559,11 @@ def build_daily_report(
                 key = str(int(item["value"]))
                 denom_out[key] = denom_out.get(key, 0) + int(item["amount"])
 
+    for withdraw in successful_withdrawals(withdrawals):
+        payload = withdraw.get("payload") if isinstance(withdraw.get("payload"), dict) else withdraw
+        for key, count in withdraw_denoms(payload if isinstance(payload, dict) else {}).items():
+            denom_out[key] = denom_out.get(key, 0) + int(count)
+
     opening = _item_counts(opening_items)
     closing = _item_counts(closing_items)
     expected: dict[str, int] = {}
@@ -567,12 +595,18 @@ def build_daily_report(
 
     external_flagged = [row for row in ext_rows if is_flagged(row)]
     billed = billed + external_in
+    # Cancelled cash that the success total never counted, then withdrawn.
+    cash_in = cash_in + uncounted_cash_in(txns, withdrawals)
+    withdraw_out = withdraw_out_amount(withdrawals)
 
     return {
         "billed": float(billed),
         "cash_in": float(cash_in),
         "change_out": float(change_out),
-        "cash_net": float(cash_in - change_out),
+        "withdraw_out": float(withdraw_out),
+        "withdraw_count": len(successful_withdrawals(withdrawals)),
+        "reversed_cash_count": len(reversed_nos),
+        "cash_net": float(cash_in - change_out - withdraw_out),
         "qr_promptpay_in": float(qr_in),
         "txn_counts": counts,
         "success_count": len(success),

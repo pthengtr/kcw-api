@@ -47,3 +47,21 @@ def no_external_transfer_guard_by_default(monkeypatch):
         lambda engine, pos_bill_id: False,
     )
     yield
+
+
+@pytest.fixture(autouse=True)
+def no_bill_process_lock_by_default(monkeypatch):
+    """Bill locks hit Supabase; tests use a MagicMock engine."""
+    from src.tiger_pay import bill_lock
+
+    monkeypatch.setattr(
+        bill_lock,
+        "acquire_bill_process_lock",
+        lambda *args, **kwargs: "test-bill-lock",
+    )
+    monkeypatch.setattr(
+        bill_lock,
+        "release_bill_process_lock",
+        lambda *args, **kwargs: None,
+    )
+    yield

@@ -225,7 +225,10 @@ bill. Slips go to the `pictures` bucket under `public/tiger_pay/external_transfe
 | `POST /companion/external-transfers/{id}/cancel` | JSON `{reason}` (required) |
 
 Rules: a bill with a recorded transfer cannot be paid by cash or cloud QR, and a bill with a
-Tiger/cloud QR payment cannot get a transfer. Eligible bills are decided in one place,
+Tiger/cloud QR payment cannot get a transfer. Cash, QR, cloud QR, and slip recording also take
+`tiger_pay.bill_process_lock` for that POS bill (`bill_processing` / 409) so two operators cannot
+pass the free-bill check together. Slip recording checks the bill again after AI and upload,
+before the transfer row is inserted. Eligible bills are decided in one place,
 `transfer_eligible_tender()` (currently every Part9 collect bill). Flagged rows (AI mismatch /
 unreadable / unavailable) stay in the Companion review queue until an admin confirms the bank
 amount. Confirmation does not create another payment row or change `bill_amount` / POS sales.
@@ -235,6 +238,19 @@ counts toward billed by `bill_amount` and not toward machine cash or hopper tota
 `external_transfer_flagged_count` drops after admin confirm. Optional env
 `TIGER_EXTERNAL_TRANSFER_AI_MODEL` (falls back to `PAY_NOTES_AI_MODEL`).
 
+
+### Manager cash withdrawal (ถอนเงินจากเครื่อง)
+
+Tiger manager withdrawals are `type=withdraw` on device-admin `GET api/transaction`.
+They are not payment webhooks. The poller stores them in `tiger_pay.cash_withdraw`
+(migration `supabase/migrations/20261223110000_tiger_pay_cash_withdraw.sql`).
+
+The Z-report and the kcw-v2 daily report subtract each successful withdrawal from
+machine net and add its dispensed pieces to hopper cash-out. When `ref_no` matches
+a successful cash `payment_no` and the amounts are equal, that payment stays in
+cash-in and change (the machine did move that cash) but is left out of billed
+totals, because the cash was returned. Daily reconciliation drops that cash line
+so a recorded slip on the same bill can explain the sale.
 
 ### Daily reconciliation (กระทบยอดรายวัน)
 

@@ -17,7 +17,7 @@ from src.companion.bills import (
     list_cn_bills,
     list_open_bills,
 )
-from src.tiger_pay import cloud_qr_repos, external_transfer_repos, repos
+from src.tiger_pay import bill_lock, cloud_qr_repos, external_transfer_repos, repos
 from src.tiger_pay import voucher_repos
 from src.tiger_pay.cloud_qr_service import (
     CLOUD_QR_PAYMENT_TYPE,
@@ -888,215 +888,238 @@ def send_payment_for_bill(
         submitted_by_name=submitted_by_name,
     )
 
-    client = open_api or get_open_api_client()
-    current_job = _ThreadResult(client.get_current)
     try:
-        bill = get_open_bill(pos_bill_id)
-        if bill is None:
-            raise PaymentServiceError("POS bill not found", code="bill_not_found")
-        if bill.canceled:
-            raise PaymentServiceError(
-                "บิลนี้ถูกยกเลิกใน PARTS9 แล้ว ห้ามส่งยอดหรือสร้าง QR",
-                code="bill_canceled",
-            )
-        if bill.kind == "payout":
-            raise PaymentServiceError(
-                "CN payout bills use voucher cash-return, not payment",
-                code="not_collect_bill",
-            )
-        # Legacy POS PAID is display-only — Tiger payment_attempt is the source of truth.
-        completed = repos.get_successful_attempt_for_bill(engine, pos_bill_id)
-        if completed:
-            raise PaymentServiceError(
-                "Bill already has a completed payment",
-                code="payment_already_completed",
-            )
-        if cloud_qr_repos.get_successful_cloud_qr_for_bill(engine, pos_bill_id):
-            raise PaymentServiceError(
-                "Bill already has a completed cloud QR payment",
-                code="payment_already_completed",
-            )
+        lock_token = bill_lock.acquire_bill_process_lock(
+            engine,
+            pos_bill_id,
+            action=cleaned_type,
+            submitted_by=submitted_by,
+            submitted_by_name=submitted_by_name,
+        )
+    except bill_lock.BillProcessBusy as exc:
+        raise PaymentServiceError(
+            exc.message, code="bill_processing", details=exc.holder
+        ) from exc
+
+    try:
+        client = open_api or get_open_api_client()
+        current_job = _ThreadResult(client.get_current)
+        try:
+            bill = get_open_bill(pos_bill_id)
+            if bill is None:
+                raise PaymentServiceError("POS bill not found", code="bill_not_found")
+            if bill.canceled:
+                raise PaymentServiceError(
+                    "บิลนี้ถูกยกเลิกใน PARTS9 แล้ว ห้ามส่งยอดหรือสร้าง QR",
+                    code="bill_canceled",
+                )
+            if bill.kind == "payout":
+                raise PaymentServiceError(
+                    "CN payout bills use voucher cash-return, not payment",
+                    code="not_collect_bill",
+                )
+            # Legacy POS PAID is display-only — Tiger payment_attempt is the source of truth.
+            completed = repos.get_successful_attempt_for_bill(engine, pos_bill_id)
+            if completed:
+                raise PaymentServiceError(
+                    "Bill already has a completed payment",
+                    code="payment_already_completed",
+                )
+            if cloud_qr_repos.get_successful_cloud_qr_for_bill(engine, pos_bill_id):
+                raise PaymentServiceError(
+                    "Bill already has a completed cloud QR payment",
+                    code="payment_already_completed",
+                )
+            if external_transfer_repos.has_recorded_external_transfer(engine, pos_bill_id):
+                raise PaymentServiceError(
+                    "Bill already has a recorded external transfer",
+                    code="payment_already_completed",
+                )
+
+            existing = repos.get_active_attempt_for_bill(engine, pos_bill_id)
+            if existing:
+                raise PaymentServiceError(
+                    "Bill already has an active payment attempt",
+                    code="active_attempt_exists",
+                )
+            if cloud_qr_repos.get_active_cloud_qr_for_bill(engine, pos_bill_id):
+                raise PaymentServiceError(
+                    "Bill already has an active cloud QR payment",
+                    code="active_attempt_exists",
+                )
+
+            try:
+                current = current_job.result()
+            except TigerPayOpenApiError as exc:
+                raise PaymentServiceError(
+                    f"Unable to check Tiger current payment: {exc.message}",
+                    code="tiger_current_failed",
+                ) from exc
+            current_job = None
+
+            if current is not None:
+                raise PaymentServiceError(
+                    "Tiger Pay already has an active payment",
+                    code="tiger_busy",
+                )
+        finally:
+            _join_ignored(current_job)
+
+        # Validate/normalize Tiger amount before opening an attempt row.
+        amount_value = tiger_create_amount(bill.amount, payment_type=cleaned_type)
+
+        # Slip recording can finish between the first guard and this insert.
         if external_transfer_repos.has_recorded_external_transfer(engine, pos_bill_id):
             raise PaymentServiceError(
                 "Bill already has a recorded external transfer",
                 code="payment_already_completed",
             )
 
-        existing = repos.get_active_attempt_for_bill(engine, pos_bill_id)
-        if existing:
+        attempt_id = new_payment_attempt_id()
+        try:
+            attempt = repos.create_payment_attempt(
+                engine,
+                attempt_id=attempt_id,
+                pos_bill_id=bill.id,
+                pos_bill_number=bill.bill_number,
+                amount=bill.amount,
+                status="sending",
+                raw_status="sending",
+                submitted_by=submitted_by,
+                submitted_by_name=submitted_by_name,
+            )
+        except IntegrityError as exc:
+            if repos.get_successful_attempt_for_bill(engine, pos_bill_id):
+                raise PaymentServiceError(
+                    "Bill already has a completed payment",
+                    code="payment_already_completed",
+                ) from exc
             raise PaymentServiceError(
                 "Bill already has an active payment attempt",
                 code="active_attempt_exists",
-            )
-        if cloud_qr_repos.get_active_cloud_qr_for_bill(engine, pos_bill_id):
-            raise PaymentServiceError(
-                "Bill already has an active cloud QR payment",
-                code="active_attempt_exists",
-            )
-
-        try:
-            current = current_job.result()
-        except TigerPayOpenApiError as exc:
-            raise PaymentServiceError(
-                f"Unable to check Tiger current payment: {exc.message}",
-                code="tiger_current_failed",
             ) from exc
-        current_job = None
 
-        if current is not None:
-            raise PaymentServiceError(
-                "Tiger Pay already has an active payment",
-                code="tiger_busy",
-            )
-    finally:
-        _join_ignored(current_job)
-
-    # Validate/normalize Tiger amount before opening an attempt row.
-    amount_value = tiger_create_amount(bill.amount, payment_type=cleaned_type)
-
-    attempt_id = new_payment_attempt_id()
-    try:
-        attempt = repos.create_payment_attempt(
+        repos.insert_payment_event(
             engine,
-            attempt_id=attempt_id,
-            pos_bill_id=bill.id,
-            pos_bill_number=bill.bill_number,
-            amount=bill.amount,
+            payment_attempt_id=attempt_id,
+            source="api",
             status="sending",
-            raw_status="sending",
-            submitted_by=submitted_by,
-            submitted_by_name=submitted_by_name,
+            payload={
+                "action": "payment_created",
+                "pos_bill_id": bill.id,
+                "tiger_amount": amount_value,
+                **submitter,
+            },
+            event_key=f"api:created:{attempt_id}",
         )
-    except IntegrityError as exc:
-        if repos.get_successful_attempt_for_bill(engine, pos_bill_id):
-            raise PaymentServiceError(
-                "Bill already has a completed payment",
-                code="payment_already_completed",
-            ) from exc
-        raise PaymentServiceError(
-            "Bill already has an active payment attempt",
-            code="active_attempt_exists",
-        ) from exc
 
-    repos.insert_payment_event(
-        engine,
-        payment_attempt_id=attempt_id,
-        source="api",
-        status="sending",
-        payload={
-            "action": "payment_created",
-            "pos_bill_id": bill.id,
-            "tiger_amount": amount_value,
-            **submitter,
-        },
-        event_key=f"api:created:{attempt_id}",
-    )
-
-    note = f"POS bill {bill.bill_number}"
-    try:
-        create_kwargs: dict[str, Any] = {
-            "amount": amount_value,
-            "ref_no_1": bill.bill_number,
-            "ref_no_2": str(attempt_id),
-            "note": note,
-            "payment_type": cleaned_type,
-        }
-        # Device defaults type=qr to SCB; SCB is disabled — force KBANK.
-        if cleaned_type == "qr":
-            create_kwargs["payment_gateway"] = get_tiger_pay_settings().tiger_pay_qr_gateway
-        create_result = client.create_payment(**create_kwargs)
-        create_result = _ensure_qr_on_create(
-            client,
-            create_result,
-            payment_type=cleaned_type,
-        )
-    except TigerPayOpenApiError as exc:
-        if exc.no_response:
-            repos.insert_payment_event(
+        note = f"POS bill {bill.bill_number}"
+        try:
+            create_kwargs: dict[str, Any] = {
+                "amount": amount_value,
+                "ref_no_1": bill.bill_number,
+                "ref_no_2": str(attempt_id),
+                "note": note,
+                "payment_type": cleaned_type,
+            }
+            # Device defaults type=qr to SCB; SCB is disabled — force KBANK.
+            if cleaned_type == "qr":
+                create_kwargs["payment_gateway"] = get_tiger_pay_settings().tiger_pay_qr_gateway
+            create_result = client.create_payment(**create_kwargs)
+            create_result = _ensure_qr_on_create(
+                client,
+                create_result,
+                payment_type=cleaned_type,
+            )
+        except TigerPayOpenApiError as exc:
+            if exc.no_response:
+                repos.insert_payment_event(
+                    engine,
+                    payment_attempt_id=attempt_id,
+                    source="api",
+                    status="sending",
+                    payload={
+                        "action": "create_unconfirmed",
+                        "error": exc.message,
+                        "status_code": exc.status_code,
+                        "payload": exc.payload,
+                    },
+                    event_key=f"api:create_unconfirmed:{attempt_id}",
+                )
+                raise PaymentServiceError(
+                    f"Tiger create payment unconfirmed: {exc.message}",
+                    code="tiger_create_unconfirmed",
+                    details={"status_code": exc.status_code, "tiger": exc.payload},
+                ) from exc
+            repos.update_payment_attempt(
                 engine,
-                payment_attempt_id=attempt_id,
-                source="api",
-                status="sending",
-                payload={
-                    "action": "create_unconfirmed",
+                attempt_id,
+                status="failed",
+                raw_status="failed",
+                error_message=exc.message,
+                raw_create_response={
                     "error": exc.message,
                     "status_code": exc.status_code,
                     "payload": exc.payload,
                 },
-                event_key=f"api:create_unconfirmed:{attempt_id}",
+            )
+            repos.insert_payment_event(
+                engine,
+                payment_attempt_id=attempt_id,
+                source="api",
+                status="failed",
+                payload={
+                    "action": "create_failed",
+                    "error": exc.message,
+                    "status_code": exc.status_code,
+                    "payload": exc.payload,
+                },
+                event_key=f"api:create_failed:{attempt_id}",
             )
             raise PaymentServiceError(
-                f"Tiger create payment unconfirmed: {exc.message}",
-                code="tiger_create_unconfirmed",
+                f"Tiger create payment failed: {exc.message}",
+                code="tiger_create_failed",
                 details={"status_code": exc.status_code, "tiger": exc.payload},
             ) from exc
-        repos.update_payment_attempt(
+
+        data = create_result.get("data") or {}
+        raw_status = str(data.get("status") or "pending")
+        status = normalize_status(raw_status)
+        tiger_payment_id = data.get("id")
+        tiger_payment_no = data.get("paymentNo")
+
+        updated = repos.update_payment_attempt(
             engine,
             attempt_id,
-            status="failed",
-            raw_status="failed",
-            error_message=exc.message,
-            raw_create_response={
-                "error": exc.message,
-                "status_code": exc.status_code,
-                "payload": exc.payload,
-            },
+            status=status,
+            raw_status=raw_status,
+            tiger_payment_id=int(tiger_payment_id) if tiger_payment_id is not None else None,
+            tiger_payment_no=str(tiger_payment_no) if tiger_payment_no is not None else None,
+            raw_create_response=create_result.get("raw") or create_result,
+            clear_error=True,
         )
         repos.insert_payment_event(
             engine,
             payment_attempt_id=attempt_id,
             source="api",
-            status="failed",
+            status=status,
             payload={
-                "action": "create_failed",
-                "error": exc.message,
-                "status_code": exc.status_code,
-                "payload": exc.payload,
+                "action": "api_response_received",
+                "create_response": omit_qr_images(create_result.get("raw") or create_result),
+                "payment_type": cleaned_type,
             },
-            event_key=f"api:create_failed:{attempt_id}",
+            event_key=f"api:create_response:{attempt_id}:{raw_status}",
         )
-        raise PaymentServiceError(
-            f"Tiger create payment failed: {exc.message}",
-            code="tiger_create_failed",
-            details={"status_code": exc.status_code, "tiger": exc.payload},
-        ) from exc
 
-    data = create_result.get("data") or {}
-    raw_status = str(data.get("status") or "pending")
-    status = normalize_status(raw_status)
-    tiger_payment_id = data.get("id")
-    tiger_payment_no = data.get("paymentNo")
-
-    updated = repos.update_payment_attempt(
-        engine,
-        attempt_id,
-        status=status,
-        raw_status=raw_status,
-        tiger_payment_id=int(tiger_payment_id) if tiger_payment_id is not None else None,
-        tiger_payment_no=str(tiger_payment_no) if tiger_payment_no is not None else None,
-        raw_create_response=create_result.get("raw") or create_result,
-        clear_error=True,
-    )
-    repos.insert_payment_event(
-        engine,
-        payment_attempt_id=attempt_id,
-        source="api",
-        status=status,
-        payload={
-            "action": "api_response_received",
-            "create_response": omit_qr_images(create_result.get("raw") or create_result),
+        stored = updated or attempt
+        return {
+            "attempt": _public_attempt(stored),
+            "create_response": omit_qr_images(create_result),
+            "qr": extract_companion_qr(create_result.get("raw") or create_result),
             "payment_type": cleaned_type,
-        },
-        event_key=f"api:create_response:{attempt_id}:{raw_status}",
-    )
-
-    stored = updated or attempt
-    return {
-        "attempt": _public_attempt(stored),
-        "create_response": omit_qr_images(create_result),
-        "qr": extract_companion_qr(create_result.get("raw") or create_result),
-        "payment_type": cleaned_type,
-    }
+        }
+    finally:
+        bill_lock.release_bill_process_lock(engine, pos_bill_id, lock_token)
 
 
 def cancel_payment_attempt(

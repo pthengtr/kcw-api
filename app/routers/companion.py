@@ -80,6 +80,7 @@ def _http_error(
         "already_confirmed",
         "not_flagged",
         "bill_canceled",
+        "bill_processing",
     }:
         status = 409
     elif exc.code in {
