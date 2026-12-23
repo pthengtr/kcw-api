@@ -565,3 +565,170 @@ def test_ui_mentions_claim_controls():
     assert "data-claim-dn" in html
     assert "/print/claim/" in html
     assert "openClaimDocModal" in html
+    assert "claimCreditDlg" in html
+    assert "เปลี่ยนเป็นคืนสินค้า" in html
+    assert "/credit-note" in html
+
+
+def _persist_claim(memory, monkeypatch, *, qty: float, wn: str) -> tuple[dict, int, str]:
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    line_no = next(ln["line_no"] for ln in old["lines"] if ln["bcode"] == "21024441")
+    monkeypatch.setattr(
+        service,
+        "post_goods_claim",
+        lambda receipt, lines, reason, operator: {
+            "status": "claimed",
+            "dry_run": False,
+            "wn_billno": wn,
+            "claim": {
+                "kind": "claim",
+                "is_vat": True,
+                "wn_billno": wn,
+                "lines": lines,
+            },
+            "source_pimas_billno": BILLNO,
+            "write_enabled": True,
+        },
+    )
+    claimed = service.claim_goods(
+        rid,
+        {"lines": [{"line_no": line_no, "qty": qty}], "reason": "ชำรุด"},
+        actor="tester",
+    )
+    return old, line_no, claimed["claim"]["claim_id"]
+
+
+def test_claim_credit_note_closes_without_freeing_qty(memory, monkeypatch):
+    old, line_no, cid = _persist_claim(
+        memory, monkeypatch, qty=1, wn="7KCWN6912-030"
+    )
+    rid = old["receipt_id"]
+    posted = {}
+
+    def _post(receipt, lines, reason, wn_billno, operator):
+        posted["lines"] = lines
+        posted["wn"] = wn_billno
+        posted["skip"] = True
+        return {
+            "status": "credited",
+            "dry_run": False,
+            "cn_billno": "7KCCN6912-030",
+            "credit_note": {
+                "kind": "return",
+                "is_vat": True,
+                "cn_billno": "7KCCN6912-030",
+                "status": "awaiting_vendor_doc",
+                "beforetax": -142.52,
+                "tax": -9.98,
+                "aftertax": -152.5,
+                "lines": lines,
+                "skip_stock": True,
+            },
+            "source_pimas_billno": BILLNO,
+            "skip_stock": True,
+            "write_enabled": True,
+        }
+
+    monkeypatch.setattr(service, "post_claim_credit_note", _post)
+    out = service.credit_claim_goods(
+        cid,
+        {"lines": [{"line_no": line_no, "qty": 1}], "reason": "บริษัทออกใบลดหนี้"},
+        actor="tester",
+    )
+    assert out["cn_billno"] == "7KCCN6912-030"
+    assert out["claim"]["status"] == "closed"
+    assert float(out["claim"]["lines"][0]["qty_credited"]) == 1
+    assert float(out["claim"]["lines"][0]["qty_received"]) == 0
+    assert posted["wn"] == "7KCWN6912-030"
+    assert float(posted["lines"][0]["qty"]) == 1
+    assert float(posted["lines"][0]["amount"]) > 0
+    # Purchase cost, not the claim's possibly blank PARTS9 price.
+    assert float(posted["lines"][0]["cost"]) > 0
+
+    detail = service.history_detail_payload(rid)
+    by = {ln["bcode"]: ln for ln in detail["lines"]}
+    assert by["21024441"]["claim_open_qty"] == 0
+    assert by["21024441"]["claimed_qty"] == 0
+    assert by["21024441"]["returned_qty"] == 1
+    assert by["21024441"]["returnable_qty"] == 1
+
+    with pytest.raises(HqReceiveError) as e:
+        service.credit_claim_goods(cid, {"reason": "ซ้ำ"}, actor="tester")
+    assert e.value.code == "claim_closed"
+    with pytest.raises(HqReceiveError) as e:
+        service.receive_claim_goods(
+            cid, {"lines": [{"line_no": line_no, "qty": 1}]}, actor="tester"
+        )
+    assert e.value.code == "claim_closed"
+
+
+def test_claim_credit_partial_then_receive_rest(memory, monkeypatch):
+    old, line_no, cid = _persist_claim(
+        memory, monkeypatch, qty=2, wn="7KCWN6912-031"
+    )
+    monkeypatch.setattr(
+        service,
+        "post_claim_credit_note",
+        lambda receipt, lines, reason, wn_billno, operator: {
+            "status": "credited",
+            "dry_run": False,
+            "cn_billno": "7KCCN6912-031",
+            "credit_note": {
+                "is_vat": True,
+                "status": "awaiting_vendor_doc",
+                "beforetax": -1,
+                "tax": 0,
+                "aftertax": -1,
+                "lines": lines,
+            },
+            "source_pimas_billno": BILLNO,
+            "write_enabled": True,
+        },
+    )
+    out = service.credit_claim_goods(
+        cid,
+        {"lines": [{"line_no": line_no, "qty": 1}], "reason": "ลดหนี้บางส่วน"},
+        actor="tester",
+    )
+    assert out["claim"]["status"] == "partial"
+    assert float(out["claim"]["lines"][0]["qty_credited"]) == 1
+    detail = service.history_detail_payload(old["receipt_id"])
+    by = {ln["bcode"]: ln for ln in detail["lines"]}
+    assert by["21024441"]["claim_open_qty"] == 1
+
+    monkeypatch.setattr(
+        service,
+        "post_claim_receive",
+        lambda claim, lines, operator: {
+            "status": "received",
+            "dry_run": False,
+            "dn_billno": "7KCDN6912-031",
+            "receive": {"kind": "claim_receive", "lines": lines},
+            "write_enabled": True,
+        },
+    )
+    recv = service.receive_claim_goods(
+        cid,
+        {"lines": [{"line_no": line_no, "qty": 1, "bcode": "21024441"}]},
+        actor="tester",
+    )
+    assert recv["claim"]["status"] == "closed"
+    assert float(recv["claim"]["lines"][0]["qty_received"]) == 1
+    assert float(recv["claim"]["lines"][0]["qty_credited"]) == 1
+
+
+def test_claim_credit_dry_run_leaves_claim_open(memory, monkeypatch):
+    _old, line_no, cid = _persist_claim(
+        memory, monkeypatch, qty=1, wn="7KCWN6912-032"
+    )
+    out = service.credit_claim_goods(
+        cid,
+        {"lines": [{"line_no": line_no, "qty": 1}], "reason": "ใบลดหนี้"},
+        actor="tester",
+    )
+    assert out["write"]["dry_run"] is True
+    assert out["write"]["credit_note"]["skip_stock"] is True
+    claim = memory.get_claim(cid)
+    assert claim["status"] == "open"
+    assert float(claim["lines"][0].get("qty_credited") or 0) == 0

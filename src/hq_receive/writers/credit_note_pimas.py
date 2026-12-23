@@ -195,7 +195,12 @@ def insert_credit_note(
     billtime: str,
     remark_detail: str | None = None,
 ) -> str:
-    """Insert PIMAS/PIDET credit note and reduce ICMAS.QTYOH2. Returns cn billno."""
+    """Insert PIMAS/PIDET credit note and reduce ICMAS.QTYOH2. Returns cn billno.
+
+    ``plan["skip_stock"]`` posts the money credit with PIDET qty 0 and leaves
+    ``ICMAS.QTYOH2`` unchanged. Use when the goods already left on a claim
+    (KCWN) and the vendor issued a credit note instead of a replacement.
+    """
     acctno = str(plan.get("vendor_acctno") or "").strip()
     if not acctno:
         raise HqReceiveError("missing_vendor", "ยังไม่ได้เลือกเจ้าหนี้สำหรับใบลดหนี้")
@@ -228,6 +233,7 @@ def insert_credit_note(
             raise HqReceiveError("missing_icmas", f"ไม่พบรหัส {bcode} ใน ICMAS (ใบลดหนี้)")
 
     is_vat = bool(plan.get("is_vat"))
+    skip_stock = bool(plan.get("skip_stock"))
     billno = next_cn_billno(conn, is_vat=is_vat, when=billdate)
     before = float(plan["beforetax"])  # already negative
     tax = float(plan["tax"])
@@ -314,7 +320,10 @@ def insert_credit_note(
         qty_pos = float(line.get("qty") or 0)
         cost = float(line.get("cost") or 0)
         amount_pos = float(line.get("amount") or 0) or max(0.0, qty_pos * cost)
-        qty = -abs(qty_pos)
+        # skip_stock: goods already left on KCWN. Qty 0 keeps QTYOH2, FIFO,
+        # and VAT-inventory from counting the same unit a second time.
+        # Header stays a normal unpaid BOOKNO=5 credit note so AP still moves.
+        qty = 0.0 if skip_stock else -abs(qty_pos)
         amount = -abs(amount_pos)
         line_vat = -round(abs(amount_pos) * 0.07, 2) if is_vat else 0.0
         product = _fetch_icmas_row(conn, bcode) or {}
@@ -322,6 +331,9 @@ def insert_credit_note(
         mtp = resolve_line_mtp({**line, "ui": ui}, product)
         price = round(cost * mtp, 4) if mtp > 1 else cost
         stock_delta = qty * mtp
+        detail = str(line.get("descr") or "")
+        if skip_stock and qty_pos:
+            detail = f"{detail} x{qty_pos:g}".strip()
         conn.execute(
             pidet_insert,
             {
@@ -333,7 +345,7 @@ def insert_credit_note(
                 "bcode": bcode,
                 "pcode": product.get("PCODE") or None,
                 "mcode": product.get("MCODE") or None,
-                "detail": (line.get("descr") or "")[:60],
+                "detail": detail[:60],
                 "location1": str(product.get("LOCATION1") or "")[:10] or None,
                 "isvat": "Y" if is_vat else "N",
                 "qty": qty,
@@ -346,8 +358,9 @@ def insert_credit_note(
                 "acctno": vendor_acct,
             },
         )
-        new_qty = float(product.get("QTYOH2") or 0) + stock_delta
-        conn.execute(qtyoh2_update, {"qty": new_qty, "bcode": bcode})
+        if not skip_stock:
+            new_qty = float(product.get("QTYOH2") or 0) + stock_delta
+            conn.execute(qtyoh2_update, {"qty": new_qty, "bcode": bcode})
 
     # Remark line (reason) — matches live KCCN style.
     conn.execute(
@@ -517,6 +530,75 @@ def post_goods_return(
         "cn_billno": cn_billno,
         "credit_note": plan,
         "reopen_po": bool(reopen_po),
+        "source_pimas_billno": source,
+        "write_enabled": True,
+    }
+
+
+def post_claim_credit_note(
+    receipt: dict[str, Any],
+    *,
+    lines: list[dict[str, Any]],
+    reason: str,
+    wn_billno: str,
+    operator: str,
+) -> dict[str, Any]:
+    """Credit AP for claimed goods without cutting stock again.
+
+    The KCWN bill already removed the units. This posts a normal KCCN/7KCCN
+    (BOOKNO=5, negative AP) with PIDET qty 0 so on-hand stays put.
+    """
+    source = str(receipt.get("pimas_billno") or receipt.get("kcw_billno") or "").strip()
+    if not source or source.startswith("("):
+        raise HqReceiveError("missing_bn", "บิลนี้ยังไม่มีเลข BN ในระบบเก่า — ออกใบลดหนี้ไม่ได้")
+    wn = str(wn_billno or "").strip()
+    plan = plan_return_credit_note(
+        receipt, source_billno=source, lines=lines, reason=reason
+    )
+    plan["skip_stock"] = True
+    plan["wn_billno"] = wn
+    plan["remark_detail"] = (f"ปิดเคลม {wn} — {reason}".strip(" —"))[:60]
+    settings = get_hq_receive_settings()
+    if not settings.write_enabled:
+        return {
+            "status": "dry_run",
+            "dry_run": True,
+            "cn_billno": (plan.get("prefix") or "") + "…",
+            "credit_note": plan,
+            "skip_stock": True,
+            "write_enabled": False,
+        }
+
+    now = datetime.now()
+    billtime = now.strftime("%H:%M")
+    engine = writer_engine_for_branch("hq")
+    try:
+        with engine.begin() as conn:
+            cn_billno = insert_credit_note(
+                conn,
+                plan,
+                operator=operator,
+                billdate=now,
+                billtime=billtime,
+            )
+    except HqReceiveError:
+        raise
+    except (ProgrammingError, DBAPIError) as exc:
+        from src.hq_receive.writers.receive_pimas import friendly_sql_error
+
+        hint = transfer_write_permission_hint(exc, branch="hq", tables="PIMAS/PIDET/ICMAS")
+        if hint:
+            raise HqReceiveError("permission_denied", hint) from exc
+        logger.exception("HQ claim credit-note PIMAS write failed (rolled back)")
+        raise HqReceiveError("sql_error", friendly_sql_error(exc)) from exc
+
+    plan = {**plan, "cn_billno": cn_billno}
+    return {
+        "status": "credited",
+        "dry_run": False,
+        "cn_billno": cn_billno,
+        "credit_note": plan,
+        "skip_stock": True,
         "source_pimas_billno": source,
         "write_enabled": True,
     }
