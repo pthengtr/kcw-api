@@ -23,6 +23,16 @@ def test_po_vendor_pool_kcy_vat_pair_both_directions():
     db_v2.set_vendor_po_groups_for_tests(None)
 
 
+def test_po_vendor_pool_bim_joins_lk_group():
+    """7BIM shares the 7LK PO pool with LK; bill acct stays the selection."""
+    db_v2.set_vendor_po_groups_for_tests({"7LK": "7LK", "LK": "7LK", "7BIM": "7LK"})
+    assert db_v2.po_vendor_pool("7BIM") == ["7BIM", "7LK", "LK"]
+    assert db_v2.po_vendor_pool("7LK") == ["7BIM", "7LK", "LK"]
+    assert db_v2.po_vendor_pool("LK") == ["7BIM", "7LK", "LK"]
+    assert db_v2.po_vendor_pool("7bim") == ["7BIM", "7LK", "LK"]
+    db_v2.set_vendor_po_groups_for_tests(None)
+
+
 def test_list_open_lines_includes_sibling_vendor_pos(monkeypatch):
     db_v2.set_vendor_po_groups_for_tests({"7SCL": "7SCL", "7SCL5": "7SCL"})
     monkeypatch.setattr(
@@ -44,6 +54,30 @@ def test_list_open_lines_includes_sibling_vendor_pos(monkeypatch):
 
     only = iclow_open.list_open_lines(acctno="7TYI")
     assert [r["iclow_id"] for r in only] == [3]
+    db_v2.set_vendor_po_groups_for_tests(None)
+
+
+def test_list_open_lines_bim_lk_share_pos(monkeypatch):
+    db_v2.set_vendor_po_groups_for_tests({"7LK": "7LK", "LK": "7LK", "7BIM": "7LK"})
+    monkeypatch.setattr(
+        iclow_open,
+        "fetch_incoming_lines",
+        lambda: [
+            {"iclow_id": 21, "vendor": "7LK", "docno": "HP-LK", "bcode": "A", "qty": 1},
+            {"iclow_id": 22, "vendor": "LK", "docno": "HP-LKN", "bcode": "B", "qty": 2},
+            {"iclow_id": 23, "vendor": "7BIM", "docno": "HP-BIM", "bcode": "C", "qty": 3},
+            {"iclow_id": 99, "vendor": "OTHER", "docno": "HP9", "bcode": "Z", "qty": 9},
+        ],
+    )
+    monkeypatch.setattr(iclow_open, "fetch_vendor_cards", lambda accts: {})
+    monkeypatch.setattr(iclow_open, "_enrich_costs", lambda rows: rows)
+
+    as_bim = iclow_open.list_open_lines(acctno="7BIM")
+    assert sorted(r["iclow_id"] for r in as_bim) == [21, 22, 23]
+    assert {r["vendor"] for r in as_bim} == {"7LK", "LK", "7BIM"}
+
+    as_lk = iclow_open.list_open_lines(acctno="7LK")
+    assert sorted(r["iclow_id"] for r in as_lk) == [21, 22, 23]
     db_v2.set_vendor_po_groups_for_tests(None)
 
 
@@ -128,6 +162,20 @@ def test_list_open_vendors_surfaces_sibling_without_own_lines(monkeypatch):
     assert vendors["7SCL5"]["line_count"] == 0
     assert vendors["7SCL5"]["po_shared"] is True
     assert vendors["7SCL5"]["name"] == "SCL VAT5"
+    db_v2.set_vendor_po_groups_for_tests(None)
+
+
+def test_open_pos_payload_bim_reports_lk_pool(monkeypatch):
+    db_v2.set_vendor_po_groups_for_tests({"7LK": "7LK", "LK": "7LK", "7BIM": "7LK"})
+    monkeypatch.setattr(
+        service,
+        "list_open_pos",
+        lambda acctno="": [{"po_docno": "HP-LK", "vendor": "7LK", "line_count": 1}],
+    )
+    out = service.open_pos_payload(acctno="7BIM")
+    assert out["bill_vendor"] == "7BIM"
+    assert out["po_vendor_pool"] == ["7BIM", "7LK", "LK"]
+    assert out["count"] == 1
     db_v2.set_vendor_po_groups_for_tests(None)
 
 
