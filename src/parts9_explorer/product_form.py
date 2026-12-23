@@ -135,7 +135,7 @@ function productFormHtml(px, opts) {
   const lock = (k) => (edit && PF_EDIT_LOCKED.indexOf(k) >= 0)
     ? " readonly tabindex='-1' title='"+PF_LOCK_HINT+"'" : "";
   let prices = "";
-  for (let n = 2; n <= 5; n++) {
+  for (let n = 4; n <= 5; n++) {
     prices += pfInput(px, "Price"+n, "ราคาขาย "+n, "type='number' step='any' min='0'");
   }
   const topBar = edit
@@ -167,10 +167,12 @@ function productFormHtml(px, opts) {
     +pfInput(px, "Code1", "กลุ่มสินค้า (CODE1)", "maxlength='1'")
     +(CAN_SEE_COST ? pfInput(px, "Cost", "ทุน", "type='number' step='any' min='0'") : "")
     +pfInput(px, "Price1", "ราคาขาย 1", "type='number' step='any' min='0'", CAN_SEE_COST ? "" : "span2")
+    +pfInput(px, "Price2", "ราคาขาย 2", "type='number' step='any' min='0'")
+    +pfInput(px, "Price3", "ราคาขาย 3", "type='number' step='any' min='0'")
     +pfInput(px, "Loc", "ที่เก็บ")
     +pfLFieldHtml(px)
     +"</div>"
-    +"<details class='pf-more' id='"+px+"More'><summary>ข้อมูลเพิ่มเติม (เบอร์เพิ่มเติม / หมายเหตุ / ราคาขายอื่น 2–5)"
+    +"<details class='pf-more' id='"+px+"More'><summary>ข้อมูลเพิ่มเติม (เบอร์เพิ่มเติม / หมายเหตุ / ราคาขายอื่น 4–5)"
     +"<span class='pf-hint' id='"+px+"MoreHint'></span></summary>"
     +"<div class='edit-grid'>"
     +"<div class='span2'><span class='field-lbl'>เบอร์เพิ่มเติม</span><div id='"+px+"XnumList'></div>"
@@ -235,7 +237,7 @@ function pfFill(px, v) {
   pfSetExtras(px, v.extra_numbers);
   // "More" stays collapsed by default; the hint tells the user it holds data (values stay in the DOM).
   const hasMore = !!(v.remarks || (v.extra_numbers || []).some(Boolean)
-    || [2,3,4,5].some(n => v["price"+n] != null && v["price"+n] !== ""));
+    || [4,5].some(n => v["price"+n] != null && v["price"+n] !== ""));
   const hint = $(px+"MoreHint");
   if (hint) hint.textContent = hasMore ? " · มีข้อมูล" : "";
   growTextarea($(px+"Remarks"));
