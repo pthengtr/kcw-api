@@ -44,6 +44,8 @@ Apply the Supabase migrations `20261009120000_hq_po_schema.sql`, `20261009120100
 
 The **เปิด PDF** button creates a PDF snapshot stored in `hq_po.share_links` (Supabase, 7 days) and opens the public Railway URL (`https://kcw-api-production.up.railway.app/share/hq-po/{token}`) — no login needed. **คัดลอก ลิงก์แชร์** copies document type, docno, date, vendor code, link TTL, and that URL (valid 7 days, frozen at creation) so LINE recipients can identify the PO immediately. Revoke via `POST /hq-po/api/sheet/pdf/{token}/revoke` (session required).
 
+On **ประวัติ**, search a PO number and press **ดูใบสั่งซื้อต้นฉบับ** to open, print, or share the original PDF that was sent to the salesperson. That view uses the stored snapshot (items and prices at issue), including after receive or a later line cancel, and still works after the old public share link expires. `POST /hq-po/api/original/share` mints a fresh 7-day URL from those bytes and does not change PO status, stock, or ค้างรับ.
+
 Apply the migration `supabase/migrations/20261009120000_hq_po_schema.sql` (and later `hq_po` migrations) before using share links.
 
 ## Known limit

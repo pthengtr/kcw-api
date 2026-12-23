@@ -24,6 +24,7 @@ from src.hq_po.service import (
     incoming_payload,
     insight_only_payload,
     get_open_order,
+    issue_original_po_share,
     list_open_orders,
     mark_product_unavailable,
     release_incoming,
@@ -124,6 +125,11 @@ class SheetBody(BaseModel):
 
 
 class SheetPdfBody(SheetBody):
+    variant: str = "simple"
+
+
+class OriginalShareBody(BaseModel):
+    docno: str = ""
     variant: str = "simple"
 
 
@@ -512,6 +518,37 @@ def api_sheet_pdf_revoke(token: str, request: Request):
         return err
     ok = revoke_sheet_pdf(token)
     return {"ok": ok, "message": "ลิงก์ถูกยกเลิกแล้ว"}
+
+
+@router.post("/api/original/share")
+def api_original_share(body: OriginalShareBody, request: Request):
+    """Open / print / share the original PO PDF from ประวัติ.
+
+    Uses the stored snapshot from issue time. Does not change PO status,
+    stock, or outstanding receive qty.
+    """
+    ident, err = _require_api(request)
+    if err:
+        return err
+    try:
+        payload = issue_original_po_share(
+            body.docno,
+            variant=body.variant,
+            created_by=str(getattr(ident, "display_name", "") or "") or None,
+        )
+    except HqPoError as exc:
+        status = 404 if exc.code == "missing" else 400 if exc.code in {"empty", "pdf_unavailable"} else 502
+        return _error(exc, status)
+    import os
+
+    public_base = (
+        os.getenv("KCW_API_PUBLIC_URL", "").strip()
+        or "https://kcw-api-production.up.railway.app"
+    ).rstrip("/")
+    token = payload.pop("token")
+    payload["url"] = f"{public_base}/share/hq-po/{token}"
+    payload["share_url"] = payload["url"]
+    return payload
 
 
 @router.get("/api/incoming")

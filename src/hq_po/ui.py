@@ -101,6 +101,21 @@ body.has-dock main{padding-bottom:calc(92px + env(safe-area-inset-bottom))}
 .track-row .code{font-weight:700;color:var(--blue-deep);overflow-wrap:anywhere}
 .track-row .meta{color:var(--muted);font-size:12px;margin-top:2px;line-height:1.35;overflow-wrap:anywhere}
 .track-row .qtyline{margin-top:6px;font-size:13px;font-weight:650;color:var(--text);overflow-wrap:anywhere}
+.orig-po-list{display:flex;flex-direction:column;gap:8px;margin:0 0 10px}
+.orig-po-card{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:12px;border:1px solid var(--line);border-radius:12px;background:#fff}
+.orig-po-card .title{font-weight:700;color:var(--blue-deep);overflow-wrap:anywhere}
+.orig-po-card .meta{color:var(--muted);font-size:12px;margin-top:2px}
+.orig-po-btn,.track-orig{min-height:40px;border:0;border-radius:10px;background:var(--blue);color:#fff;font-weight:700;font-size:13px;padding:8px 12px}
+.track-orig{margin-top:8px}
+#origPo{position:fixed;inset:0;z-index:22;background:rgba(15,23,42,.45);display:flex;align-items:flex-end;justify-content:center}
+#origPo[hidden]{display:none}
+.orig-po-sheet{background:#fff;width:min(720px,100%);max-height:86vh;overflow:auto;border-radius:16px 16px 0 0;padding:14px 14px calc(16px + env(safe-area-inset-bottom))}
+.orig-po-sheet h2{margin:0;font-size:16px}
+.orig-po-sheet .note{margin:8px 0 12px;color:var(--muted);font-size:13px;line-height:1.4}
+.orig-po-actions{display:flex;flex-wrap:wrap;gap:8px}
+.orig-po-actions button{flex:1;min-width:120px;min-height:46px;border-radius:12px;font-weight:700;font-size:15px}
+.orig-po-actions .primary{border:0;background:var(--blue);color:#fff}
+.orig-po-actions .ghost{border:1px solid var(--line);background:#fff;color:var(--blue-deep)}
 .badge.open{background:#FEF3C7;color:#92400E}
 .badge.partial{background:#DBEAFE;color:#1E40AF}
 .badge.received{background:var(--ok-bg);color:var(--ok)}
@@ -540,6 +555,21 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
       <button type="button" id="trackDetailClose">ปิด</button>
     </div>
     <div id="trackDetailBody" class="timeline"></div>
+    <div id="trackDetailOrig" style="padding:0 12px 12px" hidden></div>
+  </div>
+</div>
+<div id="origPo" hidden>
+  <div class="orig-po-sheet" role="dialog" aria-modal="true" aria-labelledby="origPoTitle">
+    <div class="hist-top" style="display:flex;justify-content:space-between;gap:8px;padding:0 0 10px">
+      <div><strong id="origPoTitle">ใบสั่งซื้อต้นฉบับ</strong><div id="origPoSub" class="meta"></div></div>
+      <button type="button" id="origPoClose">ปิด</button>
+    </div>
+    <p class="note" id="origPoNote">เอกสารตามรายการและราคาตอนออกใบสั่งซื้อ — เปิด PDF พิมพ์ หรือแชร์ได้ แม้รับครบ ยกเลิกบางรายการ หรือลิงก์แชร์เดิมหมดอายุ</p>
+    <div class="orig-po-actions">
+      <button type="button" id="origPoPdf" class="primary">เปิด PDF</button>
+      <button type="button" id="origPoShare" class="ghost">คัดลอก ลิงก์แชร์</button>
+      <button type="button" id="origPoPrint" class="ghost">พิมพ์</button>
+    </div>
   </div>
 </div>
 <div id="dock" hidden><button type="button" id="dockConfirm">ดูใบส่งเจ้าหนี้</button></div>
@@ -618,7 +648,7 @@ input[type=checkbox]{width:22px;height:22px;margin:2px 0 0;accent-color:var(--bl
 const USER = __USER_JSON__;
 const STAMP = __STAMP__;
 const IS_ADMIN = __IS_ADMIN__;
-const state = {items:[], view:"vendor", tab:"order", doneMode:"bill", orderSort:"new", holdSort:"old", vendorKey:null, vendorName:"", vendorSort:"count", historyOnly:false, vendorHits:[], vendorQuery:"", historyLoaded:{}, historyLoading:false, vendorInsight:"", source:"all", q:"", orders:[], ordersLoaded:false, doneQ:"", hold:[], holdLoaded:false, busy:false, loading:true, sheet:[], forms:null, variant:"simple", lastShareUrl:"", lastShareExpires:604800, sheetSaved:false, insightLoaded:false, insightLoading:false, catalogQ:"", catalogHits:[], catalogQuery:"", catalogLoading:false, catalogPick:null, catalogVendor:"", catalogVendorName:"", catalogPeerPick:false, catalogPeerOrigin:"", auditRows:[], auditQ:"", auditLoaded:false, trackRows:[], trackLoaded:false, trackDetail:null, trackStatus:"", trackPage:1, trackPageSize:50, trackTotal:0, trackPages:1, trackRange:"7", trackTruncated:false, trackTruncatedMessage:""};
+const state = {items:[], view:"vendor", tab:"order", doneMode:"bill", orderSort:"new", holdSort:"old", vendorKey:null, vendorName:"", vendorSort:"count", historyOnly:false, vendorHits:[], vendorQuery:"", historyLoaded:{}, historyLoading:false, vendorInsight:"", source:"all", q:"", orders:[], ordersLoaded:false, doneQ:"", hold:[], holdLoaded:false, busy:false, loading:true, sheet:[], forms:null, variant:"simple", lastShareUrl:"", lastShareExpires:604800, sheetSaved:false, insightLoaded:false, insightLoading:false, catalogQ:"", catalogHits:[], catalogQuery:"", catalogLoading:false, catalogPick:null, catalogVendor:"", catalogVendorName:"", catalogPeerPick:false, catalogPeerOrigin:"", auditRows:[], auditQ:"", auditLoaded:false, trackRows:[], trackLoaded:false, trackDetail:null, trackStatus:"", trackPage:1, trackPageSize:50, trackTotal:0, trackPages:1, trackRange:"7", trackTruncated:false, trackTruncatedMessage:"", origPo:null};
 if(IS_ADMIN){
   const admin = document.getElementById("auditAdmin");
   if(admin) admin.hidden = false;
@@ -2525,6 +2555,31 @@ function renderTrackPager(){
     <div class="btns">${btns.join("")}</div>
   </div>`;
 }
+function isHpDocno(docno){
+  return /^HP/i.test(String(docno || "").trim());
+}
+function originalPoButton(row){
+  const docno = String((row && row.docno) || "").trim();
+  if(!isHpDocno(docno)) return "";
+  return `<button type="button" class="track-orig" data-original-po="${esc(docno)}">ดูใบสั่งซื้อต้นฉบับ</button>`;
+}
+function originalPoCards(rows){
+  const seen = new Map();
+  for(const row of rows || []){
+    const docno = String((row && row.docno) || "").trim();
+    if(!isHpDocno(docno) || seen.has(docno)) continue;
+    seen.set(docno, row);
+  }
+  if(!seen.size) return "";
+  return `<div class="orig-po-list">${[...seen.values()].map(row => {
+    const vendor = row.vendor_name
+      ? `${row.vendor_name}${row.vendor_acctno ? " · " + row.vendor_acctno : ""}`
+      : (row.vendor_acctno || "");
+    const when = row.ordered_at ? dayText(row.ordered_at) : "";
+    const bits = [vendor, when].filter(Boolean).join(" · ");
+    return `<div class="orig-po-card"><div><div class="title">${esc(row.docno)}</div>${bits ? `<div class="meta">${esc(bits)}</div>` : ""}</div>${originalPoButton(row).replace("track-orig", "orig-po-btn")}</div>`;
+  }).join("")}</div>`;
+}
 function renderTrack(){
   const host = document.getElementById("trackList");
   if(!host) return;
@@ -2545,19 +2600,21 @@ function renderTrack(){
     if(IS_ADMIN) renderAudit();
     return;
   }
-  host.innerHTML = `${warn}<div class="card">${rows.map(row => {
+  host.innerHTML = `${warn}${originalPoCards(rows)}<div class="card">${rows.map(row => {
     const badge = TRACK_BADGE[row.status] || "wait";
     const meta = trackMetaLines(row);
     const qty = trackQtyLine(row);
     const recv = row.receive_date
       ? `รับ ${dayText(row.receive_date)}${row.receiver ? " · " + esc(row.receiver) : ""}${row.receive_billno ? " · บิล " + esc(row.receive_billno) : ""}`
       : "";
+    const orig = originalPoButton(row);
     return `<div class="track-row" data-track-id="${esc(String(row.iclow_id || ""))}">
       <div class="top"><div class="code"><span class="sku">${esc(row.bcode || "—")}</span> ${esc(row.descr || "")}</div><span class="badge ${badge}">${esc(row.status_label || row.status || "")}</span></div>
       ${meta.when ? `<div class="meta">${meta.when}</div>` : ""}
       ${meta.who ? `<div class="meta">${meta.who}</div>` : ""}
       ${qty ? `<div class="qtyline">${qty}</div>` : ""}
       ${recv ? `<div class="meta">${recv}</div>` : ""}
+      ${orig}
     </div>`;
   }).join("")}</div>${renderTrackPager()}`;
   if(IS_ADMIN) renderAudit();
@@ -2649,15 +2706,31 @@ async function openTrackDetail(iclowId){
     }).join("<br/>")}</div></div>`;
   }
   document.getElementById("trackDetailBody").innerHTML = html;
+  const origHost = document.getElementById("trackDetailOrig");
+  if(origHost){
+    const orig = originalPoButton(item);
+    origHost.innerHTML = orig;
+    origHost.hidden = !orig;
+  }
   document.getElementById("trackDetail").hidden = false;
 }
 document.getElementById("trackDetailClose").onclick = () => {
   document.getElementById("trackDetail").hidden = true;
 };
 document.getElementById("trackDetail").addEventListener("click", (e) => {
+  const orig = e.target.closest("[data-original-po]");
+  if(orig){
+    openOriginalPo(orig.getAttribute("data-original-po") || "");
+    return;
+  }
   if(e.target.id === "trackDetail") document.getElementById("trackDetail").hidden = true;
 });
 document.getElementById("trackList").addEventListener("click", (e) => {
+  const orig = e.target.closest("[data-original-po]");
+  if(orig){
+    openOriginalPo(orig.getAttribute("data-original-po") || "");
+    return;
+  }
   const pageBtn = e.target.closest("[data-track-page]");
   if(pageBtn){
     if(pageBtn.disabled) return;
@@ -4313,14 +4386,16 @@ async function copyShareFallbackManual(){
     }
   }
 }
-async function copyShareUrl(url, expiresInSeconds){
-  const text = buildShareClipboardText(url, expiresInSeconds);
+async function copyShareUrlText(text){
   const ok = await tryCopyText(text);
   if(ok){
     showCopyToast("คัดลอกลิงก์แชร์แล้ว");
     return;
   }
   showShareCopyFallback(text);
+}
+async function copyShareUrl(url, expiresInSeconds){
+  await copyShareUrlText(buildShareClipboardText(url, expiresInSeconds));
 }
 document.getElementById("shareCopyClose").onclick = () => hideShareCopyFallback();
 document.getElementById("shareCopyDismiss").onclick = () => hideShareCopyFallback();
@@ -4335,6 +4410,111 @@ document.getElementById("sheetShare").onclick = async () => {
     // Always hit the API so TTL/token refresh without requiring View PDF first.
     const {url, expiresInSeconds} = await ensureSheetShareUrl({force:true});
     await copyShareUrl(url, expiresInSeconds);
+  } catch (err) {
+    const msg = String((err && err.message) || "");
+    alert(
+      msg === "Failed to fetch" || /NetworkError/i.test(msg)
+        ? "เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่"
+        : (msg || "สร้างลิงก์แชร์ไม่สำเร็จ")
+    );
+  } finally {
+    setBusy(false);
+  }
+};
+function closeOriginalPo(){
+  const box = document.getElementById("origPo");
+  if(box) box.hidden = true;
+}
+function originalShareText(data, url, expiresInSeconds){
+  const vendor = String((data && (data.vendor_acctno || data.vendor_name)) || "").trim();
+  const dateText = orderDateText(data && data.ordered_at) || "";
+  return [
+    "ประเภทเอกสาร: ใบสั่งซื้อ",
+    "เลขที่เอกสาร: " + String((data && data.docno) || "—"),
+    "วันที่: " + (dateText || "—"),
+    "รหัสบริษัท: " + (vendor || "—"),
+    "อายุลิงก์: " + shareExpiryLabel(expiresInSeconds),
+    "",
+    String(url || ""),
+  ].join("\n");
+}
+async function mintOriginalShare(docno){
+  const key = String(docno || "").trim();
+  if(!key) throw new Error("ไม่มีเลขที่ใบสั่งซื้อ");
+  if(state.origPo && state.origPo.docno === key && state.origPo.share_url){
+    return state.origPo;
+  }
+  const res = await fetch(new URL("/hq-po/api/original/share", window.location.origin).href, {
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({docno: key, variant: "simple"}),
+  });
+  const data = await res.json().catch(()=>({}));
+  if(!res.ok) throw new Error(data.message || "เปิดใบสั่งซื้อต้นฉบับไม่สำเร็จ");
+  const url = data.share_url || data.url || "";
+  if(!url) throw new Error("เปิดใบสั่งซื้อต้นฉบับไม่สำเร็จ");
+  state.origPo = Object.assign({}, data, {share_url: url});
+  return state.origPo;
+}
+async function openOriginalPo(docno){
+  const key = String(docno || "").trim();
+  if(!key) return;
+  const box = document.getElementById("origPo");
+  document.getElementById("origPoTitle").textContent = "ใบสั่งซื้อต้นฉบับ " + key;
+  document.getElementById("origPoSub").textContent = "";
+  document.getElementById("origPoNote").textContent = "เอกสารตามรายการและราคาตอนออกใบสั่งซื้อ — เปิด PDF พิมพ์ หรือแชร์ได้ แม้รับครบ ยกเลิกบางรายการ หรือลิงก์แชร์เดิมหมดอายุ";
+  if(box) box.hidden = false;
+  setBusy(true, "กำลังเปิดใบสั่งซื้อต้นฉบับ…");
+  try {
+    const data = await mintOriginalShare(key);
+    const bits = [];
+    if(data.vendor_name || data.vendor_acctno) bits.push(data.vendor_name || data.vendor_acctno);
+    if(data.ordered_at) bits.push(orderDateText(data.ordered_at));
+    document.getElementById("origPoSub").textContent = bits.join(" · ");
+    if(data.source === "reconstructed"){
+      document.getElementById("origPoNote").textContent = "ไม่พบไฟล์ PDF ที่เก็บตอนส่งเซลล์ — แสดงรายการตามใบสั่งซื้อที่บันทึกไว้ รวมรายการที่ยกเลิกภายหลัง";
+    }
+  } catch (err) {
+    closeOriginalPo();
+    const msg = String((err && err.message) || "");
+    alert(
+      msg === "Failed to fetch" || /NetworkError/i.test(msg)
+        ? "เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่"
+        : (msg || "เปิดใบสั่งซื้อต้นฉบับไม่สำเร็จ")
+    );
+  } finally {
+    setBusy(false);
+  }
+}
+async function openOriginalPdf(){
+  const docno = (state.origPo && state.origPo.docno) || "";
+  setBusy(true, "กำลังเปิด PDF…");
+  try {
+    const data = await mintOriginalShare(docno);
+    openPdfInBrowser(data.share_url);
+  } catch (err) {
+    const msg = String((err && err.message) || "");
+    alert(
+      msg === "Failed to fetch" || /NetworkError/i.test(msg)
+        ? "เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่"
+        : (msg || "เปิด PDF ไม่สำเร็จ")
+    );
+  } finally {
+    setBusy(false);
+  }
+}
+document.getElementById("origPoClose").onclick = () => closeOriginalPo();
+document.getElementById("origPo").addEventListener("click", (e) => {
+  if(e.target.id === "origPo") closeOriginalPo();
+});
+document.getElementById("origPoPdf").onclick = () => { openOriginalPdf(); };
+document.getElementById("origPoPrint").onclick = () => { openOriginalPdf(); };
+document.getElementById("origPoShare").onclick = async () => {
+  const docno = (state.origPo && state.origPo.docno) || "";
+  setBusy(true, "กำลังสร้างลิงก์แชร์…");
+  try {
+    const data = await mintOriginalShare(docno);
+    await copyShareUrlText(originalShareText(data, data.share_url, data.expires_in_seconds));
   } catch (err) {
     const msg = String((err && err.message) || "");
     alert(

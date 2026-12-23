@@ -3253,6 +3253,12 @@ def test_page_shows_track_tab_for_everyone_and_audit_for_admin():
     assert "const IS_ADMIN = true;" in admin
     assert "/hq-po/api/audit/" in admin
     assert "นำออกจากรอสั่งซื้อ" in admin
+    assert "ดูใบสั่งซื้อต้นฉบับ" in plain
+    assert "/hq-po/api/original/share" in plain
+    assert 'id="origPoPdf"' in plain
+    assert 'id="origPoShare"' in plain
+    assert 'id="origPoPrint"' in plain
+    assert "function openOriginalPo" in plain
     assert "Audit Trail (Admin)" in admin
 
 
@@ -3691,3 +3697,122 @@ def test_track_search_payload_batches_audit_and_flags_truncation(monkeypatch):
     assert out["truncated"] is True
     assert out["truncated_message"]
     assert "5,000" in out["truncated_message"] or "5000" in out["truncated_message"]
+
+
+def test_original_order_groups_keep_lines_canceled_after_issue():
+    from src.hq_po.service import original_order_groups
+
+    groups = original_order_groups(
+        {
+            "docno": "HP6912-6355",
+            "vendor_acctno": "7SL",
+            "vendor_name": "บริษัท 7SL",
+            "ordered_at": "2026-12-18T02:09:33+00:00",
+            "lines": [
+                {"bcode": "08013928", "descr": "หม้อน้ำหนา", "qty": 2, "ui": "หน่วย"},
+                {
+                    "bcode": "03011474",
+                    "descr": "หม้อน้ำกระบะ",
+                    "qty": 1,
+                    "ui": "ลูก",
+                    "canceled_at": "2026-12-22T07:27:11+00:00",
+                },
+            ],
+        }
+    )
+    assert groups[0]["docno"] == "HP6912-6355"
+    assert groups[0]["vendor"] == "7SL"
+    assert [line["bcode"] for line in groups[0]["lines"]] == ["08013928", "03011474"]
+
+
+def test_issue_original_po_share_reuses_expired_snapshot(monkeypatch):
+    from src.hq_po import service
+
+    builds = {"n": 0}
+    stashed = {}
+
+    monkeypatch.setattr(service, "get_hq_po_supabase_client", lambda: object())
+    monkeypatch.setattr(
+        service,
+        "get_order_by_docno",
+        lambda _client, docno: {
+            "order_id": "ord-1",
+            "docno": docno,
+            "vendor_acctno": "7SL",
+            "vendor_name": "บริษัท 7SL",
+            "ordered_at": "2026-12-18T02:09:33+00:00",
+            "status": "ordered",
+            "lines": [
+                {"bcode": "08013928", "qty": 2, "canceled_at": None},
+                {"bcode": "03011474", "qty": 1, "canceled_at": "2026-12-22"},
+            ],
+        },
+    )
+    monkeypatch.setattr(
+        service,
+        "find_original_share_link",
+        lambda *_a, **_k: {
+            "pdf": b"%PDF-1.4 original-7sl",
+            "filename": "HP6912-6355.pdf",
+            "variant": "simple",
+            "expires_at": "2026-12-25T02:09:45+00:00",
+        },
+    )
+
+    def boom(*_a, **_k):
+        builds["n"] += 1
+        raise AssertionError("must not rebuild original PDF from current data")
+
+    def fake_stash(pdf, filename, **kwargs):
+        stashed["pdf"] = pdf
+        stashed["filename"] = filename
+        stashed.update(kwargs)
+        return "fresh-token"
+
+    monkeypatch.setattr("src.hq_po.pdf.build_sheet_pdf", boom)
+    monkeypatch.setattr("src.hq_po.pdf.stash_sheet_pdf", fake_stash)
+
+    payload = service.issue_original_po_share("HP6912-6355")
+    assert builds["n"] == 0
+    assert payload["source"] == "stored"
+    assert payload["token"] == "fresh-token"
+    assert payload["vendor_acctno"] == "7SL"
+    assert stashed["pdf"] == b"%PDF-1.4 original-7sl"
+    assert stashed["docno"] == "HP6912-6355"
+    assert stashed["filename"] == "HP6912-6355.pdf"
+
+
+def test_issue_original_po_share_reconstructs_only_when_snapshot_missing(monkeypatch):
+    from src.hq_po import service
+
+    monkeypatch.setattr(service, "get_hq_po_supabase_client", lambda: object())
+    monkeypatch.setattr(
+        service,
+        "get_order_by_docno",
+        lambda _client, docno: {
+            "order_id": "ord-2",
+            "docno": docno,
+            "vendor_acctno": "7SL",
+            "vendor_name": "7SL",
+            "ordered_at": "2026-12-18",
+            "lines": [
+                {"bcode": "08013928", "descr": "A", "qty": 2, "ui": "หน่วย", "canceled_at": None},
+                {"bcode": "03011474", "descr": "B", "qty": 1, "ui": "ลูก", "canceled_at": "x"},
+            ],
+        },
+    )
+    monkeypatch.setattr(service, "find_original_share_link", lambda *_a, **_k: None)
+
+    seen = {}
+
+    def fake_build(groups, variant="simple"):
+        seen["groups"] = groups
+        seen["variant"] = variant
+        return b"%PDF-1.4 rebuilt", "HP6912-6355.pdf"
+
+    monkeypatch.setattr("src.hq_po.pdf.build_sheet_pdf", fake_build)
+    monkeypatch.setattr("src.hq_po.pdf.stash_sheet_pdf", lambda *_a, **_k: "tok-rebuild")
+
+    payload = service.issue_original_po_share("HP6912-6355")
+    assert payload["source"] == "reconstructed"
+    assert [line["bcode"] for line in seen["groups"][0]["lines"]] == ["08013928", "03011474"]

@@ -411,3 +411,73 @@ def test_share_link_bytea_hex_roundtrip_and_legacy_decode():
     assert _decode_share_pdf_bytes(legacy_b64_bytes.decode("ascii")) == sample_pdf
     assert _decode_share_pdf_bytes(sample_pdf) == sample_pdf
 
+
+def test_find_original_share_link_keeps_expired_snapshot():
+    from types import SimpleNamespace
+
+    from src.hq_po.db import find_original_share_link
+
+    sample_pdf = b"%PDF-1.4 original"
+    rows = [
+        {
+            "link_id": "old",
+            "doc_kind": "hq_po",
+            "site": "HQ",
+            "filename": "HP6912-6355.pdf",
+            "pdf_bytes": "\\x" + sample_pdf.hex(),
+            "content_type": "application/pdf",
+            "variant": "simple",
+            "docno": "HP6912-6355",
+            "expires_at": "2026-12-01T00:00:00+00:00",
+            "revoked_at": None,
+            "created_at": "2026-12-18T02:09:45+00:00",
+        },
+        {
+            "link_id": "later",
+            "doc_kind": "hq_po",
+            "site": "HQ",
+            "filename": "HP6912-6355.pdf",
+            "pdf_bytes": "\\x" + b"%PDF-1.4 later".hex(),
+            "content_type": "application/pdf",
+            "variant": "simple",
+            "docno": "HP6912-6355",
+            "expires_at": "2026-12-30T00:00:00+00:00",
+            "revoked_at": None,
+            "created_at": "2026-12-23T00:00:00+00:00",
+        },
+    ]
+
+    class FakeQuery:
+        def select(self, _cols):
+            return self
+
+        def eq(self, _col, _val):
+            return self
+
+        def order(self, _col, desc=False):
+            return self
+
+        def limit(self, _n):
+            return self
+
+        def execute(self):
+            return SimpleNamespace(data=list(rows))
+
+    class FakeClient:
+        def schema(self, _name):
+            return self
+
+        def from_(self, _table):
+            return FakeQuery()
+
+    found = find_original_share_link(
+        FakeClient(),
+        doc_kind="hq_po",
+        site="HQ",
+        docno="HP6912-6355",
+        variant="simple",
+    )
+    assert found is not None
+    assert found["link_id"] == "old"
+    assert found["pdf"] == sample_pdf
+

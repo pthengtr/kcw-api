@@ -14,8 +14,10 @@ from src.hq_po.db import (
     block_product_vendor,
     clear_product_vendor_block,
     delete_waiting_drafts,
+    find_original_share_link,
     get_hq_po_supabase_client,
     get_order,
+    get_order_by_docno,
     insert_order,
     insert_waiting_action_audit,
     list_orders,
@@ -1862,6 +1864,97 @@ def get_open_order(order_id: str) -> dict[str, Any]:
 def list_open_orders() -> list[dict[str, Any]]:
     client = get_hq_po_supabase_client()
     return _attach_receive(list_orders(client))
+
+
+def original_order_groups(order: dict[str, Any]) -> list[dict[str, Any]]:
+    """Sheet groups from the saved PO, including lines canceled after issue."""
+    lines: list[dict[str, Any]] = []
+    for line in order.get("lines") or []:
+        try:
+            qty = float(line.get("qty") or 0)
+        except (TypeError, ValueError):
+            qty = 0.0
+        if qty <= 0:
+            continue
+        lines.append(
+            {
+                "bcode": str(line.get("bcode") or "").strip(),
+                "descr": str(line.get("descr") or "").strip(),
+                "qty": qty,
+                "ui": str(line.get("ui") or "").strip(),
+            }
+        )
+    if not lines:
+        raise HqPoError("empty", "ไม่มีรายการสำหรับใบสั่งซื้อต้นฉบับ")
+    return [
+        {
+            "vendor": str(order.get("vendor_acctno") or "").strip(),
+            "vendor_name": str(order.get("vendor_name") or "").strip(),
+            "docno": str(order.get("docno") or "").strip(),
+            "docdate": str(order.get("ordered_at") or "").strip(),
+            "lines": lines,
+        }
+    ]
+
+
+def issue_original_po_share(
+    docno: str,
+    *,
+    variant: str = "simple",
+    created_by: str | None = None,
+) -> dict[str, Any]:
+    """Mint a fresh share URL from the original PO PDF.
+
+    Prefer the earliest stored snapshot (even if the old public link expired).
+    Never rebuild that PDF from current catalog prices or remaining open lines.
+    Read-only: does not change PO status, stock, or ค้างรับ.
+    """
+    from src.hq_po.pdf import build_sheet_pdf, stash_sheet_pdf
+
+    key = (docno or "").strip()
+    if not key:
+        raise HqPoError("missing", "ไม่มีเลขที่ใบสั่งซื้อ")
+    client = get_hq_po_supabase_client()
+    order = get_order_by_docno(client, key)
+    if not order:
+        raise HqPoError("missing", "ไม่พบใบสั่งซื้อ")
+    wanted = "full" if str(variant or "").strip().lower() == "full" else "simple"
+    stored = find_original_share_link(
+        client,
+        doc_kind="hq_po",
+        site="HQ",
+        docno=key,
+        variant=wanted,
+    )
+    source = "stored"
+    if stored and stored.get("pdf"):
+        pdf = stored["pdf"]
+        filename = str(stored.get("filename") or f"{key}.pdf")
+        wanted = str(stored.get("variant") or wanted) or wanted
+    else:
+        source = "reconstructed"
+        pdf, filename = build_sheet_pdf(original_order_groups(order), wanted)
+    token = stash_sheet_pdf(
+        pdf,
+        filename,
+        doc_kind="hq_po",
+        site="HQ",
+        variant=wanted,
+        docno=key,
+        created_by=created_by,
+    )
+    return {
+        "docno": key,
+        "order_id": order.get("order_id"),
+        "vendor_acctno": str(order.get("vendor_acctno") or "").strip(),
+        "vendor_name": str(order.get("vendor_name") or "").strip(),
+        "ordered_at": order.get("ordered_at"),
+        "filename": filename,
+        "variant": wanted,
+        "source": source,
+        "token": token,
+        "expires_in_seconds": 604800,
+    }
 
 
 def restore_stamp_failed_order(order_id: str) -> dict[str, Any]:
