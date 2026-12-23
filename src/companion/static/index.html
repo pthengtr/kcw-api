@@ -1678,6 +1678,9 @@
       ) {
         return "บิลนี้ชำระสำเร็จแล้วผ่าน Tiger ไม่สามารถส่งชำระซ้ำได้";
       }
+      if (lower.includes("bill_processing") || lower.includes("กำลังถูกทำรายการ")) {
+        return "บิลนี้กำลังถูกทำรายการอยู่ กรุณารอสักครู่แล้วลองใหม่";
+      }
       if (lower.includes("active") || lower.includes("busy") || lower.includes("already")) {
         return "มีรายการชำระที่กำลังดำเนินการอยู่แล้ว หรือเครื่อง Tiger ไม่ว่างในตอนนี้";
       }

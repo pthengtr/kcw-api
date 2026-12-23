@@ -368,6 +368,21 @@ def list_external_transfers_for_day(
         return []
 
 
+def list_cash_withdrawals_for_day(
+    engine: Engine, *, biz_day: date, shop_code: str
+) -> list[dict[str, Any]]:
+    """Manager withdrawals for the Z-report (empty if the table is missing)."""
+    from src.tiger_pay import cash_withdraw
+
+    try:
+        return cash_withdraw.list_cash_withdrawals_for_day(
+            engine, biz_day=biz_day, shop_code=shop_code
+        )
+    except Exception:
+        logger.exception("Failed loading cash withdrawals for %s", biz_day)
+        return []
+
+
 def claim_next_cash_command(engine: Engine) -> dict[str, Any] | None:
     sql = text(
         """

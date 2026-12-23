@@ -94,6 +94,7 @@ class PaymentStatusPoller:
         self._stop = asyncio.Event()
         self._failure_backoff_seconds = 0.0
         self._last_webhook_warn_at = 0.0
+        self._last_withdraw_sync_at = 0.0
 
     async def start(self) -> None:
         if self._task and not self._task.done():
@@ -182,6 +183,19 @@ class PaymentStatusPoller:
             await asyncio.to_thread(maybe_run_eod, engine)
         except Exception:
             logger.exception("Tiger Pay EOD hopper close failed")
+        try:
+            await asyncio.to_thread(self._sync_cash_withdrawals, engine)
+        except Exception:
+            logger.exception("Tiger Pay cash withdrawal sync failed")
+
+    def _sync_cash_withdrawals(self, engine) -> None:
+        from src.tiger_pay.cash_withdraw import SYNC_INTERVAL_SECONDS, sync_cash_withdrawals
+
+        now_mono = time.monotonic()
+        if now_mono - self._last_withdraw_sync_at < SYNC_INTERVAL_SECONDS:
+            return
+        self._last_withdraw_sync_at = now_mono
+        sync_cash_withdrawals(engine)
 
     def _webhook_quiet_for_device_poll(self, engine) -> bool:
         settings = get_tiger_pay_settings()

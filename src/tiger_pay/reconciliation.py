@@ -150,9 +150,13 @@ def fetch_tiger_day(
     ]
     ids = [int(row["tiger_payment_id"]) for row in attempts if row.get("tiger_payment_id")]
     tiger_amounts = _transaction_amounts(engine, ids)
+    reversed_ids = _reversed_tiger_payment_ids(engine, day, shop)
     missing_txn = 0
     for row in attempts:
         pid = row.get("tiger_payment_id")
+        if pid is not None and int(pid) in reversed_ids:
+            # Cash was returned by a manager withdrawal. The sale, if any, is the slip.
+            continue
         amount = tiger_amounts.get(int(pid)) if pid else None
         if amount is None:
             # No Tiger-confirmed amount: fall back to the bill amount but say so.
@@ -224,6 +228,7 @@ def fetch_tiger_day(
         if str(row.get("status") or "").lower() == "success"
         and row.get("tiger_payment_id") is not None
         and int(row["tiger_payment_id"]) not in linked
+        and int(row["tiger_payment_id"]) not in reversed_ids
     ]
     if orphans:
         total = sum((_dec(r.get("amount")) for r in orphans), _ZERO)
@@ -231,6 +236,31 @@ def fetch_tiger_day(
             f"มี {len(orphans)} รายการใน Tiger ที่ไม่ผูกกับบิล ({total:,.2f} บาท)"
         )
     return out
+
+
+def _reversed_tiger_payment_ids(engine: Engine, day: date, shop_code: str) -> set[int]:
+    """Successful cash payments a manager withdrawal returned in full."""
+    from src.tiger_pay.cash_withdraw import reversed_success_payment_nos
+
+    try:
+        txns = cash_repos.list_payment_transactions_for_day(
+            engine, biz_day=day, shop_code=shop_code
+        )
+        withdrawals = cash_repos.list_cash_withdrawals_for_day(
+            engine, biz_day=day, shop_code=shop_code
+        )
+    except Exception:
+        logger.exception("cash withdrawal load failed for %s", day)
+        return set()
+    reversed_nos = reversed_success_payment_nos(txns, withdrawals)
+    ids: set[int] = set()
+    for row in txns:
+        if str(row.get("payment_no") or "").strip() not in reversed_nos:
+            continue
+        if row.get("tiger_payment_id") is None:
+            continue
+        ids.add(int(row["tiger_payment_id"]))
+    return ids
 
 
 def fetch_external_transfers(
