@@ -259,6 +259,26 @@ def get_order(client: Client, order_id: str) -> dict[str, Any] | None:
     return header
 
 
+def get_order_by_docno(client: Client, docno: str) -> dict[str, Any] | None:
+    """Load a PO by document number, including later-canceled lines."""
+    key = (docno or "").strip()
+    if not key:
+        return None
+    header = _first(
+        _table(client, "orders").select("*").eq("docno", key[:80]).limit(1).execute()
+    )
+    if not header:
+        return None
+    header["lines"] = _rows(
+        _table(client, "lines")
+        .select("*")
+        .eq("order_id", header["order_id"])
+        .order("bcode")
+        .execute()
+    )
+    return header
+
+
 def list_orders(client: Client, *, limit: int = 80) -> list[dict[str, Any]]:
     lim = max(1, min(int(limit or 80), 200))
     headers = _rows(
@@ -859,6 +879,53 @@ def save_share_link(
     return token, expires.isoformat()
 
 
+def find_original_share_link(
+    client: Client,
+    *,
+    doc_kind: str,
+    site: str,
+    docno: str,
+    variant: str | None = None,
+) -> dict | None:
+    """Earliest stored PDF for a saved PO, including expired or revoked rows.
+
+    Staff history must reopen the original bytes after the public share TTL.
+    Prefer the แบบย่อ snapshot when both variants exist.
+    """
+    key = (docno or "").strip()
+    if not key:
+        return None
+    wanted = (variant or "").strip().lower()
+    query = (
+        _table(client, "share_links")
+        .select(
+            "link_id,doc_kind,site,filename,pdf_bytes,content_type,"
+            "variant,docno,expires_at,revoked_at,created_at"
+        )
+        .eq("doc_kind", doc_kind)
+        .eq("site", (site or "").strip() or "HQ")
+        .eq("docno", key[:80])
+        .order("created_at", desc=False)
+        .limit(20)
+    )
+    rows = _rows(query.execute())
+    if not rows:
+        return None
+    if wanted in {"simple", "full"}:
+        matched = [row for row in rows if (row.get("variant") or "simple") == wanted]
+        if matched:
+            rows = matched
+    else:
+        simple = [row for row in rows if (row.get("variant") or "simple") == "simple"]
+        if simple:
+            rows = simple
+    row = dict(rows[0])
+    row["pdf"] = _decode_share_pdf_bytes(row.get("pdf_bytes"))
+    if not row["pdf"]:
+        return None
+    return row
+
+
 def find_active_share_link(
     client: Client,
     *,
@@ -985,12 +1052,16 @@ def revoke_share_link(client: Client, token: str) -> bool:
 
 
 def prune_expired_share_links(client: Client, *, older_than_days: int = 30) -> None:
-    """Best-effort cleanup of long-expired rows. Never raises."""
+    """Best-effort cleanup of long-expired draft rows. Never raises.
+
+    Saved PO snapshots (non-empty docno) stay so ประวัติ can reopen the
+    original PDF after the public share link expires.
+    """
     from datetime import timedelta as _td
 
     cutoff = (datetime.now(timezone.utc) - _td(days=max(1, int(older_than_days)))).isoformat()
     try:
-        _table(client, "share_links").delete().lt(
+        _table(client, "share_links").delete().eq("docno", "").lt(
             "expires_at", cutoff
         ).execute()
     except Exception:
