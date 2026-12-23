@@ -1910,18 +1910,24 @@ def test_new_product_form_layout_copy_and_collapsed_extras():
     assert "function productFormHtml(px, opts)" in html
     assert "คัดลอกข้อมูลจากสินค้าเดิม" in html
     assert "คัดลอกเพื่อสร้างสินค้าใหม่" in html
-    # Field order (2 columns): code|unit, name, model|brand, pcode|mcode, vendor|code1, cost|price1, loc|L.
+    # Field order (2 columns): code|unit, name, model|brand, pcode|mcode, vendor|code1,
+    # cost|price1, price2|price3, loc|L. Prices 4–5 stay in extras.
     order = [
         'หมวดสินค้า"+star', '"Bcode", "รหัสสินค้า"', '"Ui", "หน่วย"', '"Descr", "ชื่อสินค้า"',
         '"Model", "รุ่น"', '"Brand", "ยี่ห้อ"', '"Pcode", "เบอร์แท้"', '"Mcode", "เบอร์โรงงาน"',
         '"Vendor", "เจ้าหนี้"', '"Code1", "กลุ่มสินค้า (CODE1)"', '"Cost", "ทุน"', '"Price1", "ราคาขาย 1"',
-        '"Loc", "ที่เก็บ"', "+pfLFieldHtml(px)",
+        '"Price2", "ราคาขาย 2"', '"Price3", "ราคาขาย 3"', '"Loc", "ที่เก็บ"', "+pfLFieldHtml(px)",
     ]
     pos = [html.index(o) for o in order]
     assert pos == sorted(pos)
     assert '"Cost", "ต้นทุน"' not in html
     # Extras live in a <details> that is never auto-opened by filling values.
     assert "<details class='pf-more'" in html and "more.open = hasMore" not in html
+    assert "ราคาขายอื่น 4–5" in html and "ราคาขายอื่น 2–5" not in html
+    assert 'for (let n = 4; n <= 5; n++)' in html
+    assert html.index('"Price2", "ราคาขาย 2"') < html.index("ราคาขายอื่น 4–5")
+    assert html.index('"Price3", "ราคาขาย 3"') < html.index("ราคาขายอื่น 4–5")
+    assert "[4,5].some" in html
     # Copy never carries code / cost, L restarts at 0, duplicate code is checked first.
     assert 'bcode: "", category:' in html and "qtymin: 0, remarks" in html
     assert "readonly tabindex='-1'" in html
