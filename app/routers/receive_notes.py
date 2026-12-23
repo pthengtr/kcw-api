@@ -30,7 +30,6 @@ from src.receive_notes.db import (
     insert_note,
     insert_receipt_cancel,
     list_all_service_notes,
-    list_open_notes,
     list_receipt_cancels,
     list_receipt_cancels_recent,
     list_receipt_edit_audits,
@@ -44,6 +43,8 @@ from src.receive_notes.service import (
     normalize_receive_channels,
     note_refund_snapshot,
     note_tiger_cash_blockers,
+    reopen_note_after_external_voucher_delete,
+    reopen_overlays_after_external_voucher_delete,
     resolve_voucher_receive_bank_key,
     settle_method_label,
     start_note_cash_via_tiger,
@@ -731,7 +732,12 @@ def _note_detail_response(
     line_user_id: str | None = None,
 ):
     client = get_receive_notes_supabase_client()
-    rem = get_note(client, acctno, noteno)
+    rem = reopen_note_after_external_voucher_delete(
+        client=client,
+        site=settings.site,
+        acctno=acctno,
+        noteno=noteno,
+    ) or get_note(client, acctno, noteno)
     rem = _enrich_note_issuer(rem)
     include_canceled = bool(rem and str(rem.get("status") or "").lower() == "canceled")
     header = get_note_header(
@@ -977,7 +983,16 @@ def api_pending(request: Request):
         return err
     settings = _settings()
     client = get_receive_notes_supabase_client()
-    overlays = list_open_notes(client)
+    overlays = reopen_overlays_after_external_voucher_delete(
+        client=client,
+        site=settings.site,
+        overlays=list_all_service_notes(client),
+    )
+    overlays = [
+        row
+        for row in overlays
+        if str(row.get("status") or "open").strip().lower() == "open"
+    ]
     try:
         rows = list_pending_notes(settings.site, overlays)
     except RuntimeError as exc:
@@ -1226,7 +1241,11 @@ def api_list_notes(
         )
     settings = _settings()
     client = get_receive_notes_supabase_client()
-    overlays = list_all_service_notes(client)
+    overlays = reopen_overlays_after_external_voucher_delete(
+        client=client,
+        site=settings.site,
+        overlays=list_all_service_notes(client),
+    )
     if acctno.strip():
         acct = acctno.strip()
         overlays = [r for r in overlays if (r.get("acctno") or "").strip() == acct]
@@ -1294,7 +1313,12 @@ def api_update_note(request: Request, acctno: str, noteno: str, body: NoteUpdate
         return JSONResponse({"error": "select at least one bill"}, status_code=400)
 
     client = get_receive_notes_supabase_client()
-    rem = get_note(client, acct, note)
+    rem = reopen_note_after_external_voucher_delete(
+        client=client,
+        site=settings.site,
+        acctno=acct,
+        noteno=note,
+    ) or get_note(client, acct, note)
     if not rem:
         return JSONResponse({"error": "reminder not found"}, status_code=404)
 
@@ -1375,7 +1399,12 @@ def api_cancel_note(request: Request, acctno: str = "", noteno: str = ""):
         return JSONResponse({"error": "acctno and noteno required"}, status_code=400)
 
     client = get_receive_notes_supabase_client()
-    rem = get_note(client, acct, note)
+    rem = reopen_note_after_external_voucher_delete(
+        client=client,
+        site=settings.site,
+        acctno=acct,
+        noteno=note,
+    ) or get_note(client, acct, note)
     header = get_note_header(settings.site, acct, note, include_canceled=True)
 
     if rem and str(rem.get("status") or "").lower() == "canceled":
@@ -1863,7 +1892,12 @@ def api_create_voucher(request: Request, body: VoucherCreate):
     acct = body.acctno.strip()
     note = body.noteno.strip()
     client = get_receive_notes_supabase_client()
-    rem = get_note(client, acct, note)
+    rem = reopen_note_after_external_voucher_delete(
+        client=client,
+        site=settings.site,
+        acctno=acct,
+        noteno=note,
+    ) or get_note(client, acct, note)
     if not rem:
         return JSONResponse({"error": "reminder not found for this note"}, status_code=404)
 
@@ -2298,7 +2332,11 @@ def api_vouchered(request: Request, proof: str = "all"):
     settings = _settings()
     can_cancel = can_cancel_receive_receipt(ident.line_user_id if ident else None)
     client = get_receive_notes_supabase_client()
-    overlays = list_all_service_notes(client)
+    overlays = reopen_overlays_after_external_voucher_delete(
+        client=client,
+        site=settings.site,
+        overlays=list_all_service_notes(client),
+    )
     overlay_by_key = {
         (
             str(r.get("acctno") or "").strip(),

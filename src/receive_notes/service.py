@@ -20,10 +20,12 @@ from src.receive_notes.db import (
     get_pending_tiger_receipt_for_note,
     get_receipt,
     get_receipt_by_voucno,
+    get_receipt_cancel_by_voucno,
     get_receive_notes_supabase_client,
     insert_note,
     insert_receipt,
     insert_receipt_bills,
+    insert_receipt_cancel,
     insert_receipt_channels,
     insert_receipt_edit_audit,
     list_receipt_edit_audits,
@@ -38,8 +40,11 @@ from src.receive_notes.parts9 import (
     bill_open_amount,
     fetch_bills_for_receive,
     get_note_header,
+    get_voucher_header,
     infer_settle_method,
     list_brdet,
+    list_note_bills,
+    list_unvouchered_note_keys,
 )
 from src.receive_notes.tiger import (
     ReceiveTigerError,
@@ -1939,3 +1944,212 @@ def edit_vouchered_receive_meta(
         "settle_method": settle,
         "persisted": True,
     }
+
+
+_EXTERNAL_VOUCHER_GONE_REASON = (
+    "KSS voucher missing after PARTS9 delete/reverse — note reopened"
+)
+
+
+def _note_bills_still_paid(bills: list[dict[str, Any]]) -> bool:
+    for bill in bills or []:
+        paid = str(bill.get("PAID") or "N").strip().upper() == "Y"
+        voucno = str(bill.get("VOUCNO2") or "").strip()
+        if paid or voucno:
+            return True
+    return False
+
+
+def _retire_overlay_receipts_for_missing_voucher(
+    *,
+    client,
+    site: str,
+    acctno: str,
+    noteno: str,
+    reminder: dict[str, Any] | None = None,
+) -> bool:
+    """Keep overlay receipt rows as history, but stop treating a deleted KSS voucher as live.
+
+    Returns False when a live KSS voucher still exists or lookup failed, so the
+    caller can leave the overlay ``received``.
+    """
+    rem = reminder or {}
+    for row in list_receipts_for_note(client, acctno, noteno):
+        status = str(row.get("workflow_status") or "")
+        if status == "failed":
+            continue
+        voucno = str(row.get("voucno") or "").strip()
+        if voucno:
+            try:
+                live = get_voucher_header(site, voucno)
+            except Exception as exc:
+                logger.warning(
+                    "skip retire of overlay receipt %s — voucher lookup failed: %s",
+                    voucno,
+                    exc,
+                )
+                return False
+            if live:
+                return False
+            try:
+                if not get_receipt_cancel_by_voucno(client, voucno):
+                    insert_receipt_cancel(
+                        client,
+                        {
+                            "acctno": acctno,
+                            "noteno": noteno,
+                            "voucno": voucno,
+                            "reason": _EXTERNAL_VOUCHER_GONE_REASON,
+                            "canceled_by": "system",
+                            "snapshot": {
+                                "billamt": row.get("billamt"),
+                                "discount": row.get("discount"),
+                                "netamt": row.get("netamt"),
+                                "settle_method": rem.get("settle_method"),
+                                "receive_bank_key": rem.get("receive_bank_key"),
+                                "remark": rem.get("remark") or row.get("remark"),
+                                "acctname": row.get("acctname"),
+                                "receipt_id": row.get("id"),
+                                "source": "parts9_voucher_missing",
+                            },
+                        },
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "receipt_cancel history unavailable for missing voucher %s: %s",
+                    voucno,
+                    exc,
+                )
+        elif status in ("awaiting_tiger",) or (
+            status == "review" and not row.get("money_confirmed")
+        ):
+            continue
+        rid = str(row.get("id") or "")
+        if not rid:
+            continue
+        try:
+            patch_receipt(
+                client,
+                rid,
+                {
+                    "workflow_status": "failed",
+                    "kss_sync_status": "failed",
+                    "kss_sync_error": "kss voucher missing after PARTS9 delete/reverse",
+                    "voucno": None,
+                },
+            )
+        except Exception as exc:
+            logger.warning(
+                "could not retire overlay receipt %s after missing KSS voucher: %s",
+                rid,
+                exc,
+            )
+            return False
+    return True
+
+
+def reopen_overlays_after_external_voucher_delete(
+    *,
+    client,
+    site: str,
+    overlays: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Reopen overlay notes whose KSS voucher was deleted/reversed in PARTS9.
+
+    Overlay ``status=received`` hides the note from รอรับชำระ. If ``RVMAS`` is
+    unvouchered again and bills are unpaid, staff must be able to edit the note
+    and issue a new RVI. Payment proofs and bank-statement matches are left
+    untouched; overlay receipts are retired (not deleted) so a new receive does
+    not double-count prior allocations.
+    """
+    rows = list(overlays or [])
+    received = [
+        row
+        for row in rows
+        if str(row.get("status") or "").strip().lower() == "received"
+        and str(row.get("acctno") or "").strip()
+        and str(row.get("noteno") or "").strip()
+    ]
+    if not received:
+        return rows
+    keys = [
+        (str(row.get("acctno") or "").strip(), str(row.get("noteno") or "").strip())
+        for row in received
+    ]
+    try:
+        unvouchered = list_unvouchered_note_keys(site, keys)
+    except Exception as exc:
+        logger.warning("could not scan KSS for reversed receive notes: %s", exc)
+        return rows
+    if not unvouchered:
+        return rows
+
+    reopened: set[tuple[str, str]] = set()
+    for row in received:
+        acct = str(row.get("acctno") or "").strip()
+        note = str(row.get("noteno") or "").strip()
+        key = (acct, note)
+        if key not in unvouchered:
+            continue
+        try:
+            bills = list_note_bills(site, acct, note)
+        except Exception as exc:
+            logger.warning("skip reopen %s/%s — bills unreadable: %s", acct, note, exc)
+            continue
+        if _note_bills_still_paid(bills):
+            continue
+        if note_tiger_cash_blockers(client, acct, note):
+            continue
+        if not _retire_overlay_receipts_for_missing_voucher(
+            client=client,
+            site=site,
+            acctno=acct,
+            noteno=note,
+            reminder=row,
+        ):
+            continue
+        try:
+            patch_note(
+                client,
+                acct,
+                note,
+                {
+                    "status": "open",
+                    "updated_at": datetime.now(_BKK).isoformat(),
+                },
+            )
+            reopened.add(key)
+        except Exception as exc:
+            logger.warning("could not reopen overlay %s/%s: %s", acct, note, exc)
+    if not reopened:
+        return rows
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        key = (
+            str(row.get("acctno") or "").strip(),
+            str(row.get("noteno") or "").strip(),
+        )
+        if key in reopened:
+            out.append({**row, "status": "open"})
+        else:
+            out.append(row)
+    return out
+
+
+def reopen_note_after_external_voucher_delete(
+    *,
+    client,
+    site: str,
+    acctno: str,
+    noteno: str,
+) -> dict[str, Any] | None:
+    """Heal one overlay note after a PARTS9 voucher delete, then return the overlay."""
+    rem = get_note(client, acctno, noteno)
+    if not rem:
+        return None
+    healed = reopen_overlays_after_external_voucher_delete(
+        client=client,
+        site=site,
+        overlays=[rem],
+    )
+    return healed[0] if healed else rem

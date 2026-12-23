@@ -351,6 +351,60 @@ def get_voucher_header(
     return item
 
 
+def list_unvouchered_note_keys(
+    site: str,
+    keys: list[tuple[str, str]],
+) -> set[tuple[str, str]]:
+    """Return (acctno, noteno) pairs that are still live unvouchered KSS notes.
+
+    Used when PARTS9 deletes/reverses an RVI/RC outside this service: overlay
+    may still say ``received`` while ``RVMAS`` is back to ``NR`` / ``VOUCED='N'``.
+    """
+    cleaned = [
+        ((acct or "").strip(), (note or "").strip())
+        for acct, note in keys
+        if (acct or "").strip() and (note or "").strip()
+    ]
+    if not cleaned:
+        return set()
+    eng = get_site_engine(_site_key(site))
+    clauses = []
+    params: dict[str, Any] = {}
+    for i, (acct, note) in enumerate(cleaned):
+        clauses.append(f"(LTRIM(RTRIM(ACCTNO)) = :a{i} AND LTRIM(RTRIM(NOTENO)) = :n{i})")
+        params[f"a{i}"] = acct
+        params[f"n{i}"] = note
+    where = " OR ".join(clauses)
+    sql = text(
+        f"""
+        SELECT LTRIM(RTRIM(ACCTNO)) AS acctno,
+               LTRIM(RTRIM(NOTENO)) AS noteno,
+               LTRIM(RTRIM(COALESCE(VOUCNO, ''))) AS voucno,
+               VOUCED
+        FROM dbo.RVMAS
+        WHERE NOTED = 'Y'
+          AND ISNULL(CANCELED, 'N') <> 'Y'
+          AND ({where})
+        """
+    )
+    try:
+        with eng.connect() as conn:
+            rows = conn.execute(sql, params).mappings().all()
+    except Exception as exc:
+        raise RuntimeError(format_sql_error(exc, site=site)) from exc
+    out: set[tuple[str, str]] = set()
+    for row in rows:
+        vouced = str(row.get("VOUCED") or "N").strip().upper() == "Y"
+        voucno = str(row.get("voucno") or "").strip()
+        if vouced or voucno:
+            continue
+        acct = str(row.get("acctno") or "").strip()
+        note = str(row.get("noteno") or "").strip()
+        if acct and note:
+            out.add((acct, note))
+    return out
+
+
 def list_pending_notes_raw(site: str, *, limit: int = 200) -> list[dict[str, Any]]:
     """Unvouchered RVMAS notes (no overlay merge)."""
     eng = get_site_engine(_site_key(site))
