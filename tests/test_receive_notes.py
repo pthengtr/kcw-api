@@ -2164,3 +2164,156 @@ def test_create_receipt_voucher_adopts_orphan_parts9_stamp(monkeypatch):
     assert out["voucno"] == "RC6912-022"
     assert calls["adopt"]["voucno"] == "RC6912-022"
     assert calls["adopt"]["noteno"] == "BN6912-008"
+
+
+def test_reopen_overlay_when_parts9_deleted_rvi(monkeypatch):
+    """PARTS9 hard-delete of RVI leaves KSS unvouchered; overlay must return to open."""
+    from src.receive_notes import service as svc
+
+    patched: dict[str, object] = {}
+    retired: list[dict[str, object]] = []
+    cancels: list[dict[str, object]] = []
+
+    monkeypatch.setattr(
+        svc,
+        "list_unvouchered_note_keys",
+        lambda *_a, **_k: {("7ICE", "BN6912-069")},
+    )
+    monkeypatch.setattr(
+        svc,
+        "list_note_bills",
+        lambda *_a, **_k: [
+            {"BILLNO": "TAD6912-092", "PAID": "N", "VOUCNO2": ""},
+        ],
+    )
+    monkeypatch.setattr(svc, "note_tiger_cash_blockers", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        svc,
+        "list_receipts_for_note",
+        lambda *_a, **_k: [
+            {
+                "id": "rcpt-1",
+                "voucno": "RVI6912-026",
+                "workflow_status": "done",
+                "billamt": 63457.0,
+                "discount": 14028.81,
+                "netamt": 49428.19,
+                "acctname": "7ICE",
+            }
+        ],
+    )
+    monkeypatch.setattr(svc, "get_voucher_header", lambda *_a, **_k: None)
+    monkeypatch.setattr(svc, "get_receipt_cancel_by_voucno", lambda *_a, **_k: None)
+
+    def fake_insert_cancel(_client, row):
+        cancels.append(row)
+        return row
+
+    def fake_patch_receipt(_client, receipt_id, patch):
+        retired.append({"id": receipt_id, **patch})
+        return {"id": receipt_id, **patch}
+
+    def fake_patch_note(_client, acctno, noteno, patch):
+        patched["note"] = (acctno, noteno, patch)
+        return {"acctno": acctno, "noteno": noteno, **patch}
+
+    monkeypatch.setattr(svc, "insert_receipt_cancel", fake_insert_cancel)
+    monkeypatch.setattr(svc, "patch_receipt", fake_patch_receipt)
+    monkeypatch.setattr(svc, "patch_note", fake_patch_note)
+
+    overlays = [
+        {
+            "acctno": "7ICE",
+            "noteno": "BN6912-069",
+            "status": "received",
+            "settle_method": "transfer",
+            "receive_bank_key": "ktb_42113",
+        }
+    ]
+    out = svc.reopen_overlays_after_external_voucher_delete(
+        client=object(),
+        site="HQ",
+        overlays=overlays,
+    )
+    assert out[0]["status"] == "open"
+    assert patched["note"][0] == "7ICE"
+    assert patched["note"][1] == "BN6912-069"
+    assert patched["note"][2]["status"] == "open"
+    assert cancels[0]["voucno"] == "RVI6912-026"
+    assert cancels[0]["snapshot"]["source"] == "parts9_voucher_missing"
+    assert retired[0]["workflow_status"] == "failed"
+    assert retired[0]["voucno"] is None
+
+
+def test_reopen_overlay_skips_when_bills_still_paid(monkeypatch):
+    from src.receive_notes import service as svc
+
+    monkeypatch.setattr(
+        svc,
+        "list_unvouchered_note_keys",
+        lambda *_a, **_k: {("7ICE", "BN6912-069")},
+    )
+    monkeypatch.setattr(
+        svc,
+        "list_note_bills",
+        lambda *_a, **_k: [
+            {"BILLNO": "TAD6912-092", "PAID": "Y", "VOUCNO2": "RVI6912-026"},
+        ],
+    )
+
+    def fail_patch(*_a, **_k):
+        raise AssertionError("must not reopen while bills remain paid")
+
+    monkeypatch.setattr(svc, "patch_note", fail_patch)
+    overlays = [{"acctno": "7ICE", "noteno": "BN6912-069", "status": "received"}]
+    out = svc.reopen_overlays_after_external_voucher_delete(
+        client=object(),
+        site="HQ",
+        overlays=overlays,
+    )
+    assert out[0]["status"] == "received"
+
+
+def test_list_unvouchered_note_keys_skips_live_vouchers(monkeypatch):
+    from src.receive_notes import parts9 as rn_parts9
+
+    class _Rows:
+        def mappings(self):
+            return self
+
+        def all(self):
+            return [
+                {
+                    "acctno": "7ICE",
+                    "noteno": "BN6912-069",
+                    "voucno": "",
+                    "VOUCED": "N",
+                },
+                {
+                    "acctno": "7ICE",
+                    "noteno": "BN6912-032",
+                    "voucno": "RVI6912-009",
+                    "VOUCED": "Y",
+                },
+            ]
+
+    class _Conn:
+        def execute(self, *_a, **_k):
+            return _Rows()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    class _Eng:
+        def connect(self):
+            return _Conn()
+
+    monkeypatch.setattr(rn_parts9, "get_site_engine", lambda *_a, **_k: _Eng())
+    keys = rn_parts9.list_unvouchered_note_keys(
+        "HQ",
+        [("7ICE", "BN6912-069"), ("7ICE", "BN6912-032")],
+    )
+    assert keys == {("7ICE", "BN6912-069")}

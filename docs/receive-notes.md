@@ -96,6 +96,7 @@ Supabase: schema `receive_note` (migrations `*_receive_note_*.sql`, including `2
 1. Write KSS (`RVMAS` / `SIMAS` / `BRDET`)
 2. Upsert overlay (`receive_note.note`)
 3. If overlay fails after create → compensate: soft-cancel KSS note (`CANCELED='Y'`, clear `SIMAS` stamps)
+4. If PARTS9 later deletes/reverses the RC/RVI while `RVMAS` is unvouchered and bills are unpaid, overlay `status=received` is reopened to `open` so the note returns to รอรับชำระ. Overlay receipts are retired (not deleted); proof files and bank-statement matches stay as history. Tiger cash already taken still blocks reopen.
 
 ## Tiger cash (เงินสด)
 
