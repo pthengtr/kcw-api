@@ -48,6 +48,7 @@ from src.hq_receive.service import (
     open_vendors_payload,
     print_claim_html,
     print_credit_note_html,
+    credit_claim_goods,
     receive_claim_goods,
     recover_confirming_receipt,
     return_goods,
@@ -156,6 +157,13 @@ class ClaimReceiveBody(BaseModel):
     """Receive replacement against an open claim (KCDN/7KCDN; same SKU)."""
 
     lines: list[ClaimReceiveLineBody] = Field(default_factory=list)
+
+
+class ClaimCreditBody(BaseModel):
+    """Settle open claim qty with a credit note. Stock already left on KCWN."""
+
+    lines: list[ReturnLineBody] = Field(default_factory=list)
+    reason: str = ""
 
 
 class UndoPutawayBody(BaseModel):
@@ -683,6 +691,18 @@ def api_claim_receive(request: Request, claim_id: str, body: ClaimReceiveBody):
         return err
     try:
         return receive_claim_goods(claim_id, body.model_dump(), actor=_actor(ident))
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/claims/{claim_id}/credit-note")
+def api_claim_credit(request: Request, claim_id: str, body: ClaimCreditBody):
+    """ปิดเคลมด้วยใบลดหนี้ — KCCN/7KCCN ลดหนี้เจ้าหนี้ โดยไม่ตัดสต็อกซ้ำ."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return credit_claim_goods(claim_id, body.model_dump(), actor=_actor(ident))
     except Exception as exc:
         return _err(exc)
 

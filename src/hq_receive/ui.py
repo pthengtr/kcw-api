@@ -662,6 +662,26 @@ dialog h3{margin:0 0 10px;font-size:16px}
       </div>
     </div>
   </dialog>
+  <dialog id="claimCreditDlg" class="hist-dlg">
+    <h3 id="claimCreditTitle">เปลี่ยนเคลมเป็นคืนสินค้า</h3>
+    <div class="note">บริษัทออกใบลดหนี้แทนการส่งของทดแทน · สต็อกตัดไปแล้วตอนเคลม · ใบนี้ไม่ตัดสต็อกซ้ำ</div>
+    <div id="claimCreditHead" class="meta" style="margin:8px 0"></div>
+    <div class="hist-wrap"><table>
+      <thead><tr>
+        <th></th><th>สินค้า</th><th class="num">เคลม</th><th class="num">รับแล้ว</th>
+        <th class="num">ค้าง</th><th class="num">จำนวนคืน</th><th class="num">ทุน/หน่วย</th>
+      </tr></thead>
+      <tbody id="claimCreditLines"></tbody>
+    </table></div>
+    <label class="field" style="margin-top:10px"><span>เหตุผล *</span>
+      <textarea id="claimCreditReason" maxlength="200" rows="2" placeholder="เช่น บริษัทออกใบลดหนี้แทนการส่งของทดแทน"></textarea>
+    </label>
+    <div id="claimCreditErr" class="err" hidden></div>
+    <div class="bar" style="margin-top:12px;justify-content:flex-end">
+      <button type="button" class="ghost" id="claimCreditCancel">ยกเลิก</button>
+      <button type="button" id="claimCreditSubmit">ยืนยันออกใบลดหนี้</button>
+    </div>
+  </dialog>
 </main>
 <script>
 const USER = __USER_JSON__;
@@ -935,7 +955,7 @@ function queueActionButtonsHtml(it){
   if(kind === 'claim_open'){
     const openQty = Number((it.payload||{}).open_qty||0);
     const view = `<button type="button" class="ghost" data-claim-view>ดูรายละเอียด</button>`;
-    if(open && openQty > 0) return `${view}<button type="button" data-claim-recv>รับของเคลม</button>`;
+    if(open && openQty > 0) return `${view}<button type="button" data-claim-recv>รับของเคลม</button><button type="button" class="ghost" data-claim-credit>เปลี่ยนเป็นคืนสินค้า</button>`;
     return view;
   }
   if(kind === 'claim_dn'){
@@ -1074,6 +1094,8 @@ function wireQueueRowActions(tr, expandTr, it){
   wireClaimBarcodeBtns(tr);
   const claimBtn = tr.querySelector('[data-claim-recv]');
   if(claimBtn) claimBtn.onclick = ()=> openClaimRecvDlg(it.id).catch(fail);
+  const creditBtn = tr.querySelector('[data-claim-credit]');
+  if(creditBtn) creditBtn.onclick = ()=> openClaimCreditDlg(it.id).catch(fail);
   const manageBtn = tr.querySelector('[data-q-manage]');
   if(manageBtn && expandTr){
     manageBtn.onclick = ()=>{
@@ -3660,8 +3682,9 @@ function renderReturnHistory(returns, claims){
     wrap.innerHTML = '<strong>ประวัติเคลม</strong><div class="list" style="margin-top:6px"></div>';
     const list = wrap.querySelector('.list');
     claimRows.forEach(c => {
-      const openQty = (c.lines||[]).reduce((s,ln)=> s + Math.max(0, Number(ln.qty_claimed||0)-Number(ln.qty_received||0)), 0);
-      const st = c.status === 'open' ? 'รอรับของ' : (c.status === 'partial' ? 'รับบางส่วน' : (c.status === 'closed' ? 'ครบแล้ว' : (c.status||'')));
+      const openQty = (c.lines||[]).reduce((s,ln)=> s + claimLineOpen(ln), 0);
+      const credited = (c.lines||[]).some(ln => Number(ln.qty_credited||0) > 0);
+      const st = c.status === 'open' ? 'รอรับของ' : (c.status === 'partial' ? 'รับบางส่วน' : (c.status === 'closed' ? (credited ? 'ปิดด้วยใบลดหนี้' : 'ครบแล้ว') : (c.status||'')));
       const recs = (c.receives||[]).filter(r => r && r.dn_billno);
       const dnBits = recs.map(r => {
         const vend = r.vendor_dn_no ? (' → ' + esc(r.vendor_dn_no)) : ' (รอเลข DN เจ้าหนี้)';
@@ -3679,7 +3702,7 @@ function renderReturnHistory(returns, claims){
         <div class="act"><div class="bar" style="margin-top:8px">
           <button type="button" data-claim-view>ดูรายละเอียด</button>
           <button type="button" data-claim-print>พิมพ์เอกสาร</button>
-          ${openQty > 0 ? '<button type="button" data-claim-recv>รับของเคลม</button>' : ''}
+          ${openQty > 0 ? '<button type="button" data-claim-recv>รับของเคลม</button><button type="button" class="ghost" data-claim-credit>เปลี่ยนเป็นคืนสินค้า</button>' : ''}
           ${bcBtns}
           ${needDn.map(r => `<button type="button" data-dn-fill="${esc(r.dn_billno)}">กรอกเลข DN ${esc(r.dn_billno)}</button>`).join('')}
         </div>
@@ -3689,6 +3712,8 @@ function renderReturnHistory(returns, claims){
       wireClaimBarcodeBtns(row);
       const btn = row.querySelector('[data-claim-recv]');
       if(btn) btn.onclick = ()=> openClaimRecvDlg(c.claim_id).catch(e=> showBanner(e.message||String(e), true));
+      const creditBtn = row.querySelector('[data-claim-credit]');
+      if(creditBtn) creditBtn.onclick = ()=> openClaimCreditDlg(c.claim_id).catch(e=> showBanner(e.message||String(e), true));
       row.querySelectorAll('[data-dn-fill]').forEach(b => {
         b.onclick = ()=> openClaimDnFill(row, c.claim_id, b.getAttribute('data-dn-fill'));
       });
@@ -3841,13 +3866,104 @@ async function submitReturn(){
   }
 }
 
+function claimLineOpen(ln){
+  return Math.max(0, Number(ln.qty_claimed||0) - Number(ln.qty_received||0) - Number(ln.qty_credited||0));
+}
+const claimCreditState = { claimId: null, lines: [] };
+function resetClaimCreditDlg(){
+  claimCreditState.claimId = null;
+  claimCreditState.lines = [];
+  el('claimCreditLines').innerHTML = '';
+  el('claimCreditReason').value = '';
+  el('claimCreditErr').hidden = true;
+  el('claimCreditSubmit').disabled = false;
+}
+async function openClaimCreditDlg(claimId){
+  const data = await api('/claims/' + encodeURIComponent(claimId));
+  const c = data.claim || {};
+  resetClaimCreditDlg();
+  claimCreditState.claimId = c.claim_id;
+  claimCreditState.lines = (c.lines||[]).map(ln => {
+    const openQ = claimLineOpen(ln);
+    return { ...ln, open_qty: openQ, credit_qty: 0, selected: false };
+  }).filter(ln => Number(ln.open_qty) > 0);
+  el('claimCreditTitle').textContent = 'เปลี่ยนเคลมเป็นคืนสินค้า · ' + (c.wn_billno || '');
+  el('claimCreditHead').textContent = queueBits([
+    c.source_pimas_billno ? ('บิลซื้อ ' + c.source_pimas_billno) : '',
+    c.vendor_name || c.vendor_acctno || '',
+    c.reason || '',
+  ]);
+  el('claimCreditReason').value = c.reason || 'บริษัทออกใบลดหนี้แทนการส่งของทดแทน';
+  const body = el('claimCreditLines');
+  body.innerHTML = '';
+  claimCreditState.lines.forEach((ln, idx)=>{
+    const tr = document.createElement('tr');
+    const maxQ = Number(ln.open_qty||0);
+    const cost = Number(ln.unit_cost||0);
+    tr.innerHTML = `<td><input type="checkbox" data-cc-sel="${idx}"/></td>
+      <td><strong>${esc(ln.bcode||'')}</strong><div class="meta">${esc(ln.descr||'')}</div></td>
+      <td class="num">${histQty(ln.qty_claimed)}</td>
+      <td class="num">${histQty(ln.qty_received)}</td>
+      <td class="num">${histQty(maxQ)}</td>
+      <td class="num"><input type="number" min="0" step="any" max="${maxQ}" value="0" data-cc-qty="${idx}" style="width:5rem;text-align:right"/></td>
+      <td class="num">${cost.toLocaleString('th-TH',{minimumFractionDigits:2,maximumFractionDigits:4})}</td>`;
+    body.appendChild(tr);
+    const sel = tr.querySelector('[data-cc-sel]');
+    const qtyInp = tr.querySelector('[data-cc-qty]');
+    sel.onchange = ()=>{
+      ln.selected = sel.checked;
+      if(sel.checked && !(Number(ln.credit_qty)>0)){ ln.credit_qty = maxQ; qtyInp.value = String(maxQ); }
+      if(!sel.checked){ ln.credit_qty = 0; qtyInp.value = '0'; }
+    };
+    qtyInp.oninput = ()=>{
+      let q = Number(qtyInp.value||0);
+      if(q < 0) q = 0;
+      if(q > maxQ) q = maxQ;
+      ln.credit_qty = q;
+      ln.selected = q > 0;
+      sel.checked = q > 0;
+    };
+  });
+  if(!claimCreditState.lines.length) body.innerHTML = '<tr><td colspan="7" class="meta">ไม่มีจำนวนเคลมค้าง</td></tr>';
+  el('claimCreditDlg').showModal();
+}
+async function submitClaimCredit(){
+  const err = el('claimCreditErr');
+  err.hidden = true;
+  const reason = String(el('claimCreditReason').value||'').trim();
+  const lines = claimCreditState.lines
+    .filter(ln => ln.selected && Number(ln.credit_qty||0) > 0)
+    .map(ln => ({ line_no: Number(ln.line_no), qty: Number(ln.credit_qty) }));
+  if(!lines.length){ err.textContent = 'ระบุจำนวนที่เปลี่ยนเป็นคืนสินค้า'; err.hidden = false; return; }
+  if(!reason){ err.textContent = 'กรอกเหตุผล'; err.hidden = false; return; }
+  el('claimCreditSubmit').disabled = true;
+  try{
+    const data = await api('/claims/' + encodeURIComponent(claimCreditState.claimId) + '/credit-note', {
+      method:'POST',
+      body: JSON.stringify({ lines, reason }),
+    });
+    const warn = (data.warnings||[]).join(' · ');
+    const cn = data.cn_billno || ((data.credit_note||{}).cn_billno) || '';
+    showBanner((cn ? ('ปิดเคลมด้วยใบลดหนี้ · ' + cn + ' · ไม่ตัดสต็อกซ้ำ') : 'บันทึกใบลดหนี้แล้ว') + (warn ? ' · ' + warn : ''));
+    el('claimCreditDlg').close();
+    if(el('historyDlg').open) el('historyDlg').close();
+    await loadQueue().catch(()=>{});
+    await loadHistory().catch(()=>{});
+    await loadStatusBar().catch(()=>{});
+  }catch(e){
+    err.textContent = e.message || String(e);
+    err.hidden = false;
+    el('claimCreditSubmit').disabled = false;
+  }
+}
+
 async function openClaimRecvDlg(claimId){
   const data = await api('/claims/' + encodeURIComponent(claimId));
   const c = data.claim || {};
   resetClaimRecvDlg();
   claimRecvState.claimId = c.claim_id;
   claimRecvState.lines = (c.lines||[]).map(ln => {
-    const openQ = Math.max(0, Number(ln.qty_claimed||0) - Number(ln.qty_received||0));
+    const openQ = claimLineOpen(ln);
     return { ...ln, open_qty: openQ, recv_qty: 0, selected: false };
   }).filter(ln => Number(ln.open_qty) > 0);
   el('claimRecvTitle').textContent = 'รับของเคลม · ' + (c.wn_billno || '');
@@ -4189,6 +4305,9 @@ el('claimRecvPrintBc').onclick = ()=>{
 };
 el('claimRecvSubmit').onclick = ()=> submitClaimRecv().catch(e=> showBanner(e.message||String(e), true));
 el('claimRecvDlg').addEventListener('close', ()=> resetClaimRecvDlg());
+el('claimCreditCancel').onclick = ()=> el('claimCreditDlg').close();
+el('claimCreditSubmit').onclick = ()=> submitClaimCredit().catch(e=> showBanner(e.message||String(e), true));
+el('claimCreditDlg').addEventListener('close', ()=> resetClaimCreditDlg());
 el('cnDocClose').onclick = ()=> closeCnDocModal();
 el('cnDocDlg').addEventListener('close', ()=>{ el('cnDocFrame').src = 'about:blank'; cnDocState = { id: null, kind: 'credit_note' }; });
 el('cnDocPrint').onclick = ()=>{

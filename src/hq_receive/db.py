@@ -1336,18 +1336,31 @@ def retarget_source_pimas_billno(old_billno: str, new_billno: str) -> dict[str, 
     return {"claims": claims_n, "credit_notes": cn_n}
 
 
+def claim_line_open_qty(ln: dict[str, Any]) -> float:
+    """Claimed qty still waiting: claimed − replacement received − credited."""
+    return max(
+        0.0,
+        round(
+            float(ln.get("qty_claimed") or 0)
+            - float(ln.get("qty_received") or 0)
+            - float(ln.get("qty_credited") or 0),
+            4,
+        ),
+    )
+
+
 def _claim_status_from_lines(lines: list[dict[str, Any]]) -> str:
     claimed = 0.0
-    received = 0.0
+    settled = 0.0
     for ln in lines or []:
         claimed += float(ln.get("qty_claimed") or 0)
-        received += float(ln.get("qty_received") or 0)
+        settled += float(ln.get("qty_received") or 0) + float(ln.get("qty_credited") or 0)
     tol = 1e-9
     if claimed <= tol:
         return "closed"
-    if received <= tol:
+    if settled <= tol:
         return "open"
-    if received + tol >= claimed:
+    if settled + tol >= claimed:
         return "closed"
     return "partial"
 
@@ -1378,6 +1391,7 @@ def save_claim(row: dict[str, Any]) -> dict[str, Any]:
                 "mtp": ln.get("mtp"),
                 "qty_claimed": round(qty, 4),
                 "qty_received": round(float(ln.get("qty_received") or 0), 4),
+                "qty_credited": round(float(ln.get("qty_credited") or 0), 4),
                 "unit_cost": float(ln.get("unit_cost") or ln.get("cost") or 0),
                 "iclow_id": ln.get("iclow_id"),
             }
@@ -1581,7 +1595,12 @@ def list_claims(
 
 
 def claimed_qty_by_line(receipt_id: str) -> dict[int, float]:
-    """Sum qty_claimed per receipt line_no across non-canceled claims."""
+    """Sum still-claimed qty per receipt line_no across non-canceled claims.
+
+    Qty already settled by a credit note is excluded here because that credit
+    note is counted in ``returned_qty_by_line``. Counting both would hide the
+    remaining returnable units on the purchase bill.
+    """
     out: dict[int, float] = {}
     for claim in list_claims(receipt_id=str(receipt_id or ""), limit=200):
         if str(claim.get("status") or "") == "canceled":
@@ -1593,7 +1612,14 @@ def claimed_qty_by_line(receipt_id: str) -> dict[int, float]:
                 no = 0
             if no <= 0:
                 continue
-            out[no] = round(out.get(no, 0.0) + float(ln.get("qty_claimed") or 0), 4)
+            still = max(
+                0.0,
+                round(
+                    float(ln.get("qty_claimed") or 0) - float(ln.get("qty_credited") or 0),
+                    4,
+                ),
+            )
+            out[no] = round(out.get(no, 0.0) + still, 4)
     return out
 
 
@@ -1610,13 +1636,7 @@ def claim_open_qty_by_line(receipt_id: str) -> dict[int, float]:
                 no = 0
             if no <= 0:
                 continue
-            open_qty = max(
-                0.0,
-                round(
-                    float(ln.get("qty_claimed") or 0) - float(ln.get("qty_received") or 0),
-                    4,
-                ),
-            )
+            open_qty = claim_line_open_qty(ln)
             if open_qty <= 0:
                 continue
             out[no] = round(out.get(no, 0.0) + open_qty, 4)
@@ -1790,10 +1810,7 @@ def apply_claim_receive(
         ln = by_no.get(int(line_no))
         if not ln:
             raise HqReceiveError("claim_line", f"ไม่พบรายการเคลมที่ {line_no}")
-        open_qty = max(
-            0.0,
-            round(float(ln.get("qty_claimed") or 0) - float(ln.get("qty_received") or 0), 4),
-        )
+        open_qty = claim_line_open_qty(ln)
         q = round(float(qty or 0), 4)
         if q <= 0:
             continue
@@ -1860,4 +1877,99 @@ def apply_claim_receive(
         raise HqReceiveError(
             "claim_persist",
             "อัปเดตเคลมหลังรับของไม่สำเร็จ — ตรวจ schema/การเชื่อมต่อแล้วลองใหม่",
+        ) from exc
+
+
+def apply_claim_credit(
+    claim_id: str,
+    *,
+    line_qtys: dict[int, float],
+    cn_billno: str,
+    actor: str,
+) -> dict[str, Any]:
+    """Increase qty_credited and close the claim when nothing remains open.
+
+    Does not change qty_received. Stock already left on the KCWN bill.
+    """
+    claim = get_claim(claim_id)
+    if str(claim.get("status") or "") in {"canceled", "closed"}:
+        raise HqReceiveError("claim_closed", "รายการเคลมนี้ปิดหรือยกเลิกแล้ว")
+    lines = list(claim.get("lines") or [])
+    by_no = {}
+    for ln in lines:
+        try:
+            by_no[int(ln.get("line_no") or 0)] = ln
+        except (TypeError, ValueError):
+            continue
+    for line_no, qty in (line_qtys or {}).items():
+        ln = by_no.get(int(line_no))
+        if not ln:
+            raise HqReceiveError("claim_line", f"ไม่พบรายการเคลมที่ {line_no}")
+        open_qty = claim_line_open_qty(ln)
+        q = round(float(qty or 0), 4)
+        if q <= 0:
+            continue
+        if q > open_qty + 1e-9:
+            raise HqReceiveError(
+                "claim_over",
+                f"รหัส {ln.get('bcode')} เปลี่ยนเป็นคืนสินค้าได้เหลือ {open_qty:g} (ขอ {q:g})",
+            )
+        ln["qty_credited"] = round(float(ln.get("qty_credited") or 0) + q, 4)
+
+    status = _claim_status_from_lines(lines)
+    receives = list(claim.get("receives") or [])
+    receives.append(
+        {
+            "kind": "credit_note",
+            "cn_billno": str(cn_billno or "").strip(),
+            "lines": [
+                {"line_no": int(k), "qty": float(v)}
+                for k, v in line_qtys.items()
+                if float(v or 0) > 0
+            ],
+            "credited_by": actor,
+            "credited_at": _now(),
+        }
+    )
+    patch = {
+        "status": status,
+        "receives": receives,
+        "updated_by": actor,
+        "updated_at": _now(),
+        "closed_at": _now() if status == "closed" else claim.get("closed_at"),
+    }
+    claim.update(patch)
+    claim["lines"] = lines
+    _MEMORY_CLAIMS[str(claim["claim_id"])] = claim
+    if claim.get("_storage") == "memory" or _use_memory():
+        out = dict(claim)
+        out["_storage"] = "memory"
+        return out
+    try:
+        client = get_hq_receive_supabase_client()
+        updated = _first(
+            _table(client, "claims")
+            .update(
+                {
+                    "status": patch["status"],
+                    "receives": patch["receives"],
+                    "updated_by": patch["updated_by"],
+                    "updated_at": patch["updated_at"],
+                    "closed_at": patch["closed_at"],
+                }
+            )
+            .eq("claim_id", claim["claim_id"])
+            .execute()
+        )
+        for ln in lines:
+            _table(client, "claim_lines").update(
+                {"qty_credited": float(ln.get("qty_credited") or 0)}
+            ).eq("claim_line_id", ln["claim_line_id"]).execute()
+        full = {**(updated or claim), "lines": lines, "_storage": "supabase"}
+        _MEMORY_CLAIMS[str(full["claim_id"])] = full
+        return full
+    except Exception as exc:
+        raise HqReceiveError(
+            "claim_persist",
+            "อัปเดตเคลมหลังออกใบลดหนี้ไม่สำเร็จ — ตรวจ schema/การเชื่อมต่อแล้วลองใหม่",
         ) from exc

@@ -12,6 +12,7 @@ from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.ui import page
 from src.hq_receive.writers.credit_note_pimas import (
     plan_return_credit_note,
+    post_claim_credit_note,
     receipt_is_vat,
 )
 
@@ -261,6 +262,40 @@ def test_return_surfaces_in_wait_queue(memory):
     out = doctax.queue_payload(status="open")
     kinds = [(i["kind"], i["payload"].get("cn_billno")) for i in out["queue"] if i["kind"] == "credit_note"]
     assert ("credit_note", "7KCCN6912-099") in kinds
+
+
+def test_claim_credit_plan_skips_stock(memory):
+    receipt = {
+        "vendor_acctno": "7SCG",
+        "vendor_name": "SCG",
+        "tax": 7,
+        "pimas_billno": "SA2510-02471",
+    }
+    lines = [
+        {
+            "line_no": 10,
+            "bcode": "11052161",
+            "descr": "ไดชาร์ท",
+            "qty": 1,
+            "cost": 1588.79,
+            "amount": 1588.79,
+        }
+    ]
+    out = post_claim_credit_note(
+        receipt,
+        lines=lines,
+        reason="บริษัทออกใบลดหนี้",
+        wn_billno="7KCWN6910-002",
+        operator="tester",
+    )
+    assert out["dry_run"] is True
+    assert out["skip_stock"] is True
+    plan = out["credit_note"]
+    assert plan["skip_stock"] is True
+    assert plan["kind"] == "return"
+    assert plan["beforetax"] == pytest.approx(-1588.79)
+    assert "7KCWN6910-002" in plan["remark_detail"]
+    assert plan["status"] == "awaiting_vendor_doc"
 
 
 def test_ui_has_return_controls():

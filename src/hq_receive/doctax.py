@@ -433,10 +433,7 @@ def _claim_open_qty_and_bcodes(claim: dict[str, Any]) -> tuple[float, list[str]]
     open_qty = 0.0
     bcodes: list[str] = []
     for ln in claim.get("lines") or []:
-        q = max(
-            0.0,
-            float(ln.get("qty_claimed") or 0) - float(ln.get("qty_received") or 0),
-        )
+        q = db.claim_line_open_qty(ln)
         if q > 0:
             open_qty += q
         b = str(ln.get("bcode") or "").strip()
