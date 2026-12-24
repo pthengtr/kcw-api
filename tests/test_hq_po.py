@@ -1,3 +1,5 @@
+import shutil
+import subprocess
 from datetime import date, datetime, timedelta, timezone
 
 from src.handlers.hq_po_entry import is_hq_po_command
@@ -2459,6 +2461,124 @@ def test_page_autosaves_waiting_drafts():
     assert "staleFlagLabel" in html
     assert "เปลี่ยนยอดสั่ง" in html
     assert "ยอดค้างสั่ง/สินค้าเปลี่ยน" not in html
+
+
+def _extract_js_function(html: str, name: str) -> str:
+    needle = f"function {name}"
+    start = html.index(needle)
+    brace = html.index("{", start)
+    depth = 0
+    for idx in range(brace, len(html)):
+        char = html[idx]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return html[start : idx + 1]
+    raise AssertionError(f"unterminated function {name}")
+
+
+def test_auto_refresh_keeps_picked_order_edits():
+    html = page(user_name="Pannawit", stamp_enabled=True)
+    reload_fn = html.split("async function softReloadStock", 1)[1].split("function armStockWatch", 1)[0]
+    assert "snapshotWorkState" in reload_fn
+    assert "restoreWorkState" in reload_fn
+    assert "window.scrollTo(0, y)" in reload_fn
+    assert "warnConfirmStock" in html
+    assert "/hq-po/api/orders/preflight" in html
+    assert "45000" in html
+    assert "สินค้านี้ไม่เข้าเงื่อนไขสั่งซื้อแล้ว" in html
+    assert "lineCanPick" in html.split("function lineHtml", 1)[1].split("function selectAllHtml", 1)[0]
+    assert "lineCanPick" in html.split("function selectAllHtml", 1)[1].split("function applyPicked", 1)[0]
+
+    node = shutil.which("node")
+    assert node, "node is required to check auto-refresh selection state"
+    names = [
+        "haystack",
+        "validBcode",
+        "rowKey",
+        "orderableVendor",
+        "snapshotWorkState",
+        "applyWorkSnap",
+        "liveRowQualifies",
+        "restoreWorkState",
+        "lineCanPick",
+        "mergeLiveRows",
+    ]
+    extracted = "\n".join(_extract_js_function(html, name) for name in names)
+    script = f"""
+const STAMP = true;
+const REFRESH_WARN = "สินค้านี้ไม่เข้าเงื่อนไขสั่งซื้อแล้ว";
+const state = {{items: []}};
+{extracted}
+function freshWaiting(extra) {{
+  return Object.assign({{
+    iclow_id: 7, source: "iclow", bcode: "A1", descr: "bolt",
+    vendor: "V1", vendor_name: "Alpha", confirmable: true, qty: 2, ui: "PCS"
+  }}, extra || {{}});
+}}
+function freshInsight(extra) {{
+  return Object.assign({{
+    iclow_id: null, source: "insight", bcode: "B2", descr: "nut",
+    vendor: "V2", vendor_name: "Beta", confirmable: true, qty: 4, ui: "PCS"
+  }}, extra || {{}});
+}}
+
+state.items = [
+  Object.assign(freshWaiting(), {{picked: true, order_qty: 9, order_ui: "BOX", vendor: "V9", vendor_name: "Nine"}}),
+  Object.assign(freshWaiting({{iclow_id: 8, bcode: "A2"}}), {{picked: true, order_qty: 3}}),
+  Object.assign(freshInsight(), {{picked: true, order_qty: 6, order_ui: "SET", vendor: "V8", vendor_name: "Eight"}}),
+];
+const snap = snapshotWorkState();
+const liveWaiting = mergeLiveRows([
+  freshWaiting({{qty: 5, hq_qtyoh2: 1}}),
+  freshWaiting({{iclow_id: 8, bcode: "A2", qty: 3}}),
+]);
+state.items = state.items.filter(row => row.source !== "insight").concat([freshInsight({{qty: 1, confirmable: true}})]);
+const liveKeys = new Set([...liveWaiting, "ai:B2"]);
+restoreWorkState(snap, liveKeys);
+const waiting = state.items.find(row => row.iclow_id === 7);
+const second = state.items.find(row => row.iclow_id === 8);
+const insight = state.items.find(row => row.bcode === "B2");
+if(!waiting.picked || waiting.order_qty !== 9 || waiting.order_ui !== "BOX" || waiting.vendor !== "V9") {{
+  throw new Error("waiting edits lost: " + JSON.stringify(waiting));
+}}
+if(!second.picked || second.order_qty !== 3) throw new Error("select-all waiting tick lost");
+if(!insight.picked || insight.order_qty !== 6 || insight.order_ui !== "SET" || insight.vendor !== "V8") {{
+  throw new Error("insight edits lost: " + JSON.stringify(insight));
+}}
+if(waiting.qty !== 5) throw new Error("live waiting qty was not refreshed");
+
+state.items = [Object.assign(freshWaiting({{iclow_id: null, source: "catalog", bcode: "C3"}}), {{picked: false, order_qty: 2}})];
+const extraSnap = snapshotWorkState();
+mergeLiveRows([Object.assign(freshWaiting({{iclow_id: null, source: "catalog", bcode: "C3", vendor: "V1"}}), {{picked: true, order_qty: 1}})]);
+restoreWorkState(extraSnap, new Set(["ai:C3"]));
+if(state.items.length !== 1 || state.items[0].picked || state.items[0].order_qty !== 2) throw new Error("catalog extra selection was reset");
+
+state.items = [Object.assign(freshWaiting(), {{picked: true, order_qty: 4, vendor: "V1"}})];
+const goneSnap = snapshotWorkState();
+const goneLive = mergeLiveRows([]);
+restoreWorkState(goneSnap, goneLive);
+const kept = state.items.find(row => row.bcode === "A1");
+if(!kept || !kept.picked || kept.refresh_warn !== REFRESH_WARN || kept.order_qty !== 4) {{
+  throw new Error("disappeared waiting row was dropped: " + JSON.stringify(state.items));
+}}
+
+state.items = [Object.assign(freshInsight(), {{picked: true, order_qty: 6, vendor: "V2"}})];
+const aiSnap = snapshotWorkState();
+mergeLiveRows([]);
+state.items = state.items.filter(row => row.source !== "insight").concat([freshInsight({{confirmable: false, vendor: "V2", qty: 0}})]);
+restoreWorkState(aiSnap, new Set(["ai:B2"]));
+const warned = state.items.find(row => row.bcode === "B2");
+if(!warned.picked || warned.refresh_warn !== REFRESH_WARN || warned.order_qty !== 6 || !lineCanPick(warned)) {{
+  throw new Error("unqualified insight row lost its tick: " + JSON.stringify(warned));
+}}
+console.log("ok");
+"""
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    assert "ok" in proc.stdout
 
 
 def test_apply_waiting_draft_overlays_qty_and_vendor():

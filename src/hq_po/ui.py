@@ -882,6 +882,7 @@ function staleFlagLabel(row){
 function flagHtml(row){
   const parts = [];
   if(row && row.vendor_blocked) parts.push(`<div class="flag unavailable">บริษัทนี้สินค้าหมด</div>`);
+  if(row && row.refresh_warn) parts.push(`<div class="flag unavailable">${esc(row.refresh_warn)}</div>`);
   if(row && row.draft && row.draft.stale){
     parts.push(`<div class="flag draft-stale" data-draft-stale="${esc(rowKey(row))}">${esc(staleFlagLabel(row))}</div>`);
   } else if(row && row.iclow_id){
@@ -1269,6 +1270,111 @@ async function removeExtraDraft(bcode){
   renderList();
 }
 let stockWatchTimer = null;
+const REFRESH_WARN = "สินค้านี้ไม่เข้าเงื่อนไขสั่งซื้อแล้ว";
+function snapshotWorkState(){
+  const snap = new Map();
+  for(const row of state.items || []){
+    if(!row) continue;
+    const key = rowKey(row);
+    if(!key) continue;
+    snap.set(key, {
+      picked: !!row.picked,
+      order_qty: row.order_qty,
+      order_ui: row.order_ui,
+      vendor: row.vendor,
+      vendor_name: row.vendor_name,
+      order_qtymin: row.order_qtymin,
+      row,
+    });
+  }
+  return snap;
+}
+function applyWorkSnap(row, prev){
+  if(!row || !prev) return;
+  if(prev.order_qty != null && prev.order_qty !== "") row.order_qty = prev.order_qty;
+  if(prev.order_ui) row.order_ui = prev.order_ui;
+  if(prev.vendor != null && String(prev.vendor).trim()){
+    row.vendor = prev.vendor;
+    if(prev.vendor_name != null) row.vendor_name = prev.vendor_name;
+  }
+  if(prev.order_qtymin != null && prev.order_qtymin !== "") row.order_qtymin = prev.order_qtymin;
+  row.picked = !!prev.picked;
+}
+function liveRowQualifies(row){
+  return !!(row && row.confirmable && String(row.vendor || "").trim() && !row.vendor_blocked);
+}
+function restoreWorkState(snap, liveKeys){
+  if(!snap) return;
+  const live = liveKeys || new Set();
+  const seen = new Set();
+  for(const row of state.items || []){
+    if(!row) continue;
+    const key = rowKey(row);
+    if(key) seen.add(key);
+    const prev = snap.get(key);
+    if(!prev) continue;
+    const stillThere = live.has(key);
+    const liveOk = stillThere && liveRowQualifies(row);
+    applyWorkSnap(row, prev);
+    if(prev.picked && !liveOk){
+      row.refresh_warn = REFRESH_WARN;
+      row.confirmable = true;
+    } else {
+      delete row.refresh_warn;
+    }
+    haystack(row);
+  }
+  const kept = [];
+  for(const [key, prev] of snap){
+    if(!prev || !prev.picked || seen.has(key) || live.has(key)) continue;
+    const code = String((prev.row && prev.row.bcode) || "").trim();
+    const same = code ? (state.items || []).find(row => String(row.bcode || "").trim() === code) : null;
+    if(same){
+      const liveOk = live.has(rowKey(same)) && liveRowQualifies(same);
+      applyWorkSnap(same, prev);
+      same.picked = true;
+      if(!liveOk){
+        same.refresh_warn = REFRESH_WARN;
+        same.confirmable = true;
+      }
+      haystack(same);
+      continue;
+    }
+    const row = Object.assign({}, prev.row);
+    applyWorkSnap(row, prev);
+    row.picked = true;
+    row.confirmable = true;
+    row.refresh_warn = REFRESH_WARN;
+    haystack(row);
+    kept.push(row);
+  }
+  if(kept.length) state.items = (state.items || []).concat(kept);
+}
+function lineCanPick(row){
+  return orderableVendor(row) || !!(row && row.picked && STAMP && String(row.vendor || "").trim());
+}
+function captureListFocus(){
+  const el = document.activeElement;
+  if(!el || !el.getAttribute) return null;
+  const qty = el.getAttribute("data-qty");
+  if(qty) return {attr: "data-qty", key: qty, start: el.selectionStart, end: el.selectionEnd};
+  const low = el.getAttribute("data-l");
+  if(low) return {attr: "data-l", key: low, start: el.selectionStart, end: el.selectionEnd};
+  return null;
+}
+function restoreListFocus(focus){
+  if(!focus || !focus.key) return;
+  const el = document.querySelector(`input[${focus.attr}="${CSS.escape(focus.key)}"]`);
+  if(!el) return;
+  el.focus();
+  if(typeof el.setSelectionRange === "function" && focus.start != null){
+    try { el.setSelectionRange(focus.start, focus.end == null ? focus.start : focus.end); } catch (err) {}
+  }
+}
+function orderSheetOpen(){
+  const el = document.getElementById("sheet");
+  return !!(el && !el.hidden);
+}
 function mergeLiveRows(rows){
   const next = (rows || []).filter(validBcode);
   for(const row of next) haystack(row);
@@ -1278,21 +1384,35 @@ function mergeLiveRows(rows){
     const key = rowKey(row);
     return !!key && !next.some(n => rowKey(n) === key);
   });
-  state.items = next.concat(keepExtra);
+  const keepInsight = state.items.filter(row => row && row.source === "insight");
+  state.items = next.concat(keepExtra).concat(keepInsight);
+  return new Set(next.map(row => rowKey(row)).filter(Boolean));
 }
 async function softReloadStock(reason){
-  if(state.busy || state.loading) return;
+  if(state.busy || state.loading || orderSheetOpen()) return;
+  const y = window.scrollY;
+  const focus = captureListFocus();
+  const snap = snapshotWorkState();
   try {
     const res = await fetch("/hq-po/api/suggest");
     if(!res.ok) return;
     const data = await res.json();
-    mergeLiveRows(data.items || []);
+    const liveKeys = mergeLiveRows(data.items || []);
     if(state.source === "ai" || state.insightLoaded){
       state.insightLoaded = false;
-      await loadInsight(true);
-    } else {
-      renderList();
+      const insightKeys = await loadInsight(true, true);
+      if(insightKeys){
+        for(const key of insightKeys) liveKeys.add(key);
+      } else {
+        for(const row of state.items || []){
+          if(row && row.source === "insight") liveKeys.add(rowKey(row));
+        }
+      }
     }
+    restoreWorkState(snap, liveKeys);
+    renderList();
+    window.scrollTo(0, y);
+    restoreListFocus(focus);
   } catch (err) {
     // Keep the open list; next poll retries.
   }
@@ -1315,7 +1435,7 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pagehide", flushPendingDrafts);
 armStockWatch();
 function qtyCell(row){
-  if(!(row.confirmable && STAMP)){
+  if(!((row.confirmable || row.picked) && STAMP)){
     const unit = String(row.ui || "").trim();
     return `<div class="qty">${esc(qtyText(row.qty))}${unit ? `<span class="meta">${esc(unit)}</span>` : ""}</div>`;
   }
@@ -1409,7 +1529,7 @@ function stockCellHtml(row){
 }
 function lineHtml(row, mode){
   const pick = mode === "pick";
-  const check = !pick ? "" : (orderableVendor(row)
+  const check = !pick ? "" : (lineCanPick(row)
     ? `<input type="checkbox" data-key="${esc(rowKey(row))}" data-vendor="${esc(row.vendor||"")}" aria-label="เลือก ${esc(row.bcode||"")}"${row.picked ? " checked" : ""}/>`
     : `<input type="checkbox" disabled/>`);
   const tools = productTools(row);
@@ -1426,7 +1546,7 @@ function lineHtml(row, mode){
   </div>`;
 }
 function selectAllHtml(rows){
-  const selectable = (rows || []).filter(orderableVendor);
+  const selectable = (rows || []).filter(lineCanPick);
   if(!selectable.length) return "";
   const all = selectable.every(row => row.picked);
   return `<label class="select-all"><input type="checkbox" data-select-all aria-label="เลือกทั้งหมด"${all ? " checked" : ""}/>เลือกทั้งหมด</label>`;
@@ -1701,7 +1821,7 @@ function setSource(source){
   if(source === "ai") loadInsight();
   else scheduleRender("กำลังจัดรายการ…", 0);
 }
-async function loadInsight(force){
+async function loadInsight(force, deferRender){
   if(state.insightLoaded && !force){
     scheduleRender("กำลังจัดรายการ…", 0);
     return;
@@ -1723,7 +1843,8 @@ async function loadInsight(force){
     const waiting = state.items.filter(row => row.source !== "insight");
     state.items = waiting.concat(extra);
     state.insightLoaded = true;
-    renderList();
+    if(!deferRender) renderList();
+    return new Set(extra.filter(validBcode).map(row => rowKey(row)).filter(Boolean));
   } catch (err) {
   } finally {
     if(gen === insightGen){
