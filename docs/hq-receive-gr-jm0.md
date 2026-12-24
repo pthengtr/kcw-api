@@ -17,6 +17,7 @@ and VAT doc `IN6911046` (JOURMODE=0). Working bug case: 7SKW `GRDS6912/149` / KB
 | `PIDET.ISVAT` / `VAT` | **`N`** / **`0`** |
 | `PIDET.JOURMODE` | `2` |
 | Stock | Bumps `ICMAS.QTYOH2` + stamps `ICLOW` (same as normal receive) |
+| `ICMAS.ISVAT` | **Unchanged** — GR is not the tax invoice yet |
 | Overlay | `doc_type=delivery_note`; may still store inclusive `vat_mode` / expected VAT for UI |
 
 **Not** `JOURMODE=1` + `ISVAT=Y` — that prematurely claims VAT (bug on `GRDS6912/149`).
@@ -35,6 +36,7 @@ and VAT doc `IN6911046` (JOURMODE=0). Working bug case: 7SKW `GRDS6912/149` / KB
 | `PIDET.ISVAT` / `VAT` | **`Y`** / **`7`** |
 | `PIDET.QTY` | **Allocated invoice qty only** (partial OK) |
 | Stock / ICLOW | **No change** |
+| `ICMAS.ISVAT` | **`Y`** when this GR is still the latest stock purchase for that product |
 | AP | `PAID=Y`, `DUEAMT=0` — documentary for VAT BI; goods AP stays on GR |
 | Overlay | `tax_invoice_docs` + `tax_invoice_allocations` (+ optional `line_allocations`) |
 

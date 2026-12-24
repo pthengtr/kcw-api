@@ -733,6 +733,20 @@ class FakeConn:
                 if str(self.pimas.get("CANCELED") or "N").upper() != "Y":
                     return _Res([{"BILLNO": want}])
             return _Res([])
+        if "latest_billno" in sql:
+            bcode = str(params.get("bcode") or "").strip()
+            active = [
+                r for r in self.pidet
+                if str(r.get("BCODE") or "").strip() == bcode and str(r.get("CANCELED") or "N") != "Y"
+            ]
+            if not active:
+                return _Res([])
+            return _Res([{
+                "latest_billno": str(self.pimas.get("BILLNO") or "").strip(),
+                "jourmode": str(self.pimas.get("JOURMODE") or "1"),
+            }])
+        if "jm0_billno" in sql:
+            return _Res([])
         if "FROM dbo.ICMAS" in sql:
             return _Res([dict(self.icmas[params["bcode"]])])
         if "FROM dbo.APMAS" in sql:
@@ -771,7 +785,8 @@ class FakeConn:
                 self.pimas["ACCTNAME"] = params["acctname"]
             return _Res([], rowcount=1)
         if sql.startswith("UPDATE dbo.ICMAS SET") and params.get("bcode") in self.icmas:
-            self.icmas[params["bcode"]]["QTYOH2"] = params["qty"]
+            if "qty" in params:
+                self.icmas[params["bcode"]]["QTYOH2"] = params["qty"]
             if "cost" in params:
                 self.icmas[params["bcode"]]["COSTLAST"] = params["cost"]
             if "costnet" in params:
@@ -782,6 +797,8 @@ class FakeConn:
                 self.icmas[params["bcode"]]["DATELAST"] = params["datelast"]
             if "vendor" in params:
                 self.icmas[params["bcode"]]["VENDOR"] = params["vendor"]
+            if "isvat" in params:
+                self.icmas[params["bcode"]]["ISVAT"] = params["isvat"]
         return _Res([], rowcount=1)
 
     def sql(self, needle):
@@ -807,13 +824,18 @@ def _conn_for(old, iclow=None, pidet_trigger=False, **pimas_over):
         {"LINE": 10 * i, "BCODE": ln["bcode"], "QTY": ln["qty"], "CANCELED": "N"}
         for i, ln in enumerate(plan["lines"], start=1)
     ]
-    icmas = {"C3": {"QTYOH2": 1.0, "COSTLAST": 0.0}}
+    icmas = {"C3": {"QTYOH2": 1.0, "COSTLAST": 0.0, "ISVAT": "Y"}}
     for ln in plan["lines"]:
         bcode = str(ln.get("bcode") or "").strip()
         if bcode:
-            icmas[bcode] = {"QTYOH2": 10.0 if bcode == "A1" else 50.0, "COSTLAST": ln["cost"]}
-    icmas.setdefault("A1", {"QTYOH2": 10.0, "COSTLAST": 0.0})
-    icmas.setdefault("B2", {"QTYOH2": 50.0, "COSTLAST": 0.0})
+            icmas[bcode] = {
+                "QTYOH2": 10.0 if bcode == "A1" else 50.0,
+                "COSTLAST": ln["cost"],
+                "ISVAT": "Y",
+            }
+    icmas.setdefault("A1", {"QTYOH2": 10.0, "COSTLAST": 0.0, "ISVAT": "Y"})
+    icmas.setdefault("B2", {"QTYOH2": 50.0, "COSTLAST": 0.0, "ISVAT": "Y"})
+    icmas.setdefault("C3", {"QTYOH2": 1.0, "COSTLAST": 0.0, "ISVAT": "Y"})
     # Default: the confirm fully received PO line 55 (open 5) and stamped it with this BN.
     if iclow is None:
         iclow = {55: {"ID": 55, "QTY": 5.0, "RECEIVED": "Y", "CANCELED": "N", "RCVDNO": BILLNO}}
@@ -976,6 +998,19 @@ def test_amend_writes_difference_only(memory, monkeypatch):
     # PO ค้างรับ untouched
     assert not conn.sql("UPDATE dbo.ICLOW SET QTY")
     assert not conn.sql("UPDATE dbo.ICLOW SET RECEIVED")
+
+
+def test_amend_stamps_product_isvat_when_this_bill_is_latest(memory, monkeypatch):
+    """VAT bill left ICMAS.ISVAT N (pre-fix confirm). Amend while latest restamps Y."""
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    conn = _conn_for(old)
+    conn.icmas["A1"]["ISVAT"] = "N"
+    conn.icmas["B2"]["ISVAT"] = "N"
+    _wire_writer(monkeypatch, conn)
+    receive_amend.amend_vendor_receive(old, _new_receipt(old, line_total=250.0), operator="tester")
+    assert conn.icmas["A1"]["ISVAT"] == "Y"
+    assert conn.icmas["B2"]["ISVAT"] == "Y"
 
 
 def test_amend_cost_only_follows_when_bill_set_costlast(memory, monkeypatch):

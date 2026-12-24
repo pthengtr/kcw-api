@@ -28,6 +28,9 @@ PO consumption are untouched when only the vendor bill number changes:
   cost only while this bill is still the one that set ``COSTLAST``. When cost
   moves, ``ICMAS.VENDOR`` is set to this bill's account (same last-purchase
   rule as confirm).
+- ``ICMAS.ISVAT`` follows the amended bill only while this bill is still the
+  latest stock purchase. A delivery-note GR leaves the product flag until the
+  tax invoice match.
 - AP (``AFTERTAX``/``DUEAMT``) is rewritten on the same invoice, never added.
 
 Refused (nothing written): paid / pay-noted bill, posted or closed period,
@@ -74,8 +77,14 @@ from src.hq_receive.writers.receive_pimas import (
     _is_vat,
     _money,
     _pidet_ui_mtp_price,
+    gr_bill_tax_matched,
+    is_delivery_note,
+    latest_stock_purchase,
     plan_receive,
+    product_isvat_for_receipt,
     sql_error_reason,
+    stamp_icmas_isvat_for_bill,
+    write_icmas_isvat,
 )
 from src.transfer.writers._engine import (
     _fetch_icmas_row,
@@ -1131,6 +1140,36 @@ def amend_vendor_receive(
                          "new_qty": new_stock.get(bcode, 0.0), "delta": delta,
                          "qtyoh2_before": qty_now, "qtyoh2_after": qty_new}
                     )
+
+            # Product มีภาษี follows this bill only while it is still the latest stock purchase.
+            # A delivery-note GR leaves the flag until a tax invoice has matched that GR.
+            isvat_target = product_isvat_for_receipt(new_receipt, tax)
+            for bcode in sorted(set(old_stock) | set(new_stock)):
+                if float(new_stock.get(bcode) or 0) > 0:
+                    if is_delivery_note(new_receipt):
+                        if gr_bill_tax_matched(conn, effective_billno, bcode):
+                            stamp_icmas_isvat_for_bill(
+                                conn,
+                                bcode=bcode,
+                                billno=effective_billno,
+                                isvat="Y",
+                            )
+                        continue
+                    stamp_icmas_isvat_for_bill(
+                        conn,
+                        bcode=bcode,
+                        billno=effective_billno,
+                        isvat=isvat_target,
+                    )
+                    continue
+                # Line left this bill: follow the purchase that is latest now.
+                latest = latest_stock_purchase(conn, bcode)
+                if not latest:
+                    continue
+                latest_bn = str(latest.get("latest_billno") or "").strip()
+                jourmode = str(latest.get("jourmode") or "").strip()
+                if jourmode == "1" or gr_bill_tax_matched(conn, latest_bn, bcode):
+                    write_icmas_isvat(conn, bcode, "Y")
 
             # ---- ICLOW: only PO lines whose consumption changed; reverse then re-apply ----
             # After an optional BILLNO rename, RCVDNO already points at effective_billno.
