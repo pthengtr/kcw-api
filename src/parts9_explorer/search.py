@@ -576,6 +576,41 @@ def _size_exact_sql(slot: int, key: str) -> str:
     )
 
 
+# Internal BCODE is 8 digits, optional letter/digit suffix. Shorter digit
+# strings stay prefix / size searches.
+_EXACT_BCODE = re.compile(r"^[0-9]{8}[A-Za-z0-9]*$")
+
+
+def exact_bcode_candidate(raw: str) -> str | None:
+    """Return the query when it is a full internal BCODE, else None."""
+    compact = re.sub(r"\s+", "", (raw or "").strip())
+    if _EXACT_BCODE.fullmatch(compact or ""):
+        return compact
+    return None
+
+
+def _lookup_exact_bcode_row(code: str, *, site: str):
+    """Exact ICMAS BCODE row, or (None, error). Skips canceled products."""
+    site_key = (site or "hq").strip().lower()
+    try:
+        engine = get_site_engine(site_key)
+    except Exception as exc:
+        return None, _sql_fail(site_key, exc)
+    sql = text(
+        f"SELECT {PRODUCT_COLS}, 0 AS _MATCH_VIA_REMARKS FROM dbo.ICMAS "
+        "WHERE LTRIM(RTRIM(BCODE)) = :bcode "
+        "AND UPPER(LTRIM(RTRIM(COALESCE(CANCELED,'')))) <> 'Y'"
+    )
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(sql, {"bcode": code}).mappings().all()
+    except Exception as exc:
+        return None, _sql_fail(site_key, exc)
+    if not rows:
+        return None, None
+    return dict(rows[0]), None
+
+
 def search_products(
     raw: str,
     *,
@@ -596,6 +631,16 @@ def search_products(
         engine = get_site_engine(site_key)
     except Exception as exc:
         return [], _sql_fail(site_key, exc)
+    # Full BCODE: equality lookup only. A hit skips the LIKE / remarks scan.
+    if not code_size:
+        exact_code = exact_bcode_candidate(raw)
+        if exact_code:
+            row, exact_err = _lookup_exact_bcode_row(exact_code, site=site_key)
+            if exact_err:
+                return [], exact_err
+            if row:
+                products = [_serialize_product(row, site=site_key)]
+                return _enrich_with_peer_location(products, site=site_key), None
     where = ["UPPER(LTRIM(RTRIM(COALESCE(CANCELED,'')))) <> 'Y'"]
     params: dict[str, Any] = {}
     # Primary-field predicates (no REMARKS) — used to rank remarks-only hits lower.

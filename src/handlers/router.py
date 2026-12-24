@@ -1,3 +1,8 @@
+from src.handlers.product import (
+    handle_product_query_response,
+    is_retired_scan_command,
+    retired_scan_reply,
+)
 from src.handlers.sales import handle_sales_query
 from src.handlers.tar_transfer import (
     handle_tar_transfer_command,
@@ -368,13 +373,8 @@ def route_user_text(
     if is_check_request(text):
         return handle_check_response(engine, text)
 
-    # Free-text Supabase ICMAS product search / camera scan were retired (stale copy).
-    return {
-        "type": "text",
-        "text": (
-            "เลิกค้นหาสินค้าในแชทแล้วครับ (ข้อมูลสต็อกในนั้นล้าสมัย)\n"
-            "พิมพ์ ค้นหา เพื่อเปิด PARTS9\n"
-            "หรือ เช็ค <รหัส> / สินค้า <รหัส> เพื่อดูซื้อ-ขาย\n"
-            "พิมพ์ help เพื่อดูคำสั่งทั้งหมด"
-        ),
-    }
+    if is_retired_scan_command(text):
+        return retired_scan_reply()
+
+    # Free-text product search against live PARTS9 ICMAS (not the old Supabase copy).
+    return handle_product_query_response(engine, text, access=access)
