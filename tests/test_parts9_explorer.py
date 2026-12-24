@@ -520,6 +520,143 @@ def test_search_products_shop_only_filter(monkeypatch):
     assert "STATUS = 1" not in captured["sql"]
 
 
+def test_exact_bcode_candidate_requires_full_code():
+    from src.parts9_explorer.search import exact_bcode_candidate
+
+    assert exact_bcode_candidate("22010585") == "22010585"
+    assert exact_bcode_candidate(" 22010585 ") == "22010585"
+    assert exact_bcode_candidate("22010585A") == "22010585A"
+    assert exact_bcode_candidate("6207") is None
+    assert exact_bcode_candidate("1500123") is None
+    assert exact_bcode_candidate("33740-80290") is None
+
+
+def test_exact_bcode_skips_string_search(monkeypatch):
+    from src.parts9_explorer.search import search_products
+
+    calls: list[str] = []
+
+    class FakeResult:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def mappings(self):
+            return self
+
+        def all(self):
+            return self._rows
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params):
+            sql_text = str(sql)
+            calls.append(sql_text)
+            if "LTRIM(RTRIM(BCODE)) = :bcode" in sql_text and "LIKE" not in sql_text:
+                return FakeResult(
+                    [
+                        {
+                            "BCODE": "22010585",
+                            "DESCR": "ลูกปืน",
+                            "PCODE": "",
+                            "MCODE": "",
+                            "BRAND": "",
+                            "MODEL": "",
+                            "ACODE": "",
+                            "CODE1": "I",
+                            "SIZE1": "",
+                            "SIZE2": "",
+                            "SIZE3": "",
+                            "UI1": "",
+                            "UI2": "",
+                            "MTP2": None,
+                            "QTYOH2": 4,
+                            "QTYMIN": 0,
+                            "QTYGET": 0,
+                            "PRICE1": 130,
+                            "PRICE2": None,
+                            "PRICE3": None,
+                            "PRICE4": None,
+                            "PRICE5": None,
+                            "PRICEM1": None,
+                            "PRICEM2": None,
+                            "PRICEM3": None,
+                            "PRICEM4": None,
+                            "PRICEM5": None,
+                            "COSTLAST": 80,
+                            "COSTNET": 80,
+                            "VENDOR": "",
+                            "OEM": "",
+                            "LOCATION1": "A1",
+                            "LOCATION2": "",
+                            "CANCELED": "N",
+                            "REMARKS": "",
+                            "_MATCH_VIA_REMARKS": 0,
+                        }
+                    ]
+                )
+            return FakeResult([])
+
+    class FakeEngine:
+        def connect(self):
+            return FakeConn()
+
+    monkeypatch.setattr(
+        "src.parts9_explorer.search.get_site_engine",
+        lambda site: FakeEngine(),
+    )
+    monkeypatch.setattr(
+        "src.parts9_explorer.search._enrich_with_vendor_names",
+        lambda products: products,
+    )
+    hits, err = search_products("22010585", site="hq", include_skip=True)
+    assert err is None
+    assert [h["bcode"] for h in hits] == ["22010585"]
+    assert any("LTRIM(RTRIM(BCODE)) = :bcode" in sql and "LIKE" not in sql for sql in calls)
+    assert not any("LIKE" in sql for sql in calls)
+
+
+def test_exact_bcode_miss_falls_back_to_string_search(monkeypatch):
+    from src.parts9_explorer.search import search_products
+
+    captured: dict = {}
+
+    class FakeResult:
+        def mappings(self):
+            return self
+
+        def all(self):
+            return []
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params):
+            captured["sql"] = str(sql)
+            captured["params"] = dict(params)
+            return FakeResult()
+
+    class FakeEngine:
+        def connect(self):
+            return FakeConn()
+
+    monkeypatch.setattr(
+        "src.parts9_explorer.search.get_site_engine",
+        lambda site: FakeEngine(),
+    )
+    search_products("22010585", site="hq", sort="relevance")
+    assert "LIKE" in captured["sql"]
+    assert captured["params"]["bcode_any"] == "%22010585%"
+
+
 def test_serialize_product_remarks_only_when_matched_via_remarks():
     from src.parts9_explorer.search import _serialize_product
 

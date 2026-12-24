@@ -36,6 +36,10 @@ from src.bot.line_bot import (
     use_line_channel,
 )
 from src.handlers.router import route_user_text
+from src.handlers.product import (
+    handle_product_search_next_postback,
+    is_product_search_next_postback,
+)
 from src.handlers.expense_cash import (
     handle_expense_cash_postback,
     is_expense_cash_postback,
@@ -232,6 +236,12 @@ async def line_webhook(request: Request):
                     if data.startswith("kb_select:"):
                         result = handle_kb_select_postback(data)
                         reply_payload = openai_result_to_line_response(result)
+                    elif is_product_search_next_postback(data):
+                        reply_payload = handle_product_search_next_postback(
+                            engine,
+                            data,
+                            access=access,
+                        )
                     elif is_expense_cash_return_postback(data):
                         reply_payload = handle_expense_cash_return_postback(
                             engine,
