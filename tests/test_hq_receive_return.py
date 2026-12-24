@@ -308,8 +308,199 @@ def test_ui_has_return_controls():
         "/return",
         "คืนสินค้า",
         "เปิดยอดค้างรับ PO",
+        "เปลี่ยนเป็นเคลม",
+        "returnClaimDlg",
+        "/claim",
     ):
         assert needle in html
+
+
+def _saved_return(memory, *, cn_billno: str = "7KCCN6912-077", **over: Any) -> tuple[dict, dict]:
+    old = _confirmed(memory)
+    line_no = next(ln["line_no"] for ln in old["lines"] if ln["bcode"] == "6810JRLLU")
+    row = {
+        "receipt_id": old["receipt_id"],
+        "source_pimas_billno": BILLNO,
+        "cn_billno": cn_billno,
+        "vendor_acctno": "V69121840",
+        "vendor_name": "บริษัทวิภูพานิช",
+        "is_vat": True,
+        "status": "awaiting_vendor_doc",
+        "beforetax": -285.05,
+        "tax": -19.95,
+        "aftertax": -305,
+        "kind": "return",
+        "reason": "เคลม เนื่องจากรั่ว",
+        "lines": [
+            {
+                "line_no": line_no,
+                "bcode": "6810JRLLU",
+                "descr": "ลูกปืน",
+                "qty": 1,
+                "cost": 285.0467,
+                "unit_cost_4dp": 285.0467,
+                "amount": 285.05,
+                "received_qty": 1,
+                "bill_qty": 1,
+                "iclow_id": 99,
+            }
+        ],
+        "created_by": "t",
+    }
+    row.update(over)
+    return old, db.save_credit_note(row)
+
+
+def test_return_to_claim_dry_run_leaves_return(memory, monkeypatch):
+    from src.hq_receive.writers import claim_pimas as cl
+
+    monkeypatch.setattr(
+        cl,
+        "get_hq_receive_settings",
+        lambda: SimpleNamespace(write_enabled=False),
+    )
+    old, cn = _saved_return(memory)
+    out = service.convert_return_to_claim(cn["credit_note_id"], {}, actor="tester")
+    assert out["write"]["dry_run"] is True
+    assert memory.get_credit_note(cn["credit_note_id"])["status"] == "awaiting_vendor_doc"
+    detail = service.history_detail_payload(old["receipt_id"])
+    assert detail["returns"][0]["can_convert_to_claim"] is True
+    bearing = next(ln for ln in detail["lines"] if ln["bcode"] == "6810JRLLU")
+    assert bearing["returned_qty"] == 1
+    assert bearing["claimed_qty"] == 0
+
+
+def test_return_to_claim_cancels_cn_and_opens_claim(memory, monkeypatch):
+    old, cn = _saved_return(memory, cn_billno="7KCCN6912-078")
+    rid = old["receipt_id"]
+
+    def _convert(receipt, cn_billno, lines, reason, operator, vendor_acctno=""):
+        assert cn_billno == "7KCCN6912-078"
+        assert reason == "เคลม เนื่องจากรั่ว"
+        assert float(lines[0]["qty"]) == 1
+        return {
+            "status": "claimed",
+            "dry_run": False,
+            "wn_billno": "7KCWN6912-078",
+            "claim": {"kind": "claim", "is_vat": True, "lines": lines},
+            "source_pimas_billno": BILLNO,
+            "write_enabled": True,
+        }
+
+    monkeypatch.setattr(service, "convert_return_credit_to_claim", _convert)
+    out = service.convert_return_to_claim(cn["credit_note_id"], {}, actor="tester")
+    assert out["wn_billno"] == "7KCWN6912-078"
+    assert memory.get_credit_note(cn["credit_note_id"])["status"] == "canceled"
+    assert out["claim"]["status"] == "open"
+    assert out["claim"]["reason"] == "เคลม เนื่องจากรั่ว"
+    detail = service.history_detail_payload(rid)
+    assert detail["returns"] == []
+    bearing = next(ln for ln in detail["lines"] if ln["bcode"] == "6810JRLLU")
+    assert bearing["returned_qty"] == 0
+    assert bearing["claimed_qty"] == 1
+    assert bearing["claim_open_qty"] == 1
+    assert bearing["returnable_qty"] == 0
+
+
+def test_return_to_claim_refuses_vendor_doc_shortfall_and_settlement(memory):
+    old, cn = _saved_return(memory, cn_billno="7KCCN6912-079")
+    memory.complete_credit_note(
+        cn["credit_note_id"],
+        vendor_cn_no="CN-VENDOR-1",
+        vendor_cn_date="2026-12-23",
+        actor="tester",
+    )
+    with pytest.raises(HqReceiveError) as e:
+        service.convert_return_to_claim(cn["credit_note_id"], {}, actor="tester")
+    assert e.value.code == "cn_vendor_doc"
+
+    short = db.save_credit_note(
+        {
+            "receipt_id": old["receipt_id"],
+            "source_pimas_billno": BILLNO,
+            "cn_billno": "7KCCN6912-080",
+            "vendor_acctno": "V69121840",
+            "is_vat": True,
+            "status": "awaiting_vendor_doc",
+            "kind": "shortfall",
+            "lines": [{"line_no": 10, "bcode": "6810JRLLU", "qty": 1}],
+            "created_by": "t",
+        }
+    )
+    with pytest.raises(HqReceiveError) as e:
+        service.convert_return_to_claim(short["credit_note_id"], {}, actor="tester")
+    assert e.value.code == "cn_not_return"
+
+    _old2, settled = _saved_return(memory, cn_billno="7KCCN6912-081")
+    db.save_claim(
+        {
+            "receipt_id": settled["receipt_id"],
+            "source_pimas_billno": BILLNO,
+            "wn_billno": "7KCWN6912-081",
+            "vendor_acctno": "V69121840",
+            "is_vat": True,
+            "status": "closed",
+            "reason": "ชำรุด",
+            "lines": [
+                {
+                    "line_no": settled["lines"][0]["line_no"],
+                    "bcode": "6810JRLLU",
+                    "qty": 1,
+                    "qty_credited": 1,
+                }
+            ],
+            "receives": [
+                {
+                    "kind": "credit_note",
+                    "cn_billno": "7KCCN6912-081",
+                    "lines": [{"line_no": settled["lines"][0]["line_no"], "qty": 1}],
+                }
+            ],
+            "created_by": "t",
+        }
+    )
+    with pytest.raises(HqReceiveError) as e:
+        service.convert_return_to_claim(settled["credit_note_id"], {}, actor="tester")
+    assert e.value.code == "cn_claim_settlement"
+    assert db.return_cn_can_convert_to_claim(settled) is False
+
+
+def test_return_cn_cancel_guards():
+    from datetime import datetime
+
+    from src.hq_receive.writers.credit_note_pimas import (
+        assert_return_credit_note_cancelable,
+    )
+
+    base = {
+        "BILLNO": "7KCCN6912-007",
+        "BILLDATE": datetime(2026, 12, 23),
+        "BOOKNO": "5",
+        "BILLTYPE": "2",
+        "CANCELED": "N",
+        "PAID": "N",
+        "NOTENO": "",
+        "VOUCNO2": "",
+        "CASHAMT": 0,
+        "CHKAMT": 0,
+        "POSTED1": "N",
+        "POSTED2": "N",
+        "DONE": "N",
+    }
+    assert_return_credit_note_cancelable(base, cn_billno="7KCCN6912-007")
+    with pytest.raises(HqReceiveError) as e:
+        assert_return_credit_note_cancelable({**base, "PAID": "Y"}, cn_billno="7KCCN6912-007")
+    assert e.value.code == "payable_paid"
+    with pytest.raises(HqReceiveError) as e:
+        assert_return_credit_note_cancelable(
+            {**base, "NOTENO": "P6812-001"}, cn_billno="7KCCN6912-007"
+        )
+    assert e.value.code == "payable_noted"
+    with pytest.raises(HqReceiveError) as e:
+        assert_return_credit_note_cancelable(
+            {**base, "BILLNO": "CN-VENDOR"}, cn_billno="7KCCN6912-007"
+        )
+    assert e.value.code == "cn_vendor_doc"
 
 
 def test_receipt_is_vat_helpers():

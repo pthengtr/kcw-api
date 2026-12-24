@@ -648,6 +648,7 @@ def _append_credit_notes(
                     "reason": cn.get("reason"),
                     "vendor_cn_no": cn.get("vendor_cn_no"),
                     "vendor_cn_date": cn.get("vendor_cn_date"),
+                    "can_convert_to_claim": db.return_cn_can_convert_to_claim(cn),
                 },
                 "created_at": cn.get("created_at") or cn.get("updated_at"),
             }

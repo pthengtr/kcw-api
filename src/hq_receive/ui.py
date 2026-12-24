@@ -682,6 +682,25 @@ dialog h3{margin:0 0 10px;font-size:16px}
       <button type="button" id="claimCreditSubmit">ยืนยันออกใบลดหนี้</button>
     </div>
   </dialog>
+  <dialog id="returnClaimDlg" class="hist-dlg">
+    <h3 id="returnClaimTitle">เปลี่ยนคืนสินค้าเป็นเคลม</h3>
+    <div class="note">ยกเลิกใบคืนที่กดผิด แล้วเปิดบิลเคลมจำนวนเดิม · สต็อกยังตัดอยู่ · ยอดลดหนี้เจ้าหนี้ถูกยกเลิก</div>
+    <div id="returnClaimHead" class="meta" style="margin:8px 0"></div>
+    <div class="hist-wrap"><table>
+      <thead><tr>
+        <th>สินค้า</th><th class="num">จำนวน</th>
+      </tr></thead>
+      <tbody id="returnClaimLines"></tbody>
+    </table></div>
+    <label class="field" style="margin-top:10px"><span>เหตุผลการเคลม *</span>
+      <textarea id="returnClaimReason" maxlength="200" rows="2" placeholder="เช่น เคลม เนื่องจากรั่ว"></textarea>
+    </label>
+    <div id="returnClaimErr" class="err" hidden></div>
+    <div class="bar" style="margin-top:12px;justify-content:flex-end">
+      <button type="button" class="ghost" id="returnClaimCancel">ยกเลิก</button>
+      <button type="button" id="returnClaimSubmit">ยืนยันเปลี่ยนเป็นเคลม</button>
+    </div>
+  </dialog>
 </main>
 <script>
 const USER = __USER_JSON__;
@@ -948,9 +967,12 @@ function queueActionButtonsHtml(it){
   const kind = it.kind || 'other';
   const open = queueCanManage(it);
   if(kind === 'credit_note'){
+    const convert = (it.payload||{}).can_convert_to_claim
+      ? `<button type="button" class="ghost" data-cn-claim>เปลี่ยนเป็นเคลม</button>`
+      : '';
     return open
-      ? `<button type="button" class="ghost" data-cn-view>ดูรายละเอียด</button><button type="button" data-q-manage>จัดการ</button>`
-      : `<button type="button" class="ghost" data-cn-view>ดูรายละเอียด</button>`;
+      ? `<button type="button" class="ghost" data-cn-view>ดูรายละเอียด</button><button type="button" data-q-manage>จัดการ</button>${convert}`
+      : `<button type="button" class="ghost" data-cn-view>ดูรายละเอียด</button>${convert}`;
   }
   if(kind === 'claim_open'){
     const openQty = Number((it.payload||{}).open_qty||0);
@@ -1096,6 +1118,8 @@ function wireQueueRowActions(tr, expandTr, it){
   if(claimBtn) claimBtn.onclick = ()=> openClaimRecvDlg(it.id).catch(fail);
   const creditBtn = tr.querySelector('[data-claim-credit]');
   if(creditBtn) creditBtn.onclick = ()=> openClaimCreditDlg(it.id).catch(fail);
+  const cnClaimBtn = tr.querySelector('[data-cn-claim]');
+  if(cnClaimBtn) cnClaimBtn.onclick = ()=> openReturnClaimDlg(it.id).catch(fail);
   const manageBtn = tr.querySelector('[data-q-manage]');
   if(manageBtn && expandTr){
     manageBtn.onclick = ()=>{
@@ -3670,8 +3694,11 @@ function renderReturnHistory(returns, claims){
         <div class="act"><div class="bar" style="margin-top:8px">
           <button type="button" data-cn-view>ดูรายละเอียด</button>
           <button type="button" data-cn-print>พิมพ์เอกสาร</button>
+          ${cn.can_convert_to_claim ? '<button type="button" class="ghost" data-cn-claim>เปลี่ยนเป็นเคลม</button>' : ''}
         </div></div></div>`;
       wireCnViewPrint(row, cn.credit_note_id);
+      const cnClaimBtn = row.querySelector('[data-cn-claim]');
+      if(cnClaimBtn) cnClaimBtn.onclick = ()=> openReturnClaimDlg(cn.credit_note_id).catch(e=> showBanner(e.message||String(e), true));
       list.appendChild(row);
     });
     box.appendChild(wrap);
@@ -3954,6 +3981,68 @@ async function submitClaimCredit(){
     err.textContent = e.message || String(e);
     err.hidden = false;
     el('claimCreditSubmit').disabled = false;
+  }
+}
+let returnClaimState = { id: null };
+function resetReturnClaimDlg(){
+  returnClaimState = { id: null };
+  el('returnClaimErr').hidden = true;
+  el('returnClaimErr').textContent = '';
+  el('returnClaimSubmit').disabled = false;
+  el('returnClaimLines').innerHTML = '';
+  el('returnClaimReason').value = '';
+}
+async function openReturnClaimDlg(creditNoteId){
+  resetReturnClaimDlg();
+  const data = await api('/credit-notes/' + encodeURIComponent(creditNoteId));
+  const cn = data.credit_note || {};
+  if(String(cn.kind||'') !== 'return' || String(cn.vendor_cn_no||'').trim() || String(cn.status||'') === 'canceled'){
+    throw new Error('ใบนี้เปลี่ยนเป็นเคลมไม่ได้');
+  }
+  returnClaimState = { id: creditNoteId };
+  el('returnClaimTitle').textContent = 'เปลี่ยนคืนสินค้าเป็นเคลม · ' + (cn.cn_billno || '');
+  el('returnClaimHead').textContent = queueBits([
+    cn.source_pimas_billno ? ('บิลซื้อ ' + cn.source_pimas_billno) : '',
+    cn.vendor_name || cn.vendor_acctno || '',
+    cn.reason || '',
+  ]);
+  el('returnClaimReason').value = cn.reason || '';
+  const body = el('returnClaimLines');
+  body.innerHTML = '';
+  (cn.lines||[]).forEach(ln => {
+    if(!ln || !ln.bcode || !(Number(ln.qty||0) > 0)) return;
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td><strong>${esc(ln.bcode||'')}</strong><div class="meta">${esc(ln.descr||'')}</div></td>
+      <td class="num">${histQty(ln.qty)}</td>`;
+    body.appendChild(tr);
+  });
+  if(!body.children.length) body.innerHTML = '<tr><td colspan="2" class="meta">ไม่มีรายการ</td></tr>';
+  el('returnClaimDlg').showModal();
+}
+async function submitReturnClaim(){
+  const err = el('returnClaimErr');
+  err.hidden = true;
+  const reason = String(el('returnClaimReason').value||'').trim();
+  if(!reason){ err.textContent = 'กรอกเหตุผลการเคลม'; err.hidden = false; return; }
+  if(!returnClaimState.id){ err.textContent = 'ไม่พบใบลดหนี้'; err.hidden = false; return; }
+  el('returnClaimSubmit').disabled = true;
+  try{
+    const data = await api('/credit-notes/' + encodeURIComponent(returnClaimState.id) + '/claim', {
+      method:'POST',
+      body: JSON.stringify({ reason }),
+    });
+    const warn = (data.warnings||[]).join(' · ');
+    const wn = data.wn_billno || ((data.claim||{}).wn_billno) || '';
+    showBanner((wn ? ('เปลี่ยนเป็นเคลม · ' + wn) : 'เปลี่ยนเป็นเคลมแล้ว') + (warn ? ' · ' + warn : ''));
+    el('returnClaimDlg').close();
+    if(el('historyDlg').open) el('historyDlg').close();
+    await loadQueue().catch(()=>{});
+    await loadHistory().catch(()=>{});
+    await loadStatusBar().catch(()=>{});
+  }catch(e){
+    err.textContent = e.message || String(e);
+    err.hidden = false;
+    el('returnClaimSubmit').disabled = false;
   }
 }
 
@@ -4308,6 +4397,9 @@ el('claimRecvDlg').addEventListener('close', ()=> resetClaimRecvDlg());
 el('claimCreditCancel').onclick = ()=> el('claimCreditDlg').close();
 el('claimCreditSubmit').onclick = ()=> submitClaimCredit().catch(e=> showBanner(e.message||String(e), true));
 el('claimCreditDlg').addEventListener('close', ()=> resetClaimCreditDlg());
+el('returnClaimCancel').onclick = ()=> el('returnClaimDlg').close();
+el('returnClaimSubmit').onclick = ()=> submitReturnClaim().catch(e=> showBanner(e.message||String(e), true));
+el('returnClaimDlg').addEventListener('close', ()=> resetReturnClaimDlg());
 el('cnDocClose').onclick = ()=> closeCnDocModal();
 el('cnDocDlg').addEventListener('close', ()=>{ el('cnDocFrame').src = 'about:blank'; cnDocState = { id: null, kind: 'credit_note' }; });
 el('cnDocPrint').onclick = ()=>{

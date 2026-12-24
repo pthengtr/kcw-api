@@ -445,6 +445,84 @@ def post_goods_claim(
     }
 
 
+def convert_return_credit_to_claim(
+    receipt: dict[str, Any],
+    *,
+    cn_billno: str,
+    lines: list[dict[str, Any]],
+    reason: str,
+    operator: str,
+    vendor_acctno: str = "",
+) -> dict[str, Any]:
+    """Cancel a mistaken return CN, then post the claim in the same transaction.
+
+    Cancel restores the stock the return cut. The new KCWN cuts it again, so
+    on-hand stays where it was and AP credit from the return is removed.
+    """
+    from src.hq_receive.writers.credit_note_pimas import cancel_return_credit_note
+
+    source = str(receipt.get("pimas_billno") or receipt.get("kcw_billno") or "").strip()
+    if not source or source.startswith("("):
+        raise HqReceiveError("missing_bn", "บิลนี้ยังไม่มีเลข BN ในระบบเก่า — เปลี่ยนเป็นเคลมไม่ได้")
+    plan = plan_goods_claim(
+        receipt, source_billno=source, lines=lines, reason=reason
+    )
+    settings = get_hq_receive_settings()
+    if not settings.write_enabled:
+        return {
+            "status": "dry_run",
+            "dry_run": True,
+            "wn_billno": (plan.get("prefix") or "") + "…",
+            "claim": plan,
+            "cn_billno": cn_billno,
+            "source_pimas_billno": source,
+            "write_enabled": False,
+        }
+
+    now = datetime.now()
+    billtime = now.strftime("%H:%M")
+    engine = writer_engine_for_branch("hq")
+    acct = str(vendor_acctno or receipt.get("vendor_acctno") or "").strip()
+    try:
+        with engine.begin() as conn:
+            cancel_return_credit_note(
+                conn,
+                cn_billno=cn_billno,
+                vendor_acctno=acct,
+                lines=lines,
+                source_billno=source,
+            )
+            wn_billno = insert_zero_money_stock_bill(
+                conn,
+                plan,
+                operator=operator,
+                billdate=now,
+                billtime=billtime,
+                allocate_billno=next_wn_billno,
+            )
+    except HqReceiveError:
+        raise
+    except (ProgrammingError, DBAPIError) as exc:
+        from src.hq_receive.writers.receive_pimas import friendly_sql_error
+
+        hint = transfer_write_permission_hint(exc, branch="hq", tables="PIMAS/PIDET/ICMAS/ICLOW")
+        if hint:
+            raise HqReceiveError("permission_denied", hint) from exc
+        logger.exception("HQ return-to-claim PIMAS write failed (rolled back)")
+        raise HqReceiveError("sql_error", friendly_sql_error(exc)) from exc
+
+    plan = {**plan, "wn_billno": wn_billno}
+    return {
+        "status": "claimed",
+        "dry_run": False,
+        "wn_billno": wn_billno,
+        "claim": plan,
+        "cn_billno": cn_billno,
+        "source_pimas_billno": source,
+        "write_enabled": True,
+    }
+
+
 def post_claim_receive(
     claim: dict[str, Any],
     *,

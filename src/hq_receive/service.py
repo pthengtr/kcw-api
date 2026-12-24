@@ -37,7 +37,11 @@ from src.hq_receive.rules import (
     qty_tolerance,
     totals_mismatch,
 )
-from src.hq_receive.writers.claim_pimas import post_claim_receive, post_goods_claim
+from src.hq_receive.writers.claim_pimas import (
+    convert_return_credit_to_claim,
+    post_claim_receive,
+    post_goods_claim,
+)
 from src.hq_receive.writers.credit_note_pimas import (
     post_claim_credit_note,
     post_goods_return,
@@ -548,11 +552,13 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
     returned = db.returned_qty_by_line(rid)
     claimed = db.claimed_qty_by_line(rid)
     claim_open = db.claim_open_qty_by_line(rid)
-    returns = [
-        cn
-        for cn in db.list_credit_notes(receipt_id=rid, kind="return", limit=50)
-        if str(cn.get("status") or "") != "canceled"
-    ]
+    returns = []
+    for cn in db.list_credit_notes(receipt_id=rid, kind="return", limit=50):
+        if str(cn.get("status") or "") == "canceled":
+            continue
+        row = dict(cn)
+        row["can_convert_to_claim"] = db.return_cn_can_convert_to_claim(row)
+        returns.append(row)
     claims = [
         c
         for c in db.list_claims(receipt_id=rid, limit=50)
@@ -1802,6 +1808,191 @@ def credit_claim_goods(
         "returns": detail["returns"],
         "claims": detail["claims"],
         "write": result,
+        "write_enabled": get_hq_receive_settings().write_enabled,
+        "warnings": warnings,
+    }
+
+
+def _claim_lines_from_return(
+    receipt: dict[str, Any], cn: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Build claim lines from a mistaken return. Availability still counts the CN."""
+    by_receipt: dict[int, dict[str, Any]] = {}
+    for ln in receipt.get("lines") or []:
+        try:
+            no = int(ln.get("line_no") or 0)
+        except (TypeError, ValueError):
+            no = 0
+        if no > 0:
+            by_receipt[no] = ln
+    out: list[dict[str, Any]] = []
+    for ln in cn.get("lines") or []:
+        try:
+            line_no = int(ln.get("line_no") or 0)
+        except (TypeError, ValueError):
+            line_no = 0
+        qty = float(ln.get("qty") or 0)
+        bcode = str(ln.get("bcode") or "").strip()
+        if line_no <= 0 or qty <= qty_tolerance() or not bcode:
+            continue
+        purchase = by_receipt.get(line_no) or {}
+        if purchase and str(purchase.get("bcode") or "").strip() not in ("", bcode):
+            raise HqReceiveError(
+                "cn_line",
+                f"รายการใบลดหนี้ {bcode} ไม่ตรงกับบิลซื้อ",
+            )
+        cost = float(
+            ln.get("unit_cost_4dp")
+            if ln.get("unit_cost_4dp") is not None
+            else (
+                ln.get("cost")
+                if ln.get("cost") is not None
+                else (purchase.get("unit_cost_4dp") or purchase.get("cost") or 0)
+            )
+        )
+        out.append(
+            {
+                "line_no": line_no,
+                "bcode": bcode,
+                "descr": ln.get("descr") or purchase.get("descr"),
+                "ui": ln.get("ui") or purchase.get("ui"),
+                "mtp": ln.get("mtp") if ln.get("mtp") is not None else purchase.get("mtp"),
+                "qty": qty,
+                "qty_claimed": qty,
+                "qty_received": 0.0,
+                "cost": cost,
+                "unit_cost": cost,
+                "iclow_id": ln.get("iclow_id") or purchase.get("iclow_id"),
+                "received_qty": purchase.get("received_qty") or ln.get("received_qty"),
+                "bill_qty": purchase.get("bill_qty") or ln.get("bill_qty"),
+            }
+        )
+    if not out:
+        raise HqReceiveError("cn_empty", "ใบลดหนี้นี้ไม่มีรายการที่จะเปลี่ยนเป็นเคลม")
+    return out
+
+
+def convert_return_to_claim(
+    credit_note_id: str, body: dict[str, Any], *, actor: str
+) -> dict[str, Any]:
+    """Turn a mistaken goods return into a claim. Stock stays cut; AP credit is removed.
+
+    Allowed only while the return is unpaid, not on a pay note, and the vendor
+    credit-note number is still blank. The KCCN is canceled first so QTYOH2
+    comes back, then a KCWN cuts the same qty again.
+    """
+    cn = db.get_credit_note(credit_note_id)
+    if str(cn.get("kind") or "").strip().lower() != "return":
+        raise HqReceiveError(
+            "cn_not_return",
+            "เปลี่ยนเป็นเคลมได้เฉพาะใบคืนสินค้า — ใบลดหนี้ของขาดทำไม่ได้",
+        )
+    if str(cn.get("status") or "") == "canceled":
+        raise HqReceiveError("cn_canceled", "ใบลดหนี้นี้ยกเลิกแล้ว")
+    if str(cn.get("vendor_cn_no") or "").strip():
+        raise HqReceiveError(
+            "cn_vendor_doc",
+            "กรอกเลขใบลดหนี้เจ้าหนี้แล้ว — เปลี่ยนเป็นเคลมไม่ได้",
+        )
+    if db.credit_note_settles_claim(cn):
+        raise HqReceiveError(
+            "cn_claim_settlement",
+            "ใบลดหนี้นี้ปิดเคลมโดยไม่ตัดสต็อก — เปลี่ยนกลับเป็นเคลมไม่ได้",
+        )
+    rid = str(cn.get("receipt_id") or "").strip()
+    if not rid:
+        raise HqReceiveError("missing_receipt", "ใบลดหนี้นี้ยังไม่ผูกบิลซื้อ")
+    receipt = db.get_receipt(rid)
+    if db.is_claim_receive_receipt(receipt):
+        raise HqReceiveError(
+            "claim_receive_locked",
+            "บิลรับของเคลมเปลี่ยนเป็นเคลมจากใบคืนไม่ได้",
+        )
+    if str(receipt.get("status") or "") != "confirmed":
+        raise HqReceiveError("not_confirmed", "เปลี่ยนเป็นเคลมได้เมื่อบิลซื้อยืนยันรับเข้าแล้ว")
+    reason = str(body.get("reason") or cn.get("reason") or "").strip()
+    if not reason:
+        raise HqReceiveError("claim_reason", "กรอกเหตุผลการเคลม")
+    lines = _claim_lines_from_return(receipt, cn)
+    cn_billno = str(cn.get("cn_billno") or "").strip()
+    result = convert_return_credit_to_claim(
+        receipt,
+        cn_billno=cn_billno,
+        lines=lines,
+        reason=reason,
+        operator=actor,
+        vendor_acctno=str(cn.get("vendor_acctno") or receipt.get("vendor_acctno") or ""),
+    )
+    claim_row = None
+    warnings: list[str] = []
+    claim_meta = result.get("claim") or {}
+    wn_billno = result.get("wn_billno") or claim_meta.get("wn_billno")
+    if claim_meta and wn_billno and not result.get("dry_run"):
+        try:
+            db.cancel_credit_note(credit_note_id, actor=actor)
+        except Exception:
+            logger.critical(
+                "PARTS9 return %s canceled and claim %s posted, but overlay CN was not canceled",
+                cn_billno,
+                wn_billno,
+            )
+            raise HqReceiveError(
+                "cn_convert_overlay_failed",
+                f"ยกเลิกใบคืน {cn_billno} และสร้างเคลม {wn_billno} ในระบบเก่าแล้ว แต่บันทึกสถานะไม่สำเร็จ — ห้ามกดซ้ำ ให้แจ้งไอที",
+            )
+        try:
+            claim_row = db.save_claim(
+                {
+                    "receipt_id": rid,
+                    "source_pimas_billno": str(
+                        result.get("source_pimas_billno")
+                        or receipt.get("pimas_billno")
+                        or cn.get("source_pimas_billno")
+                        or ""
+                    ),
+                    "wn_billno": str(wn_billno),
+                    "vendor_acctno": receipt.get("vendor_acctno") or cn.get("vendor_acctno"),
+                    "vendor_name": receipt.get("vendor_name") or cn.get("vendor_name"),
+                    "is_vat": bool(claim_meta.get("is_vat")),
+                    "status": "open",
+                    "reason": reason,
+                    "lines": lines,
+                    "created_by": actor,
+                }
+            )
+        except Exception:
+            logger.critical(
+                "PARTS9 claim %s posted after canceling %s but overlay claim was not saved",
+                wn_billno,
+                cn_billno,
+            )
+            raise HqReceiveError(
+                "cn_convert_claim_failed",
+                f"ยกเลิกใบคืน {cn_billno} และสร้างเคลม {wn_billno} แล้ว แต่บันทึกเคลมไม่สำเร็จ — ห้ามกดซ้ำ ให้แจ้งไอที",
+            )
+        warnings.append(
+            f"เปลี่ยนใบคืน {cn_billno} เป็นเคลม {wn_billno} — สต็อกยังตัดอยู่ และยกเลิกยอดลดหนี้แล้ว"
+        )
+    elif result.get("dry_run"):
+        warnings.append(
+            "Dry-run: จะยกเลิกใบคืน "
+            + cn_billno
+            + " แล้วสร้างบิลเคลม "
+            + str((claim_meta.get("prefix") or "") + "…")
+        )
+    detail = history_detail_payload(rid)
+    return {
+        "receipt": detail["receipt"],
+        "lines": detail["lines"],
+        "returns": detail["returns"],
+        "claims": detail["claims"],
+        "credit_note": db.get_credit_note(credit_note_id) if not result.get("dry_run") else cn,
+        "claim": claim_row or claim_meta,
+        "cn_billno": cn_billno,
+        "wn_billno": wn_billno,
+        "write": result,
+        "can_return": detail["can_return"],
+        "can_claim": detail["can_claim"],
         "write_enabled": get_hq_receive_settings().write_enabled,
         "warnings": warnings,
     }

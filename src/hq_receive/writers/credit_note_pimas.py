@@ -809,3 +809,222 @@ def stamp_vendor_dn_doc(
         duplicate_code="duplicate_vendor_dn",
         rename_failed_code="dn_rename_failed",
     )
+
+
+def _cn_flag(value: Any) -> str:
+    return str(value or "").strip().upper()
+
+
+def _lock_return_credit_note(
+    conn,
+    *,
+    cn_billno: str,
+    vendor_acctno: str,
+) -> dict[str, Any]:
+    """Lock the PARTS9 KCCN/7KCCN that still uses the internal bill number."""
+    internal = str(cn_billno or "").strip()
+    acct = str(vendor_acctno or "").strip()
+    if not internal:
+        raise HqReceiveError("missing_cn", "ไม่พบเลขใบลดหนี้")
+    params: dict[str, Any] = {"b": internal}
+    acct_sql = ""
+    if acct:
+        acct_sql = " AND LTRIM(RTRIM(ACCTNO)) = :a"
+        params["a"] = acct
+    row = conn.execute(
+        text(
+            f"""
+            SELECT TOP 1
+              LTRIM(RTRIM(BILLNO)) AS BILLNO,
+              BILLDATE,
+              LTRIM(RTRIM(COALESCE(ACCTNO,''))) AS ACCTNO,
+              LTRIM(RTRIM(COALESCE(NOTENO,''))) AS NOTENO,
+              LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(PAID,'')))) AS PAID,
+              LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(VOUCNO2,'')))) AS VOUCNO2,
+              CONVERT(float, COALESCE(CASHAMT,0)) AS CASHAMT,
+              CONVERT(float, COALESCE(CHKAMT,0)) AS CHKAMT,
+              LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) AS CANCELED,
+              LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(POSTED1,'')))) AS POSTED1,
+              LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(POSTED2,'')))) AS POSTED2,
+              LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(DONE,'')))) AS DONE,
+              LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BOOKNO,'')))) AS BOOKNO,
+              LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) AS BILLTYPE
+            FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
+            WHERE LTRIM(RTRIM(BILLNO)) = :b
+            {acct_sql}
+            """
+        ),
+        params,
+    ).mappings().first()
+    if not row:
+        raise HqReceiveError(
+            "cn_not_found",
+            f"ไม่พบใบลดหนี้ {internal} ใน PARTS9 หรือเลขบิลถูกเปลี่ยนเป็นเลขเจ้าหนี้แล้ว",
+        )
+    return dict(row)
+
+
+def assert_return_credit_note_cancelable(row: dict[str, Any], *, cn_billno: str) -> None:
+    """Refuse cancel when the mistaken return is paid, noted, posted, or renamed."""
+    from src.hq_receive.writers.receive_amend import assert_not_period_locked
+
+    if _cn_flag(row.get("CANCELED")) == "Y":
+        raise HqReceiveError("cn_canceled", "ใบลดหนี้นี้ถูกยกเลิกในระบบเก่าแล้ว")
+    if str(row.get("BOOKNO") or "").strip() != BOOKNO or str(row.get("BILLTYPE") or "").strip() != BILLTYPE:
+        raise HqReceiveError("cn_shape", "เอกสารนี้ไม่ใช่ใบลดหนี้ซื้อ — เปลี่ยนเป็นเคลมไม่ได้")
+    if str(row.get("BILLNO") or "").strip().upper() != str(cn_billno or "").strip().upper():
+        raise HqReceiveError(
+            "cn_vendor_doc",
+            "ใบลดหนี้นี้มีเลขเจ้าหนี้แล้ว — เปลี่ยนเป็นเคลมไม่ได้",
+        )
+    if (
+        _cn_flag(row.get("PAID")) == "Y"
+        or str(row.get("VOUCNO2") or "").strip()
+        or float(row.get("CASHAMT") or 0) > 0
+        or float(row.get("CHKAMT") or 0) > 0
+    ):
+        raise HqReceiveError(
+            "payable_paid",
+            "ใบลดหนี้นี้ชำระเจ้าหนี้แล้ว — เปลี่ยนเป็นเคลมไม่ได้",
+        )
+    if str(row.get("NOTENO") or "").strip():
+        raise HqReceiveError(
+            "payable_noted",
+            f"ใบลดหนี้นี้ถูกผูกกับใบวางบิล/ใบชำระ ({row.get('NOTENO')}) แล้ว — เปลี่ยนเป็นเคลมไม่ได้",
+        )
+    if any(_cn_flag(row.get(k)) == "Y" for k in ("POSTED1", "POSTED2", "DONE")):
+        raise HqReceiveError(
+            "period_closed",
+            "ใบลดหนี้นี้ผ่านรายการบัญชี/ปิดงวดในระบบเก่าแล้ว — เปลี่ยนเป็นเคลมไม่ได้",
+        )
+    assert_not_period_locked(row.get("BILLDATE"))
+
+
+def cancel_return_credit_note(
+    conn,
+    *,
+    cn_billno: str,
+    vendor_acctno: str,
+    lines: list[dict[str, Any]] | None = None,
+    source_billno: str = "",
+) -> dict[str, Any]:
+    """Soft-cancel a mistaken return CN so the QTYOH2 trigger restores stock.
+
+    Header and PIDET lines are marked ``CANCELED='Y'``. The trigger recomputes
+    ``ICMAS.QTYOH2`` from remaining active PIDET rows; this function does not
+    add the quantity back itself.
+    """
+    row = _lock_return_credit_note(
+        conn, cn_billno=cn_billno, vendor_acctno=vendor_acctno
+    )
+    assert_return_credit_note_cancelable(row, cn_billno=cn_billno)
+    billno = str(row.get("BILLNO") or "").strip()
+    acct = str(row.get("ACCTNO") or "").strip()
+    pidet = conn.execute(
+        text(
+            """
+            SELECT CONVERT(int, LINE) AS LINE,
+                   LTRIM(RTRIM(COALESCE(BCODE,''))) AS BCODE,
+                   CONVERT(float, QTY) AS QTY,
+                   LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) AS CANCELED
+            FROM dbo.PIDET WITH (UPDLOCK, HOLDLOCK)
+            WHERE LTRIM(RTRIM(BILLNO)) = :b
+              AND LTRIM(RTRIM(COALESCE(ACCTNO,''))) = :a
+            """
+        ),
+        {"b": billno, "a": acct[:10]},
+    ).mappings().all()
+    stock_lines = [
+        ln
+        for ln in pidet or ()
+        if str(ln.get("BCODE") or "").strip() and _cn_flag(ln.get("CANCELED")) != "Y"
+    ]
+    if not stock_lines:
+        raise HqReceiveError("cn_empty", f"ใบลดหนี้ {billno} ไม่มีรายการสินค้า")
+    if all(abs(float(ln.get("QTY") or 0)) <= qty_tolerance() for ln in stock_lines):
+        raise HqReceiveError(
+            "cn_claim_settlement",
+            "ใบลดหนี้นี้ปิดเคลมโดยไม่ตัดสต็อก — เปลี่ยนกลับเป็นเคลมไม่ได้",
+        )
+    _assert_return_po_not_reopened(
+        conn,
+        lines=lines or [],
+        source_billno=source_billno,
+    )
+    det = conn.execute(
+        text(
+            """
+            UPDATE dbo.PIDET
+            SET CANCELED = 'Y'
+            WHERE LTRIM(RTRIM(BILLNO)) = :b
+              AND LTRIM(RTRIM(COALESCE(ACCTNO,''))) = :a
+              AND UPPER(LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,''))))) <> 'Y'
+            """
+        ),
+        {"b": billno, "a": acct[:10]},
+    )
+    if int(det.rowcount or 0) < 1:
+        raise HqReceiveError("cn_cancel_failed", f"ยกเลิกรายการใบลดหนี้ {billno} ไม่สำเร็จ")
+    head = conn.execute(
+        text(
+            """
+            UPDATE dbo.PIMAS
+            SET CANCELED = 'Y'
+            WHERE LTRIM(RTRIM(BILLNO)) = :b
+              AND LTRIM(RTRIM(ACCTNO)) = :a
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BOOKNO,'')))) = :book
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :btype
+              AND UPPER(LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,''))))) <> 'Y'
+            """
+        ),
+        {"b": billno, "a": acct, "book": BOOKNO, "btype": BILLTYPE},
+    )
+    if int(head.rowcount or 0) != 1:
+        raise HqReceiveError("cn_cancel_failed", f"ยกเลิกใบลดหนี้ {billno} ไม่สำเร็จ")
+    return row
+
+
+def _assert_return_po_not_reopened(
+    conn,
+    *,
+    lines: list[dict[str, Any]],
+    source_billno: str,
+) -> None:
+    """Refuse when this return reopened a PO line that the receipt had closed."""
+    source = str(source_billno or "").strip()
+    for ln in lines or []:
+        iclow_id = ln.get("iclow_id")
+        if not iclow_id:
+            continue
+        try:
+            received = float(ln.get("received_qty") or ln.get("qty") or 0)
+            bill = float(ln.get("bill_qty") or received or 0)
+        except (TypeError, ValueError):
+            continue
+        # Partial receives leave ICLOW open on purpose. A closed PO that is
+        # open again after a full receive means the return reopened ค้างรับ.
+        if bill > 0 and received + qty_tolerance() < bill:
+            continue
+        row = conn.execute(
+            text(
+                """
+                SELECT LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(RECEIVED,'')))) AS RECEIVED,
+                       LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(RCVDNO,'')))) AS RCVDNO,
+                       LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) AS CANCELED
+                FROM dbo.ICLOW WITH (UPDLOCK, HOLDLOCK)
+                WHERE CONVERT(bigint, ID) = :id
+                """
+            ),
+            {"id": int(iclow_id)},
+        ).mappings().first()
+        if not row or _cn_flag(row.get("CANCELED")) == "Y":
+            continue
+        if _cn_flag(row.get("RECEIVED")) == "Y":
+            continue
+        rcvdno = str(row.get("RCVDNO") or "").strip()
+        if rcvdno and source and rcvdno != rcvdno_for_billno(source):
+            continue
+        raise HqReceiveError(
+            "cn_po_reopened",
+            "ใบคืนนี้เปิดยอดค้างรับ PO แล้ว — เปลี่ยนเป็นเคลมไม่ได้",
+        )

@@ -62,6 +62,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 | Return after confirm | History → bill detail → **คืน / เคลม** → **คืน**: pick lines/qty + reason; creates a new `KCCN`/`7KCCN` referencing the original BN (bill unchanged), cuts `QTYOH2`, and surfaces VAT docs in **รอจัดการ**. Optional **เปิดยอดค้างรับ PO** (default off). Multiple returns per BN are allowed; qty cannot exceed received − returned − claimed. |
 | Claim after confirm | Same dialog → **เคลม**: posts `KCWN`/`7KCWN` (`BILLTYPE=2`, `BOOKNO=3`, header amounts 0, `PIDET.PRICE` from overlay purchase cost), opens a claim in **รอจัดการ → รอรับเคลม**. **รับของเคลม** posts `KCDN` (`BOOKNO=6`) / `7KCDN` (`BOOKNO=3`) (`BILLTYPE=3`, zero AP, same SKU, same unit cost) and creates a confirmed overlay receipt (`doc_type=claim_receive`) for **that round's qty** so barcode print + putaway reuse the normal HQ queues (print/reprint never re-posts stock or claim outstanding). Pre-feature receives (no `receipt_id`) get an overlay on demand via **พิมพ์บาร์โค้ด** / `POST …/ensure-barcode` (no stock/claim re-post). Staff then fill the vendor DN in **รอจัดการ → รอเลข DN** (or History): renames PARTS9 `BILLNO` only, keeps internal id in `REMARKS`, never writes `NOTENO`. Apply `20261216100000_hq_receive_claims.sql` before enabling. |
 | Claim → credit note | Open claim → **เปลี่ยนเป็นคืนสินค้า** when the vendor issues ใบลดหนี้ instead of replacement. Posts `KCCN`/`7KCCN` priced from the purchase line, keeps the existing `KCWN` stock-out, and writes PIDET qty `0` so `QTYOH2` is not cut again. Overlay `claim_lines.qty_credited` closes the remaining claim qty. VAT docs wait in **รอจัดการ**. Apply `20261223160000_hq_receive_claim_credit.sql` first. |
+| Return → claim | Mistaken goods return → **เปลี่ยนเป็นเคลม** while the CN is unpaid, not on a pay note, and the vendor CN number is blank. Soft-cancels the `KCCN`/`7KCCN` (QTYOH2 trigger restores the return cut, AP credit removed) and posts `KCWN`/`7KCWN` for the same lines, so on-hand stays put. Refused for shortfall CNs, claim-settlement CNs (PIDET qty 0), and returns that reopened a fully received PO line. |
 
 ## API
 
@@ -86,6 +87,7 @@ See also `src/hq_receive/rules.py` (`RULES_SUMMARY`) and `src/hq_receive/calc.py
 - `GET /api/credit-notes/{id}` — lazy CN detail for รอจัดการ (read-only)
 - `GET /print/credit-note/{id}` — KCCN/7KCCN print HTML (CNTAD-like, creditor side; no bill/status/stock/AP side effects)
 - `POST /api/credit-notes/{id}/vendor-doc`
+- `POST /api/credit-notes/{id}/claim` — mistaken return → claim (`reason` optional, defaults to the return reason). Cancels the unpaid `KCCN`/`7KCCN` and posts `KCWN`/`7KCWN`.
 - `GET /api/claims?status=open|partial|closed|` — open claims (default `open` includes partial)
 - `GET /api/claims/{id}` · `POST /api/claims/{id}/receive` — mark replacement received (`lines[{line_no,qty}]`, same SKU → `KCDN`/`7KCDN`)
 - `POST /api/claims/{id}/credit-note` — settle open claim qty with `KCCN`/`7KCCN` (`lines[{line_no,qty}]`, `reason`); does not cut stock again. Apply `docs/sql/hq_receive_claim_credit.sql` first.

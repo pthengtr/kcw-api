@@ -1235,6 +1235,81 @@ def get_credit_note(credit_note_id: str) -> dict[str, Any]:
     return row
 
 
+def credit_note_settles_claim(cn: dict[str, Any]) -> bool:
+    """True when this CN closed a claim without a second stock cut."""
+    cn_billno = str(cn.get("cn_billno") or "").strip()
+    rid = str(cn.get("receipt_id") or "").strip()
+    if not cn_billno or not rid:
+        return False
+    for claim in list_claims(receipt_id=rid, limit=200):
+        for rec in claim.get("receives") or []:
+            if not isinstance(rec, dict):
+                continue
+            if str(rec.get("kind") or "") != "credit_note":
+                continue
+            if str(rec.get("cn_billno") or "").strip() == cn_billno:
+                return True
+    return False
+
+
+def return_cn_can_convert_to_claim(cn: dict[str, Any]) -> bool:
+    """Overlay gate for เปลี่ยนเป็นเคลม. PARTS9 paid/period checks run on submit."""
+    if str(cn.get("kind") or "").strip().lower() != "return":
+        return False
+    if str(cn.get("status") or "").strip().lower() == "canceled":
+        return False
+    if str(cn.get("vendor_cn_no") or "").strip():
+        return False
+    if not str(cn.get("receipt_id") or "").strip():
+        return False
+    if not (cn.get("lines") or []):
+        return False
+    if credit_note_settles_claim(cn):
+        return False
+    return True
+
+
+def cancel_credit_note(credit_note_id: str, *, actor: str) -> dict[str, Any]:
+    """Mark an overlay credit note canceled. Does not touch PARTS9."""
+    row = get_credit_note(credit_note_id)
+    if str(row.get("status") or "") == "canceled":
+        raise HqReceiveError("cn_canceled", "ใบลดหนี้นี้ยกเลิกแล้ว")
+    patch = {
+        "status": "canceled",
+        "updated_by": actor,
+        "updated_at": _now(),
+    }
+    row.update(patch)
+    _MEMORY_CREDIT_NOTES[str(row["credit_note_id"])] = row
+    if row.get("_storage") == "memory" or _use_memory():
+        out = dict(row)
+        out["_storage"] = "memory"
+        return out
+    try:
+        client = get_hq_receive_supabase_client()
+        updated = _first(
+            _table(client, "credit_notes")
+            .update(patch)
+            .eq("credit_note_id", row["credit_note_id"])
+            .execute()
+        )
+        if not updated:
+            raise HqReceiveError(
+                "credit_note_persist",
+                "ยกเลิกใบลดหนี้ในระบบไม่สำเร็จ — ห้ามกดซ้ำ ให้แจ้งไอที",
+            )
+        updated["_storage"] = "supabase"
+        _MEMORY_CREDIT_NOTES[str(updated["credit_note_id"])] = updated
+        return updated
+    except HqReceiveError:
+        raise
+    except Exception as exc:
+        raise HqReceiveError(
+            "credit_note_persist",
+            "ยกเลิกใบลดหนี้ในระบบไม่สำเร็จ — ห้ามกดซ้ำ ให้แจ้งไอที",
+        ) from exc
+
+
 def complete_credit_note(
     credit_note_id: str,
     *,
