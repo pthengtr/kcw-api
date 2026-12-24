@@ -214,6 +214,12 @@ main { max-width:1120px; margin:0 auto; padding:var(--space-page-y) var(--space-
 table { width:100%; border-collapse:collapse; min-width:40rem; }
 th, td { padding:.85rem .75rem; text-align:left; border-bottom:1px solid var(--line); font-size:.9rem; }
 th { font-size:.75rem; color:var(--muted); font-weight:600; letter-spacing:.02em; }
+th.sortable { cursor:pointer; user-select:none; white-space:nowrap; }
+th.sortable:hover { color:var(--text); }
+th.sortable:focus-visible { outline:2px solid var(--acc); outline-offset:-2px; }
+th.sortable .sort-ico { display:inline-block; margin-left:.3rem; opacity:.35; font-size:.7rem; }
+th.sortable.sorted { color:var(--text); }
+th.sortable.sorted .sort-ico { opacity:1; }
 td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
 .linkish {
   background:none; border:0; color:var(--acc); font-weight:600; padding:0; width:auto;
@@ -1091,12 +1097,6 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
           <option value="cheque">เช็ค</option>
         </select>
       </div>
-      <div class="field" style="min-width:13rem">
-        <select id="pfSort" aria-label="เรียงลำดับ">
-          <option value="due">เรียงตามกำหนดชำระ</option>
-          <option value="kbiz">เรียงตามเตือนโอน KBIZ</option>
-        </select>
-      </div>
       <button type="button" class="btn soft" id="btnRefreshPending">↻ รีเฟรช</button>
     </div>
     <div class="kpis">
@@ -1122,14 +1122,14 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
         <table>
           <thead>
             <tr>
-              <th>รหัสเจ้าหนี้</th>
-              <th>เลขใบวางบิล</th>
-              <th class="num">ยอดที่ต้องจ่าย</th>
-              <th>กำหนดชำระ</th>
-              <th>เตือนโอน KBIZ</th>
-              <th>วิธีชำระ</th>
-              <th>หมายเหตุ</th>
-              <th>สถานะ</th>
+              <th class="sortable" data-psort="acctno" tabindex="0" role="button" aria-sort="none" title="คลิกเพื่อเรียงลำดับ">รหัสเจ้าหนี้<span class="sort-ico">↕</span></th>
+              <th class="sortable" data-psort="noteno" tabindex="0" role="button" aria-sort="none" title="คลิกเพื่อเรียงลำดับ">เลขใบวางบิล<span class="sort-ico">↕</span></th>
+              <th class="num sortable" data-psort="amount" tabindex="0" role="button" aria-sort="none" title="คลิกเพื่อเรียงลำดับ">ยอดที่ต้องจ่าย<span class="sort-ico">↕</span></th>
+              <th class="sortable sorted" data-psort="due" tabindex="0" role="button" aria-sort="ascending" title="คลิกเพื่อเรียงลำดับ">กำหนดชำระ<span class="sort-ico">▲</span></th>
+              <th class="sortable" data-psort="kbiz" tabindex="0" role="button" aria-sort="none" title="คลิกเพื่อเรียงลำดับ">เตือนโอน KBIZ<span class="sort-ico">↕</span></th>
+              <th class="sortable" data-psort="method" tabindex="0" role="button" aria-sort="none" title="คลิกเพื่อเรียงลำดับ">วิธีชำระ<span class="sort-ico">↕</span></th>
+              <th class="sortable" data-psort="remark" tabindex="0" role="button" aria-sort="none" title="คลิกเพื่อเรียงลำดับ">หมายเหตุ<span class="sort-ico">↕</span></th>
+              <th class="sortable" data-psort="status" tabindex="0" role="button" aria-sort="none" title="คลิกเพื่อเรียงลำดับ">สถานะ<span class="sort-ico">↕</span></th>
               <th></th>
             </tr>
           </thead>
@@ -1607,6 +1607,8 @@ let voucherPage = 1;
 let byApPage = 1;
 let voucherPageSize = 10;
 let pendingBucket = 'all';
+let pendingSort = {key: 'due', dir: 'asc'};
+const PENDING_SORT_KEYS = new Set(['acctno', 'noteno', 'amount', 'due', 'kbiz', 'method', 'remark', 'status']);
 let detailRow = null;
 let detailPayload = null;
 let createMode = 'manual';
@@ -1689,24 +1691,97 @@ function toDatetimeLocal(iso) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 function remKbiz(r) { return String(((r.reminder || {}).kbiz_datetime) || '').trim(); }
-function pendingSortMode() {
-  const el = $('pfSort');
-  return el && el.value === 'kbiz' ? 'kbiz' : 'due';
+function noteSortKey(r) {
+  const stored = String((r && r.noteno) || '');
+  const shown = String((r && r.noteno_display) || '');
+  return shown || displayNoteno(stored);
+}
+function compareNoteNo(a, b) {
+  const da = noteSortKey(a);
+  const db = noteSortKey(b);
+  const seqOf = (s) => {
+    const i = s.lastIndexOf('-');
+    if (i < 0) return null;
+    const tail = s.slice(i + 1);
+    return /^\d+$/.test(tail) ? { head: s.slice(0, i), seq: Number(tail) } : null;
+  };
+  const pa = seqOf(da);
+  const pb = seqOf(db);
+  if (pa && pb && pa.head === pb.head && pa.seq !== pb.seq) return pa.seq - pb.seq;
+  const byDisp = da.localeCompare(db);
+  if (byDisp) return byDisp;
+  const byStored = String((a && a.noteno) || '').localeCompare(String((b && b.noteno) || ''));
+  if (byStored) return byStored;
+  return String((a && a.acctno) || '').localeCompare(String((b && b.acctno) || ''));
+}
+function compareKbiz(a, b) {
+  const ka = remKbiz(a);
+  const kb = remKbiz(b);
+  const ta = ka ? Date.parse(ka) : NaN;
+  const tb = kb ? Date.parse(kb) : NaN;
+  const ha = !Number.isNaN(ta);
+  const hb = !Number.isNaN(tb);
+  if (ha !== hb) return ha ? -1 : 1;
+  if (ha && hb && ta !== tb) return ta < tb ? -1 : 1;
+  return 0;
+}
+function pendingStatusRank(r) {
+  const b = dueBucket(remDue(r));
+  if (b === 'overdue') return 0;
+  if (b === 'today') return 1;
+  if (b === 'soon') return 2;
+  return 3;
 }
 function comparePending(a, b) {
-  if (pendingSortMode() === 'kbiz') {
-    const ka = remKbiz(a);
-    const kb = remKbiz(b);
-    const ta = ka ? Date.parse(ka) : NaN;
-    const tb = kb ? Date.parse(kb) : NaN;
-    const ha = !Number.isNaN(ta);
-    const hb = !Number.isNaN(tb);
-    if (ha !== hb) return ha ? -1 : 1;
-    if (ha && hb && ta !== tb) return ta < tb ? -1 : 1;
-  }
+  const dirMul = pendingSort.dir === 'desc' ? -1 : 1;
+  const key = pendingSort.key;
+  let primary = 0;
+  if (key === 'acctno') primary = String(a.acctno || '').localeCompare(String(b.acctno || ''));
+  else if (key === 'noteno') primary = compareNoteNo(a, b);
+  else if (key === 'amount') primary = pendingNet(a) - pendingNet(b);
+  else if (key === 'kbiz') primary = compareKbiz(a, b);
+  else if (key === 'method') primary = String(noteSettleMethod(a)).localeCompare(String(noteSettleMethod(b)));
+  else if (key === 'remark') primary = String(formatRemarkShort(a)).localeCompare(String(formatRemarkShort(b)), 'th');
+  else if (key === 'status') primary = pendingStatusRank(a) - pendingStatusRank(b);
+  else primary = String(remDue(a)).localeCompare(String(remDue(b)));
+  if (primary) return primary * dirMul;
   const due = String(remDue(a)).localeCompare(String(remDue(b)));
   if (due) return due;
-  return String(a.acctno || '').localeCompare(String(b.acctno || ''));
+  const acct = String(a.acctno || '').localeCompare(String(b.acctno || ''));
+  if (acct) return acct;
+  return compareNoteNo(a, b);
+}
+function renderPendingSortIcons() {
+  document.querySelectorAll('th[data-psort]').forEach(th => {
+    const on = th.dataset.psort === pendingSort.key;
+    th.classList.toggle('sorted', on);
+    th.setAttribute('aria-sort', on ? (pendingSort.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+    const ico = th.querySelector('.sort-ico');
+    if (ico) ico.textContent = on ? (pendingSort.dir === 'asc' ? '▲' : '▼') : '↕';
+  });
+}
+function persistPendingSort() {
+  try { localStorage.setItem('kcw.pay_notes.pendingSort', JSON.stringify(pendingSort)); } catch (e) {}
+}
+function restorePendingSort() {
+  try {
+    const raw = localStorage.getItem('kcw.pay_notes.pendingSort');
+    if (!raw) return;
+    if (raw === 'kbiz') { pendingSort = {key: 'kbiz', dir: 'asc'}; return; }
+    if (raw === 'due') { pendingSort = {key: 'due', dir: 'asc'}; return; }
+    const parsed = JSON.parse(raw);
+    if (parsed && PENDING_SORT_KEYS.has(parsed.key) && (parsed.dir === 'asc' || parsed.dir === 'desc')) {
+      pendingSort = {key: parsed.key, dir: parsed.dir};
+    }
+  } catch (e) {}
+}
+function togglePendingSort(key) {
+  if (!PENDING_SORT_KEYS.has(key)) return;
+  if (pendingSort.key === key) pendingSort.dir = pendingSort.dir === 'asc' ? 'desc' : 'asc';
+  else pendingSort = {key, dir: 'asc'};
+  persistPendingSort();
+  pendingPage = 1;
+  renderPending();
 }
 function kbizPendingCell(r) {
   const raw = remKbiz(r);
@@ -2345,6 +2420,7 @@ function renderKpis() {
 }
 function renderPending() {
   renderKpis();
+  renderPendingSortIcons();
   const all = filteredPending();
   const pg = slicePage(all, pendingPage, PAGE_SIZE);
   pendingPage = pg.page;
@@ -2371,18 +2447,19 @@ document.querySelectorAll('.kpi[data-bucket]').forEach(btn => {
   btn.onclick = () => { pendingBucket = btn.dataset.bucket; pendingPage = 1; renderPending(); };
 });
 $('btnRefreshPending').onclick = loadPending;
-try {
-  const savedSort = localStorage.getItem('kcw.pay_notes.pendingSort');
-  if ($('pfSort') && (savedSort === 'kbiz' || savedSort === 'due')) $('pfSort').value = savedSort;
-} catch (e) {}
-['pfQ','pfDue','pfBillMonth','pfMethod','pfSort'].forEach(id => {
+restorePendingSort();
+renderPendingSortIcons();
+['pfQ','pfDue','pfBillMonth','pfMethod'].forEach(id => {
   const el = $(id);
   if (!el) return;
   const ev = (el.type === 'date' || el.type === 'month' || el.tagName === 'SELECT') ? 'change' : 'input';
   el.addEventListener(ev, () => { pendingPage = 1; renderPending(); });
 });
-$('pfSort')?.addEventListener('change', () => {
-  try { localStorage.setItem('kcw.pay_notes.pendingSort', pendingSortMode()); } catch (e) {}
+document.querySelectorAll('th[data-psort]').forEach(th => {
+  th.addEventListener('click', () => togglePendingSort(th.dataset.psort));
+  th.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); togglePendingSort(th.dataset.psort); }
+  });
 });
 $('pendingBody').addEventListener('click', (e) => {
   const open = e.target.closest('[data-open]');

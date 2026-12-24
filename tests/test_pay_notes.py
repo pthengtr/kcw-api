@@ -146,10 +146,16 @@ def test_pay_notes_page_renders():
     assert 'id="editPayTransfer"' in html
     assert 'id="editPayCheque"' in html
     assert 'id="pfMethod"' in html
-    assert 'id="pfSort"' in html
-    assert "เรียงตามเตือนโอน KBIZ" in html
-    assert "<th>เตือนโอน KBIZ</th>" in html
+    assert 'id="pfSort"' not in html
+    assert "เรียงตามเตือนโอน KBIZ" not in html
+    assert 'data-psort="acctno"' in html
+    assert 'data-psort="noteno"' in html
+    assert 'data-psort="amount"' in html
+    assert 'data-psort="due"' in html
+    assert 'data-psort="kbiz"' in html
+    assert "คลิกเพื่อเรียงลำดับ" in html
     assert "function comparePending" in html
+    assert "let pendingSort = {key: 'due', dir: 'asc'};" in html
     assert "kcw.pay_notes.pendingSort" in html
     assert "timeZone: 'Asia/Bangkok'" in html
     assert 'id="detPayMethodWrap"' in html
@@ -170,7 +176,19 @@ def test_pending_list_sorts_kbiz_reminders_soonest_first():
     end = html.index("function kbizPendingCell")
     due = html.index("function remDue")
     due_end = html.index("function netAmt")
-    script = html[start:end] + "\n" + html[due:due_end]
+    note = html.index("function displayNoteno")
+    note_end = html.index("function notenoReuseMeta")
+    net = html.index("function pendingNet")
+    net_end = html.index("function filteredPending")
+    script = (
+        html[start:end]
+        + "\n"
+        + html[due:due_end]
+        + "\n"
+        + html[note:note_end]
+        + "\n"
+        + html[net:net_end]
+    )
     rows = [
         {"acctno": "B", "reminder": {"due_date": "2026-09-20"}},
         {
@@ -197,14 +215,13 @@ def test_pending_list_sorts_kbiz_reminders_soonest_first():
         {"acctno": "D", "reminder": {"due_date": "2026-09-21", "kbiz_datetime": "not-a-date"}},
     ]
     program = (
-        "let sortMode = 'due';\n"
-        "function $(id) { return id === 'pfSort' ? { value: sortMode } : null; }\n"
+        "let pendingSort = {key: 'due', dir: 'asc'};\n"
         f"{script}\n"
         f"const rows = {json.dumps(rows)};\n"
         "function order() { return rows.slice().sort(comparePending).map(r => r.acctno); }\n"
-        "sortMode = 'due';\n"
+        "pendingSort = {key: 'due', dir: 'asc'};\n"
         "const byDue = order();\n"
-        "sortMode = 'kbiz';\n"
+        "pendingSort = {key: 'kbiz', dir: 'asc'};\n"
         "const byKbiz = order();\n"
         "process.stdout.write(JSON.stringify({ byDue, byKbiz }));\n"
     )
@@ -214,6 +231,140 @@ def test_pending_list_sorts_kbiz_reminders_soonest_first():
     # Same instant (09:00 +07 and 02:00 +00) stays together; earlier due date first.
     # Rows with no usable KBIZ time stay at the bottom, still by due date.
     assert body["byKbiz"] == ["C", "E", "A", "B", "D"]
+
+
+def test_pending_board_sorts_filtered_rows_before_paging():
+    """รอชำระ: click column headers; default due nearest-first; sort all rows before paging."""
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    assert node, "node is required to check the pending-list sort"
+    html = page(user_name="ทดสอบ", site="HQ")
+    filtered = html[html.index("function filteredPending") : html.index("function renderKpis")]
+    assert "rows.sort(comparePending)" in filtered
+    rendered = html[html.index("function renderPending()") : html.index("function renderPending()") + 700]
+    assert "const all = filteredPending();" in rendered
+    assert "slicePage(all, pendingPage, PAGE_SIZE)" in rendered
+
+    start = html.index("function remKbiz")
+    end = html.index("function kbizPendingCell")
+    due = html.index("function remDue")
+    due_end = html.index("function netAmt")
+    note = html.index("function displayNoteno")
+    note_end = html.index("function notenoReuseMeta")
+    net = html.index("function pendingNet")
+    net_end = html.index("function filteredPending")
+    settle = html.index("function noteSettleMethod")
+    settle_end = html.index("function settleBadge")
+    script = "\n".join(
+        [
+            "let pendingSort = {key: 'due', dir: 'asc'};",
+            html[start:end],
+            html[due:due_end],
+            html[note:note_end],
+            html[net:net_end],
+            html[settle:settle_end],
+            "function formatRemarkShort(r) { return String(((r.reminder || {}).remark) || '—'); }",
+            "function dueBucket(due) { return due ? 'later' : 'later'; }",
+        ]
+    )
+    rows = [
+        {"acctno": "Z", "noteno": "PN6912-005", "BILLAMT": 50, "reminder": {"due_date": "2026-12-01"}},
+        {"acctno": "A", "noteno": "PN6912-002", "BILLAMT": 400, "reminder": {"due_date": "2026-12-01"}},
+        {"acctno": "M", "noteno": "PN6912-004", "BILLAMT": 80, "reminder": {"due_date": "2026-12-15"}},
+        {
+            "acctno": "B",
+            "noteno": "PN6912-004_1",
+            "noteno_display": "PN6912-004",
+            "BILLAMT": 90,
+            "reminder": {"due_date": "2026-12-15", "discount_amount": 10},
+        },
+        {"acctno": "C", "noteno": "PN6911-020", "BILLAMT": 10, "reminder": {"due_date": "2026-12-20"}},
+        {"acctno": "D", "noteno": "PN6912-001", "BILLAMT": 200, "reminder": {"due_date": "2026-11-30"}},
+        {"acctno": "E", "noteno": "PN6912-003", "BILLAMT": 30, "reminder": {}},
+    ]
+    program = (
+        f"{script}\n"
+        f"const rows = {json.dumps(rows)};\n"
+        "function sorted() { return rows.slice().sort(comparePending); }\n"
+        "function labels(list) { return list.map(r => r.noteno); }\n"
+        "function accts(list) { return list.map(r => r.acctno); }\n"
+        "const byDue = labels(sorted());\n"
+        "pendingSort = {key: 'due', dir: 'desc'};\n"
+        "const byDueDesc = labels(sorted());\n"
+        "pendingSort = {key: 'noteno', dir: 'asc'};\n"
+        "const full = sorted();\n"
+        "const byNote = labels(full);\n"
+        "pendingSort = {key: 'noteno', dir: 'desc'};\n"
+        "const byNoteDesc = labels(sorted());\n"
+        "pendingSort = {key: 'acctno', dir: 'asc'};\n"
+        "const byAcct = accts(sorted());\n"
+        "pendingSort = {key: 'amount', dir: 'asc'};\n"
+        "const byAmt = labels(sorted());\n"
+        "pendingSort = {key: 'amount', dir: 'desc'};\n"
+        "const byAmtDesc = labels(sorted());\n"
+        "const pageSize = 3;\n"
+        "pendingSort = {key: 'noteno', dir: 'asc'};\n"
+        "const paged = labels(sorted());\n"
+        "const page1 = paged.slice(0, pageSize);\n"
+        "const page2 = paged.slice(pageSize, pageSize * 2);\n"
+        "process.stdout.write(JSON.stringify({ byDue, byDueDesc, byNote, byNoteDesc, byAcct, byAmt, byAmtDesc, page1, page2, paged }));\n"
+    )
+    out = subprocess.check_output([node, "-e", program], text=True)
+    body = json.loads(out)
+    # Same due date keeps the previous creditor-code tie-break.
+    assert body["byDue"] == [
+        "PN6912-003",
+        "PN6912-001",
+        "PN6912-002",
+        "PN6912-005",
+        "PN6912-004_1",
+        "PN6912-004",
+        "PN6911-020",
+    ]
+    assert body["byDueDesc"] == [
+        "PN6911-020",
+        "PN6912-004_1",
+        "PN6912-004",
+        "PN6912-002",
+        "PN6912-005",
+        "PN6912-001",
+        "PN6912-003",
+    ]
+    assert body["byNote"] == [
+        "PN6911-020",
+        "PN6912-001",
+        "PN6912-002",
+        "PN6912-003",
+        "PN6912-004",
+        "PN6912-004_1",
+        "PN6912-005",
+    ]
+    assert body["byAcct"] == ["A", "B", "C", "D", "E", "M", "Z"]
+    assert body["byAmt"] == [
+        "PN6911-020",
+        "PN6912-003",
+        "PN6912-005",
+        "PN6912-004_1",
+        "PN6912-004",
+        "PN6912-001",
+        "PN6912-002",
+    ]
+    assert body["byAmtDesc"] == [
+        "PN6912-002",
+        "PN6912-001",
+        "PN6912-004_1",
+        "PN6912-004",
+        "PN6912-005",
+        "PN6912-003",
+        "PN6911-020",
+    ]
+    assert body["byNoteDesc"] == list(reversed(body["byNote"]))
+    assert body["page1"] == ["PN6911-020", "PN6912-001", "PN6912-002"]
+    assert body["page2"] == ["PN6912-003", "PN6912-004", "PN6912-004_1"]
+    assert body["page1"] + body["page2"] == body["paged"][:6]
 
 
 def test_print_sheet_includes_numeric_net_amount():
