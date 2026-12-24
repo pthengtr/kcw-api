@@ -264,6 +264,11 @@ def create_tax_invoice(
         if rid in by_receipt and (full.get(rid) or {}).get("pimas_billno"):
             gr_billno = str((full.get(rid) or {}).get("pimas_billno"))
             break
+    gr_billnos = []
+    for rid in ids:
+        bn = str((full.get(rid) or {}).get("pimas_billno") or "").strip()
+        if bn and bn not in gr_billnos:
+            gr_billnos.append(bn)
     jm0_plan = plan_tax_invoice_jm0(
         vendor_acctno=vendor_acctno or str(first.get("vendor_acctno") or ""),
         vendor_name=str(first.get("vendor_name") or ""),
@@ -273,6 +278,7 @@ def create_tax_invoice(
         doc_vat=float(doc_vat or 0),
         doc_net=alloc_net,
         source_gr_billno=gr_billno,
+        source_gr_billnos=gr_billnos or [gr_billno],
         lines=jm0_lines,
     )
     parts9 = post_tax_invoice_jm0(jm0_plan, operator=actor or "hq-receive")

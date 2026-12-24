@@ -954,9 +954,12 @@ def test_post_vendor_receive_updates_icmas_vendor_with_costlast(monkeypatch):
                     row["DATELAST"] = params["datelast"]
                 if "vendor" in params:
                     row["VENDOR"] = params["vendor"]
+                if "isvat" in params:
+                    row["ISVAT"] = params["isvat"]
             return _Res([], rowcount=1)
 
     conn = _Conn()
+    conn.icmas["30050833"]["ISVAT"] = "Y"
 
     @contextmanager
     def begin():
@@ -1026,6 +1029,9 @@ def test_post_vendor_receive_updates_icmas_vendor_with_costlast(monkeypatch):
     assert pidet_inserts
     assert pidet_inserts[0]["acctno"] == "CRRK"
     assert "ACCTNO" in next(s for s, _ in conn.log if "INSERT INTO dbo.PIDET" in s)
+    # Delivery-note GR is not the tax invoice yet — product มีภาษี stays.
+    assert conn.icmas["30050833"]["ISVAT"] == "Y"
+    assert not any("ISVAT" in s for s, _ in conn.log if "UPDATE dbo.ICMAS" in s)
 
 
 def test_post_vendor_receive_stamps_costnet_costset1_datelast_for_vat(monkeypatch):
@@ -1087,12 +1093,14 @@ def test_post_vendor_receive_stamps_costnet_costset1_datelast_for_vat(monkeypatc
                     ("costset1", "COSTSET1"),
                     ("datelast", "DATELAST"),
                     ("vendor", "VENDOR"),
+                    ("isvat", "ISVAT"),
                 ):
                     if key in params:
                         row[col] = params[key]
             return _Res([], rowcount=1)
 
     conn = _Conn()
+    conn.icmas["22010026"]["ISVAT"] = "N"
 
     @contextmanager
     def begin():
@@ -1142,6 +1150,7 @@ def test_post_vendor_receive_stamps_costnet_costset1_datelast_for_vat(monkeypatc
     assert str(row["DATELAST"]).startswith("2026-12-18")
     assert row["VENDOR"] == "7MTECH"
     assert row["QTYOH2"] == 2.0
+    assert row["ISVAT"] == "Y"
     # Native Kacc9: PIDET.PRICE = keyed bill unit; COSTSET1 tracks it.
     pidet_inserts = [p for s, p in conn.log if "INSERT INTO dbo.PIDET" in s]
     assert pidet_inserts
@@ -1180,3 +1189,11 @@ def test_post_vendor_receive_stamps_costnet_costset1_datelast_for_vat(monkeypatc
     assert conn.icmas["22010026"]["COSTSET1"] == 5100.0
     pidet2 = [p for s, p in conn.log if "INSERT INTO dbo.PIDET" in s]
     assert pidet2 and pidet2[0]["price"] == 5100.0
+
+
+def test_product_isvat_for_receipt_leaves_delivery_note_and_follows_vat():
+    from src.hq_receive.writers.receive_pimas import product_isvat_for_receipt
+
+    assert product_isvat_for_receipt({"doc_type": "delivery_note", "vat_mode": "inclusive"}, 70) is None
+    assert product_isvat_for_receipt({"doc_type": "tax_invoice", "vat_mode": "inclusive"}, 70) == "Y"
+    assert product_isvat_for_receipt({"doc_type": "non_vat", "vat_mode": "non_vat"}, 0) == "N"

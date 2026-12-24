@@ -28,6 +28,7 @@ from src.hq_receive.writers.receive_pimas import (
     BOOKNO_CREDIT,
     friendly_sql_error,
     sql_error_reason,
+    stamp_icmas_isvat_after_tax_match,
 )
 from src.transfer.writers._engine import (
     _fetch_icmas_row,
@@ -51,6 +52,7 @@ def plan_tax_invoice_jm0(
     doc_net: float,
     source_gr_billno: str,
     lines: list[dict[str, Any]],
+    source_gr_billnos: list[str] | None = None,
 ) -> dict[str, Any]:
     billno = clean_vendor_billno(tax_inv_no)
     if not billno:
@@ -70,6 +72,11 @@ def plan_tax_invoice_jm0(
         "tax": round(float(doc_vat or 0), 2),
         "aftertax": round(float(doc_net or 0), 2),
         "source_gr_billno": clean_text(source_gr_billno, PO_LEN),
+        "source_gr_billnos": [
+            clean_text(bn, PO_LEN)
+            for bn in (source_gr_billnos or [source_gr_billno])
+            if clean_text(bn, PO_LEN)
+        ],
         "lines": lines,
     }
 
@@ -79,7 +86,11 @@ def post_tax_invoice_jm0(
     *,
     operator: str,
 ) -> dict[str, Any]:
-    """Insert JOURMODE=0 PIMAS/PIDET. Does not touch ICMAS.QTYOH2 or ICLOW."""
+    """Insert JOURMODE=0 PIMAS/PIDET. Does not touch ICMAS.QTYOH2 or ICLOW.
+
+    Product ``ICMAS.ISVAT`` becomes Y when the matched GR is still the latest
+    stock purchase. Stock quantity stays on the GR.
+    """
     settings = get_hq_receive_settings()
     if not settings.write_enabled:
         return {
@@ -239,10 +250,22 @@ def post_tax_invoice_jm0(
                         "acctno": vendor_acct,
                     },
                 )
+            gr_billnos = {
+                str(bn or "").strip()
+                for bn in (plan.get("source_gr_billnos") or [plan.get("source_gr_billno")])
+                if str(bn or "").strip()
+            }
+            seen_bcodes: set[str] = set()
+            for ln in lines:
+                bcode = str(ln.get("bcode") or "").strip()
+                if not bcode or bcode in seen_bcodes:
+                    continue
+                seen_bcodes.add(bcode)
+                stamp_icmas_isvat_after_tax_match(conn, bcode=bcode, gr_billnos=gr_billnos)
     except HqReceiveError:
         raise
     except (ProgrammingError, DBAPIError) as exc:
-        hint = transfer_write_permission_hint(exc, branch="hq", tables="PIMAS/PIDET")
+        hint = transfer_write_permission_hint(exc, branch="hq", tables="PIMAS/PIDET/ICMAS")
         if hint:
             raise HqReceiveError("permission_denied", hint) from exc
         raise HqReceiveError("parts9_write_failed", friendly_sql_error(exc)) from exc

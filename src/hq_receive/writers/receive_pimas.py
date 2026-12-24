@@ -186,6 +186,150 @@ def is_delivery_note(receipt: dict[str, Any]) -> bool:
     return str(receipt.get("doc_type") or "").strip().lower() == "delivery_note"
 
 
+def product_isvat_for_receipt(receipt: dict[str, Any], receipt_tax: float) -> str | None:
+    """``ICMAS.ISVAT`` this receive should stamp, or ``None`` to leave the product flag.
+
+    A delivery-note GR is not the tax invoice yet, so มีภาษี stays as it was.
+    A VAT purchase sets ``Y``. A non-VAT purchase sets ``N``.
+    """
+    if is_delivery_note(receipt):
+        return None
+    return "Y" if _is_vat(float(receipt_tax or 0), receipt) else "N"
+
+
+def latest_stock_purchase(conn, bcode: str) -> dict[str, Any] | None:
+    """Latest stock-moving purchase line for ``bcode`` (JOURMODE 0 is documentary only)."""
+    row = conn.execute(
+        text(
+            """
+            SELECT TOP 1
+                   LTRIM(RTRIM(m.BILLNO)) AS latest_billno,
+                   LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(m.JOURMODE, '')))) AS jourmode
+            FROM dbo.PIDET d
+            INNER JOIN dbo.PIMAS m
+              ON LTRIM(RTRIM(m.BILLNO)) = LTRIM(RTRIM(d.BILLNO))
+             AND m.BILLDATE = d.BILLDATE
+             AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(m.BILLTYPE, ''))))
+               = LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(d.BILLTYPE, ''))))
+            WHERE LTRIM(RTRIM(d.BCODE)) = :bcode
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(d.CANCELED, '')))) <> 'Y'
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(m.CANCELED, '')))) <> 'Y'
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(m.BILLTYPE, '')))) = :bt
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(m.JOURMODE, '')))) <> '0'
+              AND CONVERT(float, COALESCE(d.QTY, 0)) > 0
+            ORDER BY m.BILLDATE DESC, LTRIM(RTRIM(m.BILLNO)) DESC
+            """
+        ),
+        {"bcode": bcode, "bt": BILLTYPE},
+    ).mappings().first()
+    return dict(row) if row else None
+
+
+def gr_bill_tax_matched(conn, gr_billno: str, bcode: str) -> bool:
+    """True when a JOURMODE 0 tax invoice for ``bcode`` points at this GR bill."""
+    gr = str(gr_billno or "").strip()
+    if not gr or not bcode:
+        return False
+    po = clean_text(gr, PO_LEN)
+    row = conn.execute(
+        text(
+            """
+            SELECT TOP 1 LTRIM(RTRIM(m.BILLNO)) AS jm0_billno
+            FROM dbo.PIMAS m
+            INNER JOIN dbo.PIDET d
+              ON LTRIM(RTRIM(m.BILLNO)) = LTRIM(RTRIM(d.BILLNO))
+             AND m.BILLDATE = d.BILLDATE
+            WHERE LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(m.JOURMODE, '')))) = '0'
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(m.CANCELED, '')))) <> 'Y'
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(d.CANCELED, '')))) <> 'Y'
+              AND LTRIM(RTRIM(d.BCODE)) = :bcode
+              AND (
+                    LTRIM(RTRIM(COALESCE(m.PO, ''))) = :gr
+                 OR LTRIM(RTRIM(COALESCE(m.PO, ''))) = :po
+              )
+            """
+        ),
+        {"bcode": bcode, "gr": gr, "po": po},
+    ).mappings().first()
+    return bool(row)
+
+
+def _read_icmas_isvat(conn, bcode: str) -> str | None:
+    row = conn.execute(
+        text(
+            """
+            SELECT LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(ISVAT, '')))) AS ISVAT
+            FROM dbo.ICMAS WITH (UPDLOCK, ROWLOCK)
+            WHERE LTRIM(RTRIM(BCODE)) = :bcode
+            """
+        ),
+        {"bcode": bcode},
+    ).mappings().first()
+    if not row:
+        return None
+    return "Y" if str(row.get("ISVAT") or "").strip().upper() == "Y" else "N"
+
+
+def write_icmas_isvat(conn, bcode: str, isvat: str) -> bool:
+    """Write product มีภาษี when it differs. HQ→SYP master sync copies ISVAT."""
+    if isvat not in {"Y", "N"}:
+        return False
+    current = _read_icmas_isvat(conn, bcode)
+    if current is None or current == isvat:
+        return False
+    conn.execute(
+        text(
+            """
+            UPDATE dbo.ICMAS
+            SET ISVAT = :isvat
+            WHERE LTRIM(RTRIM(BCODE)) = :bcode
+            """
+        ),
+        {"isvat": isvat, "bcode": bcode},
+    )
+    return True
+
+
+def stamp_icmas_isvat_for_bill(
+    conn,
+    *,
+    bcode: str,
+    billno: str,
+    isvat: str | None,
+) -> bool:
+    """Stamp product ISVAT when this bill is still the latest stock purchase.
+
+    ``isvat is None`` leaves the flag unchanged. A missing latest row still stamps,
+    because confirm calls this just after inserting the purchase line.
+    """
+    if isvat not in {"Y", "N"}:
+        return False
+    latest = latest_stock_purchase(conn, bcode)
+    latest_bn = str((latest or {}).get("latest_billno") or "").strip()
+    want = str(billno or "").strip()
+    if latest_bn and want and latest_bn != want:
+        return False
+    return write_icmas_isvat(conn, bcode, isvat)
+
+
+def stamp_icmas_isvat_after_tax_match(
+    conn,
+    *,
+    bcode: str,
+    gr_billnos: set[str],
+) -> bool:
+    """After a GR tax-invoice match, set มีภาษี when no later purchase superseded the GR."""
+    latest = latest_stock_purchase(conn, bcode)
+    if latest:
+        latest_bn = str(latest.get("latest_billno") or "").strip()
+        jourmode = str(latest.get("jourmode") or "").strip()
+        covered = {str(b or "").strip() for b in gr_billnos if str(b or "").strip()}
+        if latest_bn not in covered and jourmode != "1":
+            if not gr_bill_tax_matched(conn, latest_bn, bcode):
+                return False
+    return write_icmas_isvat(conn, bcode, "Y")
+
+
 def _is_vat(receipt_tax: float, receipt: dict[str, Any]) -> bool:
     # Delivery notes always post as Non-VAT GR stock bills; VAT arrives later via JOURMODE=0.
     if is_delivery_note(receipt):
@@ -766,6 +910,14 @@ def post_vendor_receive(
                         rcvdno=rcvdno_for_billno(billno),
                         rcvddate=billdate,
                     )
+                # Product มีภาษี follows this purchase when it is the latest stock bill.
+                # Delivery-note GR leaves ICMAS.ISVAT unchanged until the tax invoice.
+                stamp_icmas_isvat_for_bill(
+                    conn,
+                    bcode=bcode,
+                    billno=billno,
+                    isvat=product_isvat_for_receipt(receipt, tax),
+                )
 
             cn_plan = plan_credit_note(receipt, source_billno=billno)
             cn_billno = None
