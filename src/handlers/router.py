@@ -376,5 +376,6 @@ def route_user_text(
     if is_retired_scan_command(text):
         return retired_scan_reply()
 
-    # Free-text product search against live PARTS9 ICMAS (not the old Supabase copy).
+    # Free-text product search against the Supabase ICMAS copy.
+    # The LINE webhook runs on Railway and cannot reach shop-LAN PARTS9 SQL.
     return handle_product_query_response(engine, text, access=access)
