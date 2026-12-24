@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 from datetime import date
 from typing import Any
@@ -2105,15 +2106,30 @@ def _build_return_lines(
                 f"รายการ {ln.get('bcode')} คืนได้เหลือ {returnable:g} (ขอคืน {qty:g})",
             )
         qty = round(min(qty, returnable), 4)
-        cost = float(
+        bill_cost = float(
             ln.get("unit_cost_4dp")
             if ln.get("unit_cost_4dp") is not None
             else (ln.get("cost") or 0)
         )
+        cost = bill_cost
+        price_override = raw.get("cost")
+        if price_override is not None and str(price_override).strip() != "":
+            try:
+                cost = float(price_override)
+            except (TypeError, ValueError):
+                cost = float("nan")
+            if not math.isfinite(cost) or cost <= 0:
+                raise HqReceiveError(
+                    "return_price",
+                    f"รายการ {ln.get('bcode')} กรอกราคาคืนก่อน VAT ให้มากกว่า 0",
+                )
+            cost = round(cost, 4)
         bill = line_bill_qty(ln)
         disc = float(ln.get("discount") or 0)
         cn_disc = round(disc * (qty / bill), 2) if bill > 0 and disc else 0.0
-        if ln.get("unit_cost_4dp") is not None:
+        if ln.get("unit_cost_4dp") is not None or (
+            price_override is not None and str(price_override).strip() != ""
+        ):
             cn_disc = 0.0
         amount = round(max(0.0, qty * cost - cn_disc), 2)
         out.append(
@@ -2124,6 +2140,8 @@ def _build_return_lines(
                 "discount": cn_disc,
                 "amount": amount,
                 "cost": cost,
+                "unit_cost_4dp": cost,
+                "bill_cost": bill_cost,
             }
         )
         seen.add(line_no)

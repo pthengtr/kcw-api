@@ -159,6 +159,37 @@ def test_return_goods_dry_run_and_over_return_guard(memory):
     assert e.value.code == "return_over"
 
 
+def test_return_price_override_does_not_change_purchase_cost(memory):
+    old = _confirmed(memory)
+    rid = old["receipt_id"]
+    line = next(ln for ln in old["lines"] if ln["bcode"] == "6810JRLLU")
+    line_no = line["line_no"]
+    bill_cost = float(line.get("unit_cost_4dp") or line.get("cost") or 0)
+    assert bill_cost > 0
+    out = service.return_goods(
+        rid,
+        {
+            "lines": [{"line_no": line_no, "qty": 1, "cost": 2800}],
+            "reason": "บริษัทลดหนี้ตามราคาซื้อ",
+            "reopen_po": False,
+        },
+        actor="tester",
+    )
+    plan = out["write"]["credit_note"]
+    assert plan["beforetax"] == pytest.approx(-2800)
+    assert plan["lines"][0]["cost"] == pytest.approx(2800)
+    assert plan["lines"][0]["amount"] == pytest.approx(2800)
+    kept = next(ln for ln in memory.get_receipt(rid)["lines"] if ln["line_no"] == line_no)
+    assert float(kept.get("unit_cost_4dp") or kept.get("cost") or 0) == pytest.approx(bill_cost)
+    with pytest.raises(HqReceiveError) as e:
+        service.return_goods(
+            rid,
+            {"lines": [{"line_no": line_no, "qty": 1, "cost": 0}], "reason": "ราคาไม่ถูก"},
+            actor="tester",
+        )
+    assert e.value.code == "return_price"
+
+
 def test_multi_return_tracks_qty_without_duplicate_shortfall_block(memory):
     old = _confirmed(memory)
     rid = old["receipt_id"]
@@ -307,6 +338,8 @@ def test_ui_has_return_controls():
         'id="retReopenPo"',
         "/return",
         "คืนสินค้า",
+        "ราคาคืน",
+        "data-ret-price",
         "เปิดยอดค้างรับ PO",
         "เปลี่ยนเป็นเคลม",
         "returnClaimDlg",

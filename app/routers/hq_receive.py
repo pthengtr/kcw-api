@@ -131,6 +131,8 @@ class AdoptBody(BaseModel):
 class ReturnLineBody(BaseModel):
     line_no: int
     qty: float = 0
+    # Optional return unit price before VAT. Omitted keeps the purchase-line cost.
+    cost: float | None = None
 
 
 class ReturnBody(BaseModel):
