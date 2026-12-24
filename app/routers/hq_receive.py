@@ -48,6 +48,7 @@ from src.hq_receive.service import (
     open_vendors_payload,
     print_claim_html,
     print_credit_note_html,
+    convert_return_to_claim,
     credit_claim_goods,
     receive_claim_goods,
     recover_confirming_receipt,
@@ -194,6 +195,12 @@ class StickerBody(BaseModel):
 class VendorCnBody(BaseModel):
     vendor_cn_no: str = ""
     vendor_cn_date: str | None = None
+
+
+class ReturnToClaimBody(BaseModel):
+    """Turn a mistaken goods return into a claim. Reason defaults to the return reason."""
+
+    reason: str = ""
 
 
 class VendorDnBody(BaseModel):
@@ -753,6 +760,22 @@ def print_claim(request: Request, claim_id: str, autoprint: int = 1):
         if isinstance(exc, HqReceiveError):
             return HTMLResponse(f"<h1>{exc.message}</h1>", status_code=400)
         return HTMLResponse(f"<h1>{exc}</h1>", status_code=500)
+
+
+@router.post("/api/credit-notes/{credit_note_id}/claim")
+def api_credit_note_to_claim(
+    request: Request, credit_note_id: str, body: ReturnToClaimBody
+):
+    """เปลี่ยนใบคืนสินค้าเป็นเคลม — ยกเลิก KCCN แล้วเปิด KCWN. สต็อกสุทธิเท่าเดิม."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return convert_return_to_claim(
+            credit_note_id, body.model_dump(), actor=_actor(ident)
+        )
+    except Exception as exc:
+        return _err(exc)
 
 
 @router.post("/api/credit-notes/{credit_note_id}/vendor-doc")
