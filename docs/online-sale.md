@@ -45,6 +45,16 @@ Staff pack before posting TAD:
 
 Many TAD / drafts may share one online order number (many-to-one). Entering a PO that already exists shows a soft warning in the sale form; save / confirm still proceeds. Printed drafts show status **พิมพ์ใบจัดแล้ว**. Pick sheets are not generated from TAD anymore.
 
+## Cancel a CNTAD
+
+**ค้นหา** → `ยกเลิกใบลดหนี้` on the CNTAD row (`POST /online-sale/api/returns/{billno}/cancel`, body `reason` required).
+
+- Only LINE users with `ops.line_access.access_group` `admin` / `exec`. LAN and Tailscale sessions cannot cancel because they do not identify a person.
+- Refused when the CNTAD has a `NOTENO`, is paid (`PAID`/`CASHED`/`VOUCNO1`/`VOUCNO2`/amounts), is posted (`POSTED1`/`POSTED2`/`DONE`), or is dated on/before `HQ_RECEIVE_PERIOD_LOCK_THROUGH` (shared accounting lock).
+- One PARTS9 transaction locks the header, reverses `QTYOH2` by the original `QTY × MTP`, and sets `SIMAS`/`SIDET` `CANCELED='Y'`. AR excludes cancelled rows. The TAD and its receipts are not written. The bill number is kept.
+- Reason, person, time, and stock before/after go to `online_sale.bill_cancellations` before commit; if that insert fails, PARTS9 rolls back.
+- A repeat cancel returns 409 and moves no stock.
+
 ## Enable writes
 
 1. Run [`scripts/sql/grant_online_sale_writer.sql`](../scripts/sql/grant_online_sale_writer.sql) on KSS as admin.
