@@ -1048,18 +1048,22 @@ def find_active_credit_note_for_source(
     if not source:
         return None
     want_kind = (kind or "").strip().lower() or None
-    for row in _MEMORY_CREDIT_NOTES.values():
-        if (
-            str(row.get("source_pimas_billno") or "").strip() == source
-            and str(row.get("status") or "") != "canceled"
-            and (
-                want_kind is None
-                or str(row.get("kind") or "shortfall").strip().lower() == want_kind
-            )
-        ):
-            return dict(row)
-    if _use_memory():
+
+    def _memory_match() -> dict[str, Any] | None:
+        for row in _MEMORY_CREDIT_NOTES.values():
+            if (
+                str(row.get("source_pimas_billno") or "").strip() == source
+                and str(row.get("status") or "") != "canceled"
+                and (
+                    want_kind is None
+                    or str(row.get("kind") or "shortfall").strip().lower() == want_kind
+                )
+            ):
+                return dict(row)
         return None
+
+    if _use_memory():
+        return _memory_match()
     try:
         client = get_hq_receive_supabase_client()
         q = (
@@ -1074,7 +1078,7 @@ def find_active_credit_note_for_source(
         row = _first(q.execute())
         return row or None
     except Exception:
-        return None
+        return _memory_match()
 
 
 def save_credit_note(row: dict[str, Any]) -> dict[str, Any]:
@@ -1215,25 +1219,31 @@ def returned_qty_by_line(receipt_id: str) -> dict[int, float]:
 
 def get_credit_note(credit_note_id: str) -> dict[str, Any]:
     cid = str(credit_note_id or "").strip()
+    # Supabase is the source of truth. A process-memory hit used to relabel the
+    # row as memory-only, so cancel updated RAM and left overlay status unchanged.
+    if not _use_memory():
+        try:
+            client = get_hq_receive_supabase_client()
+            row = _first(
+                _table(client, "credit_notes")
+                .select("*")
+                .eq("credit_note_id", cid)
+                .limit(1)
+                .execute()
+            )
+        except Exception:
+            row = {}
+        if row:
+            row["_storage"] = "supabase"
+            _MEMORY_CREDIT_NOTES[cid] = row
+            return dict(row)
+        if cid not in _MEMORY_CREDIT_NOTES:
+            raise HqReceiveError("not_found", "ไม่พบใบลดหนี้")
     if cid in _MEMORY_CREDIT_NOTES:
         out = dict(_MEMORY_CREDIT_NOTES[cid])
-        out["_storage"] = "memory"
+        out.setdefault("_storage", "memory")
         return out
-    if _use_memory():
-        raise HqReceiveError("not_found", "ไม่พบใบลดหนี้")
-    client = get_hq_receive_supabase_client()
-    row = _first(
-        _table(client, "credit_notes")
-        .select("*")
-        .eq("credit_note_id", cid)
-        .limit(1)
-        .execute()
-    )
-    if not row:
-        raise HqReceiveError("not_found", "ไม่พบใบลดหนี้")
-    row["_storage"] = "supabase"
-    _MEMORY_CREDIT_NOTES[cid] = row
-    return row
+    raise HqReceiveError("not_found", "ไม่พบใบลดหนี้")
 
 
 def credit_note_settles_claim(cn: dict[str, Any]) -> bool:
@@ -1299,9 +1309,9 @@ def cancel_credit_note(
         "updated_by": actor,
         "updated_at": now,
     }
-    row.update(patch)
-    _MEMORY_CREDIT_NOTES[str(row["credit_note_id"])] = row
-    if row.get("_storage") == "memory" or _use_memory():
+    if _use_memory():
+        row.update(patch)
+        _MEMORY_CREDIT_NOTES[str(row["credit_note_id"])] = row
         out = dict(row)
         out["_storage"] = "memory"
         return out

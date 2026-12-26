@@ -2059,9 +2059,14 @@ def cancel_credit_note(
                 "cn_cancel_overlay_failed",
                 f"ยกเลิกใบลดหนี้ {cn_billno} ในระบบเก่าแล้ว แต่บันทึกสถานะไม่สำเร็จ — ห้ามกดซ้ำ ให้แจ้งไอที",
             )
-        warnings.append(
-            f"ยกเลิกใบลดหนี้ {cn_billno} แล้ว — คืนสต็อกและยอดเจ้าหนี้แล้ว แก้บิลซื้อเดิมได้"
-        )
+        if (result.get("pimas") or {}).get("already_canceled"):
+            warnings.append(
+                f"ยกเลิกใบลดหนี้ {cn_billno} ในระบบเก่าไว้แล้ว — บันทึกสถานะแล้ว ไม่คืนสต็อกหรือยอดเจ้าหนี้ซ้ำ แก้บิลซื้อเดิมได้"
+            )
+        else:
+            warnings.append(
+                f"ยกเลิกใบลดหนี้ {cn_billno} แล้ว — คืนสต็อกและยอดเจ้าหนี้แล้ว แก้บิลซื้อเดิมได้"
+            )
     return {
         "credit_note": saved,
         "cn_billno": cn_billno,

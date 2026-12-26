@@ -928,6 +928,18 @@ def cancel_return_credit_note(
     row = _lock_return_credit_note(
         conn, cn_billno=cn_billno, vendor_acctno=vendor_acctno
     )
+    # A prior cancel can succeed in PARTS9 while overlay status stays open.
+    # Retry must only finish the overlay — never restore stock, AP, or PO again.
+    if action == "cancel" and _cn_flag(row.get("CANCELED")) == "Y":
+        if str(row.get("BOOKNO") or "").strip() != BOOKNO or str(
+            row.get("BILLTYPE") or ""
+        ).strip() != BILLTYPE:
+            raise HqReceiveError(
+                "cn_shape",
+                "เอกสารนี้ไม่ใช่ใบลดหนี้ซื้อ — ยกเลิกใบลดหนี้ไม่ได้",
+            )
+        row["already_canceled"] = True
+        return row
     assert_return_credit_note_cancelable(row, cn_billno=cn_billno, action=action)
     billno = str(row.get("BILLNO") or "").strip()
     acct = str(row.get("ACCTNO") or "").strip()
