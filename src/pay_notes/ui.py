@@ -2478,12 +2478,15 @@ async function loadAwaitProof() {
 function filteredAwaitProof() {
   const q = ($('afQ').value || '').trim().toLowerCase();
   const billMonth = ($('afBillMonth').value || '').trim();
-  return awaitProofRows.filter(r => {
+  const rows = awaitProofRows.filter(r => {
     if (billMonth && remBillMonth(r) !== billMonth) return false;
     if (!q) return true;
     const hay = [r.acctno, r.acctname, r.noteno, r.voucno, voucDate(r), remarkSearchHay(r)].map(x => String(x||'').toLowerCase()).join(' ');
     return hay.includes(q);
   });
+  // Newest first (same as ใบสำคัญจ่าย): a payment just recorded must not land on the last page.
+  rows.sort((a, b) => String(voucDate(b)).localeCompare(String(voucDate(a))) || String(b.voucno||'').localeCompare(String(a.voucno||'')));
+  return rows;
 }
 function renderAwaitProof() {
   const all = filteredAwaitProof();

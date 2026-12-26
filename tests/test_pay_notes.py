@@ -450,6 +450,44 @@ def test_page_has_voucher_and_proof_tabs():
     assert "กรุณาระบุเหตุผลการยกเลิก" in html
 
 
+def test_await_proof_board_lists_newest_payment_first():
+    """The API returns oldest first; a new payment must be on page 1, not the last page."""
+    import json
+    import shutil
+    import subprocess
+
+    from src.pay_notes.ui import page
+
+    node = shutil.which("node")
+    assert node, "node is required to check the await-proof sort"
+    html = page(user_name="x", site="HQ", write_enabled=True)
+    filter_fn = html[html.index("function filteredAwaitProof") : html.index("function renderAwaitProof")]
+    start = html.index("function voucDate(r)")
+    vouc_date = html[start : html.index("\n", start)]
+    rows = [
+        {"acctno": "7BNT", "voucno": f"P6911-{i:03d}", "VOUCDATE": "2026-11-23"} for i in range(1, 13)
+    ] + [
+        {"acctno": "7ORB", "voucno": "P6912-060", "VOUCDATE": "2026-12-26"},
+        {"acctno": "7SSY", "voucno": "P6912-061", "VOUCDATE": "2026-12-26"},
+    ]
+    program = (
+        "const els = {afQ: {value: ''}, afBillMonth: {value: ''}};\n"
+        "const $ = id => els[id];\n"
+        "const remBillMonth = () => '';\n"
+        "const remarkSearchHay = () => '';\n"
+        f"{vouc_date}\n"
+        f"const awaitProofRows = {json.dumps(rows)};\n"
+        f"{filter_fn}\n"
+        "const first = filteredAwaitProof().map(r => r.voucno);\n"
+        "els.afQ.value = '7orb';\n"
+        "console.log(JSON.stringify([first, filteredAwaitProof().map(r => r.voucno)]));\n"
+    )
+    ordered, searched = json.loads(subprocess.check_output([node, "-e", program], text=True))
+    assert ordered[:3] == ["P6912-061", "P6912-060", "P6911-012"]
+    assert len(ordered) == len(rows)
+    assert searched == ["P6912-060"]
+
+
 def test_workflow_meta():
     pending = _workflow_meta()
     assert pending["stage"] == "pending"
