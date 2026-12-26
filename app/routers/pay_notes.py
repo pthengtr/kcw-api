@@ -25,6 +25,7 @@ from src.pay_notes.db import (
     insert_vendor_bank,
     list_board_reminders,
     list_payment_cancels,
+    list_pending_reminders,
     list_reminders,
     list_vendor_banks,
     patch_reminder,
@@ -547,7 +548,7 @@ def api_cash_buy_history(
 
     items = list(board.get("items") or [])
     client = get_pay_notes_supabase_client()
-    reminders = list_reminders(client)
+    reminders = list_reminders(client, acctnos=[str(r.get("ACCTNO") or "") for r in items])
     rem_by_key = {
         (str(r.get("acctno") or "").strip(), str(r.get("noteno") or "").strip()): r
         for r in reminders
@@ -854,9 +855,8 @@ def api_pending(request: Request):
         return err
     settings = _settings()
     client = get_pay_notes_supabase_client()
-    reminders = list_reminders(client)
     try:
-        rows = list_pending_notes(settings.site, reminders)
+        rows = list_pending_notes(settings.site, list_pending_reminders(client))
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=502)
     out = []
@@ -1166,15 +1166,17 @@ def api_list_notes(request: Request, acctno: str = "", noteno: str = ""):
         return _note_detail_response(settings, acct, noteno.strip())
     settings = _settings()
     client = get_pay_notes_supabase_client()
-    reminders = list_reminders(client)
-    if acctno.strip():
-        acct = acctno.strip()
-        reminders = [r for r in reminders if (r.get("acctno") or "").strip() == acct]
+    acct = acctno.strip()
+    reminders = list_reminders(client, acctnos=[acct] if acct else None)
     try:
         pending = list_pending_notes(settings.site, reminders)
         vouchered = list_vouchered_notes(settings.site, reminders)
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=502)
+    try:
+        proof_prefixes = list_payment_proof_prefixes(client) if vouchered else set()
+    except Exception as exc:
+        return JSONResponse({"error": f"proof lookup failed: {exc}"}, status_code=502)
 
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
@@ -1186,10 +1188,8 @@ def api_list_notes(request: Request, acctno: str = "", noteno: str = ""):
         key = (row.get("acctno", "").strip(), row.get("noteno", "").strip())
         if key in seen:
             continue
-        voucno = (row.get("voucno") or "").strip()
-        proofs = list_folder(client, payment_image_prefix(voucno)) if voucno else []
-        has_proof = bool(proofs)
-        out.append(_with_workflow({**row, "has_proof": has_proof, "payment_images": proofs}, has_proof=has_proof))
+        has_proof = payment_image_prefix(str(row.get("voucno") or "")) in proof_prefixes
+        out.append(_with_workflow({**row, "has_proof": has_proof}, has_proof=has_proof))
     out.sort(
         key=lambda x: (
             (x.get("reminder") or {}).get("due_date") or "",

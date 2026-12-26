@@ -611,6 +611,151 @@ def test_list_vouchered_notes_stays_under_sql_parameter_limit(monkeypatch):
     assert max(param_counts) <= 2100
 
 
+class _FakeReminders:
+    """PostgREST reminder table that truncates silently at ``cap`` rows, like production."""
+
+    def __init__(self, rows, *, cap=1000):
+        self.rows = rows
+        self.cap = cap
+        self.calls = 0
+
+    def schema(self, _name):
+        return self
+
+    def from_(self, _name):
+        self._acctnos, self._order, self._range = None, [], (0, self.cap - 1)
+        return self
+
+    def select(self, _columns):
+        return self
+
+    def in_(self, column, values):
+        assert column == "acctno"
+        self._acctnos = set(values)
+        return self
+
+    def order(self, column, **_kw):
+        self._order.append(column)
+        return self
+
+    def range(self, start, end):
+        self._range = (start, end)
+        return self
+
+    def execute(self):
+        self.calls += 1
+        rows = [r for r in self.rows if self._acctnos is None or r["acctno"] in self._acctnos]
+        rows.sort(key=lambda r: tuple(r[c] for c in self._order))
+        start, end = self._range
+        return MagicMock(data=rows[start : min(end + 1, start + self.cap)])
+
+
+def _fake_pvmas(monkeypatch, open_rows):
+    from src.pay_notes import parts9
+
+    param_counts = []
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, _sql, params=None):
+            param_counts.append(len(params or {}))
+            result = MagicMock()
+            result.mappings.return_value.all.return_value = open_rows
+            return result
+
+    engine = MagicMock()
+    engine.connect.side_effect = Conn
+    monkeypatch.setattr(parts9, "get_site_engine", lambda _site: engine)
+    return param_counts
+
+
+def test_pending_board_keeps_every_note_when_history_passes_the_row_caps(monkeypatch):
+    """Paid history must never push open notes off รอชำระ (1000-row / 2100-parameter caps)."""
+    from app.pay_notes_app import app
+
+    reminders = [
+        {
+            "acctno": "7BNT",
+            "noteno": f"N{i:05d}",
+            "due_date": f"{2026 + i // 1000}-01-01",
+            "discount_amount": 5,
+            "vendor_bank": {"bank_name": "KBANK"},
+        }
+        for i in range(2500)
+    ]
+    # Open notes spread over all batches, plus a legacy KSS note this service never created.
+    open_notes = [
+        {"acctno": "7BNT", "acctname": "x", "noteno": n, "BILLAMT": 100, "NOTEDATE": None, "VOUCNO": ""}
+        for n in ("N02499", "N00000", "N01500", "LEGACY")
+    ]
+    param_counts = _fake_pvmas(monkeypatch, open_notes)
+    table = _FakeReminders(reminders)
+    with (
+        patch("app.routers.pay_notes._require_api", return_value=(None, None)),
+        patch("app.routers.pay_notes.get_pay_notes_supabase_client", return_value=table),
+    ):
+        res = TestClient(app).get("/pay-notes/api/pending")
+    assert res.status_code == 200
+    body = res.json()
+    assert [r["noteno"] for r in body] == ["N00000", "N01500", "N02499"]
+    assert {r["stage"] for r in body} == {"pending"}
+    assert body[0]["reminder"]["vendor_bank"] == {"bank_name": "KBANK"}
+    assert param_counts == [0]
+
+
+def test_vendor_notes_read_one_vendor_and_check_proof_in_one_batch():
+    from app.pay_notes_app import app
+
+    table = _FakeReminders(
+        [{"acctno": "7ORB", "noteno": f"A{i}", "due_date": "2026-12-01"} for i in range(3)]
+        + [{"acctno": "7SSY", "noteno": f"B{i}", "due_date": "2026-12-01"} for i in range(1500)]
+    )
+    storage = _FakeStorage(["P1"])
+
+    client = MagicMock(schema=table.schema, storage=storage)
+    seen = []
+
+    def vouchered(_site, reminders):
+        seen.extend(r["noteno"] for r in reminders)
+        return [
+            {"acctno": "7ORB", "noteno": "A0", "voucno": "P1", "reminder": {"due_date": "2026-12-01"}},
+            {"acctno": "7ORB", "noteno": "A1", "voucno": "P2", "reminder": {"due_date": "2026-12-02"}},
+        ]
+
+    def get():
+        with (
+            patch("app.routers.pay_notes._require_api", return_value=(None, None)),
+            patch("app.routers.pay_notes.get_pay_notes_supabase_client", return_value=client),
+            patch("app.routers.pay_notes.list_pending_notes", return_value=[]),
+            patch("app.routers.pay_notes.list_vouchered_notes", side_effect=vouchered),
+        ):
+            return TestClient(app).get("/pay-notes/api/notes", params={"acctno": "7ORB"})
+
+    res = get()
+    assert res.status_code == 200
+    assert seen == ["A0", "A1", "A2"]
+    assert [(r["noteno"], r["stage"]) for r in res.json()] == [("A0", "voucher"), ("A1", "await_proof")]
+    # One listing plus the empty page that ends it, whatever the voucher count.
+    assert len(storage.calls) == 2
+
+    storage.error = RuntimeError("storage down")
+    assert get().status_code == 502
+
+
+def test_list_reminders_with_no_vendors_reads_nothing():
+    from src.pay_notes.db import list_reminders
+
+    table = _FakeReminders([{"acctno": "7ORB", "noteno": "A"}])
+    assert list_reminders(table, acctnos=["", " "]) == []
+    assert table.calls == 0
+    assert len(list_reminders(table)) == 1
+
+
 def test_proof_upload_finds_voucher_that_is_not_on_the_visible_page():
     import json
     import shutil

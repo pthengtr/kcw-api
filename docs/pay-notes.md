@@ -55,7 +55,8 @@ Requires `OPENAI_API_KEY` and `PAY_NOTES_AI_ENABLED=true` (default on when key i
 ### APIs
 
 - `GET /api/notes?acctno=&noteno=` — header, attached purchase bills with `PIDET` lines (qty / price / amount), voucher payments, reminder, images (`noteno` may contain `/`; use query params)
-- `GET /api/notes` — all service notes (optional `acctno` filter); includes `stage`, `workflow_status`, `is_editable`
+- `GET /api/notes` — all service notes (optional `acctno` filter); includes `stage`, `workflow_status`, `is_editable`, `has_proof` (not the images; `502` if the proof listing fails)
+- `GET /api/pending` — **every** รอชำระ note in one response, not paged: the KPI totals and column sorts need the whole set, and its size follows open notes, not history
 - `PATCH /api/notes?acctno=&noteno=` — edit pending note (bills, discount, reminder fields including `settle_method`)
 - `DELETE /api/notes?acctno=&noteno=` — **cancel unpaid note only** (soft: `PVMAS.CANCELED='Y'`, clear `PIMAS` stamps, delete reminder, best-effort remove bill images). **409** if already vouchered (`code: already_vouchered`)
 - `GET /api/banks?acctno=` — AP payment accounts from `pay_note.vendor_bank` (not PARTS9)

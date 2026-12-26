@@ -799,23 +799,16 @@ def open_note_has_mixed_pi_stamps(
 
 
 def list_pending_notes(site: str, reminders: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Inner join KSS PVMAS with pay_note.reminder rows."""
+    """Inner join KSS PVMAS with pay_note.reminder rows.
+
+    Reads every open note in one parameter-free query and joins here. Listing the
+    reminder keys in SQL would hit SQL Server's 2100-parameter cap as history grows.
+    """
     if not reminders:
         return []
     eng = get_site_engine(_site_key(site))
-    keys = [(r["acctno"].strip(), r["noteno"].strip()) for r in reminders if r.get("acctno") and r.get("noteno")]
-    if not keys:
-        return []
-    # Build OR clauses — bounded by reminder count on board
-    clauses = []
-    params: dict[str, Any] = {}
-    for i, (acct, note) in enumerate(keys):
-        clauses.append(f"(LTRIM(RTRIM(ACCTNO)) = :a{i} AND LTRIM(RTRIM(NOTENO)) = :n{i})")
-        params[f"a{i}"] = acct
-        params[f"n{i}"] = note
-    where = " OR ".join(clauses)
     sql = text(
-        f"""
+        """
         SELECT LTRIM(RTRIM(ACCTNO)) AS acctno,
                LTRIM(RTRIM(ACCTNAME)) AS acctname,
                LTRIM(RTRIM(NOTENO)) AS noteno,
@@ -824,12 +817,11 @@ def list_pending_notes(site: str, reminders: list[dict[str, Any]]) -> list[dict[
         WHERE NOTED = 'Y'
           AND ISNULL(VOUCED, 'N') = 'N'
           AND ISNULL(CANCELED, 'N') <> 'Y'
-          AND ({where})
         """
     )
     try:
         with eng.connect() as conn:
-            rows = conn.execute(sql, params).mappings().all()
+            rows = conn.execute(sql).mappings().all()
     except Exception as exc:
         raise RuntimeError(format_sql_error(exc, site=site)) from exc
     by_key = {(r["acctno"], r["noteno"]): dict(r) for r in rows}
