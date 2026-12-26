@@ -28,6 +28,8 @@ HQ-receive cash posts leave `PAID=N` with no bank/date. Accounting uses this tab
 
 Tab 1 credit create excludes cash bills so they no longer pollute the pickable list. Bank-statement matching then prefers the resulting `PVMAS` voucher (`pvmas` path) over raw PIMAS COD fallback.
 
+Saving a payment (**บันทึกการจ่าย** or cash-buy) first opens a confirm dialog with the vendor code, note no., amount and method, then locks the dialog until the request finishes. The dialog is shared with receive-notes: `src/pay_notes/pay_confirm.py`.
+
 After proof upload on tab 3, the row moves to tab 4 automatically (if AI payment verify passes, or AI is off). If AI detects a slip amount mismatch, the operator must tick **ยืนยันว่ายอดสลิปถูกต้อง (AI อ่านผิด)** before completing.
 
 ### Tab 1 create modes

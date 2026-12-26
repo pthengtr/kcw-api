@@ -48,6 +48,7 @@ Mixed VAT/Non-VAT bills → reject (`mixed_jourmode`). Voucher is **note-first o
 - Cancel mistaken note → soft cancel **both** systems (`RVMAS.CANCELED='Y'` + overlay `status=canceled`); keep document no.; drop from รอรับชำระ list/KPIs; still searchable under ค้นหาตามลูกหนี้ with red **ยกเลิก**; blocked if already vouchered
 - No KBIZ reminder
 - Button / modal: **รับชำระ** (actual settle method chosen here)
+- Saving first opens the confirm dialog shared with pay-notes (`src/pay_notes/pay_confirm.py`): debtor code, note no., amount, method. Tiger confirmation is unchanged
 - Shows ส่วนลดจากใบวางบิล (read-only) to prevent double discount
 - Receive accounts: กรุงไทย 248-0-44244-6, 248-6-00138-7, 248-0-42113-9 · กสิกร 064-8-91723-6, 064-8-92039-3
 
