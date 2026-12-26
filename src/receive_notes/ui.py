@@ -4,6 +4,7 @@ import html as html_lib
 import json
 import re
 
+from src.pay_notes.pay_confirm import embed_pay_confirm
 from src.receive_notes.company_banks import (
     DEFAULT_RECEIVE_BANK_KEY,
     list_company_receive_accounts,
@@ -41,7 +42,8 @@ def page(
     ai_flag = "false"  # AR receive-notes: no AI scan
     company_recv = list_company_receive_accounts()
     return (
-        _HTML.replace("__USER_JSON__", json.dumps(who, ensure_ascii=False))
+        embed_pay_confirm(_HTML)
+        .replace("__USER_JSON__", json.dumps(who, ensure_ascii=False))
         .replace("__USER__", html_lib.escape(who))
         .replace("__SITE__", site_u)
         .replace("__WRITE__", write_flag)
@@ -752,6 +754,7 @@ tr.row-receipt-canceled td { background:#fff5f5; }
 tr.row-receipt-canceled td.num { color:#b91c1c; text-decoration:line-through; }
 .cancel-meta { margin:.55rem 0 0; padding:.65rem .75rem; border-radius:10px; background:#fef2f2; border:1px solid #fecaca; color:#991b1b; font-size:.88rem; line-height:1.45; }
 .cancel-meta b { color:#7f1d1d; }
+/*__PAY_CONFIRM_CSS__*/
 </style>
 </head>
 <body>
@@ -1169,7 +1172,7 @@ tr.row-receipt-canceled td.num { color:#b91c1c; text-decoration:line-through; }
 <dialog id="dlgPay" class="dlg">
   <div class="dlg-head">
     <h2 id="payDlgTitle">บันทึกรับชำระ</h2>
-    <button type="button" class="dlg-x" id="btnClosePay" aria-label="ปิด">×</button>
+    <button type="button" class="dlg-x" id="btnClosePay" data-pay-close aria-label="ปิด">×</button>
   </div>
   <div class="dlg-body">
     <div class="sum-box">
@@ -1249,11 +1252,13 @@ tr.row-receipt-canceled td.num { color:#b91c1c; text-decoration:line-through; }
     </div>
     <div id="payMsg"></div>
   </div>
-  <div class="dlg-foot">
-    <button type="button" class="btn ghost" id="btnCancelPay">ยกเลิก</button>
-    <button type="button" class="btn primary" id="btnConfirmPay">รับชำระ</button>
+  <div class="dlg-foot pay-foot">
+    <button type="button" class="btn ghost" id="btnCancelPay" data-pay-close>ยกเลิก</button>
+    <button type="button" class="btn primary" id="btnConfirmPay" data-pay-save>รับชำระ</button>
   </div>
 </dialog>
+
+<!--__PAY_CONFIRM_DIALOG__-->
 
 <dialog id="dlgDetail" class="dlg">
   <div class="dlg-head">
@@ -1790,7 +1795,7 @@ function showEditPanel(on) {
 }
 
 function closeDialogs() {
-  ['dlgDetail', 'dlgPay', 'dlgEditReceipt'].forEach((id) => {
+  ['dlgPayConfirm', 'dlgDetail', 'dlgPay', 'dlgEditReceipt'].forEach((id) => {
     const el = $(id);
     if (el && typeof el.close === 'function' && el.open) el.close();
   });
@@ -3520,7 +3525,10 @@ function applyPayDialogMode(isRefund, remain) {
   if ($('btnConfirmPay')) $('btnConfirmPay').textContent = refund ? 'คืนเงินลูกค้า' : 'รับชำระ';
   if ($('payMethods')) $('payMethods').setAttribute('aria-label', refund ? 'วิธีคืนเงิน' : 'วิธีรับชำระ');
 }
+/*__PAY_CONFIRM_JS__*/
 function openPay(acct, note, billamt, discount) {
+  if (reopenIfPaySaving('dlgPay')) return;
+  setPayState('dlgPay', '');
   const bill = Number(billamt || 0);
   const disc = Number(discount || 0);
   const net = bill - disc;
@@ -3549,8 +3557,6 @@ function openPay(acct, note, billamt, discount) {
   $('payChkno').dataset.auto = '1';
   clearPayProofPending();
   multiChannels = refund ? [] : defaultMultiChannels(net);
-  const confirmBtn = $('btnConfirmPay');
-  if (confirmBtn) { confirmBtn.dataset.busy = '0'; confirmBtn.disabled = false; }
   // Actual settle chosen at receive/refund time (default transfer).
   // Multi-channel is receive-only (not refund).
   if ($('settleMulti')) $('settleMulti').classList.toggle('hidden', refund);
@@ -3613,7 +3619,7 @@ async function finishPaySuccess(res, method, opts) {
       `<p class="ok">บันทึกคืนเงินแล้ว · ค้างคืน ${fmtMoney(remain)}` +
       (vouc ? ` · ${vouc}` : '') + `</p>`;
     clearPayProofPending();
-    setTimeout(() => { $('dlgPay').close(); showTab('pending'); }, 700);
+    setTimeout(() => { setPayState('dlgPay', ''); $('dlgPay').close(); showTab('pending'); }, 700);
     return;
   }
   $('payMsg').innerHTML = `<p class="ok">บันทึกแล้ว · ${vouc || (refund ? 'ใบสำคัญจ่าย' : '')}` +
@@ -3625,7 +3631,7 @@ async function finishPaySuccess(res, method, opts) {
     || String(res.voucno || '').toUpperCase().startsWith('PVN');
   clearPayProofPending();
   voucherProofBucket = skipProof ? 'done' : 'awaiting';
-  setTimeout(() => { $('dlgPay').close(); showTab('voucher'); }, 700);
+  setTimeout(() => { setPayState('dlgPay', ''); $('dlgPay').close(); showTab('voucher'); }, 700);
 }
 async function pollTigerVoucher(receiptId, method) {
   const rid = String(receiptId || '').trim();
@@ -3643,13 +3649,28 @@ async function pollTigerVoucher(receiptId, method) {
   } catch (e) {
     stopTigerPoll();
     $('payMsg').innerHTML = `<p class="err">${esc(e.message)}</p>`;
-    const btn = $('btnConfirmPay');
-    if (btn) { btn.dataset.busy = '0'; btn.disabled = false; }
+    setPayState('dlgPay', '');
   }
 }
+function payMethodSummary(payload) {
+  if (payload.channels) {
+    return payload.channels.map(c =>
+      `${settleLabel(c.settle_method)} ${fmtMoney(c.amount)}` + (c.settle_method === 'cheque' ? ` (เลขที่ ${c.chkno})` : '')
+    ).join(' + ');
+  }
+  return settleLabel(payload.settle_method) + (payload.settle_method === 'cheque' ? ` · เลขที่ ${payload.chkno}` : '');
+}
+function payConfirmNoteText(payload, refund) {
+  const cash = payload.settle_method === 'cash' || (payload.channels || []).some(c => c.settle_method === 'cash');
+  if (cash) {
+    return refund
+      ? 'เงินสด: กดยืนยันเพื่อสร้าง Voucher แล้วสแกนที่ตู้ Tiger · รายการสำเร็จเมื่อ Tiger ยืนยันจ่ายเงินจริง'
+      : 'เงินสด: กดยืนยันเพื่อส่งยอดเงินสดไปตู้ Tiger · ออกใบเสร็จเมื่อ Tiger ยืนยันรับเงินจริง';
+  }
+  return refund ? 'กดยืนยันเมื่อคืนเงินจริงแล้วเท่านั้น' : 'กดยืนยันเมื่อได้รับเงินจริงแล้วเท่านั้น';
+}
 $('btnConfirmPay').onclick = async () => {
-  const btn = $('btnConfirmPay');
-  if (btn && btn.dataset.busy === '1') return;
+  if (isPaySaving('dlgPay')) return;
   if (!WRITE_ENABLED) { $('payMsg').innerHTML = '<p class="err">KSS write ปิดอยู่</p>'; return; }
   if (!payTarget) return;
   stopTigerPoll();
@@ -3711,7 +3732,21 @@ $('btnConfirmPay').onclick = async () => {
       pay_bank: $('payBankSelect').value.trim(),
     };
   }
-  if (btn) { btn.dataset.busy = '1'; btn.disabled = true; }
+  $('payMsg').innerHTML = '';
+  const ok = await confirmPay({
+    title: refund ? 'ยืนยันบันทึกคืนเงินลูกค้า' : 'ยืนยันบันทึกรับชำระ',
+    rows: [
+      ['รหัสลูกหนี้', payload.acctno],
+      ['เลขใบวางบิล', displayNoteno(payload.noteno)],
+      [refund ? 'วิธีคืนเงิน' : 'วิธีชำระ', payMethodSummary(payload)],
+    ],
+    amountLabel: refund ? 'ยอดเงินที่คืน' : 'ยอดเงิน',
+    amount: payload.chkamt,
+    note: payConfirmNoteText(payload, refund),
+    okLabel: refund ? 'ยืนยันคืนเงิน' : 'ยืนยันรับชำระ',
+  });
+  if (!ok) return;
+  setPayState('dlgPay', 'saving');
   const pendingProof = payProofPending.slice();
   const canAttachNow = (
       settleMethod === 'transfer'
@@ -3726,6 +3761,7 @@ $('btnConfirmPay').onclick = async () => {
       body: JSON.stringify(payload)
     });
     if (res.awaiting_tiger && res.receipt_id) {
+      setPayState('dlgPay', 'waiting');
       renderTigerAwaiting(res, { refund });
       pollTigerVoucher(res.receipt_id, settleMethod);
       return;
@@ -3742,7 +3778,7 @@ $('btnConfirmPay').onclick = async () => {
   } catch (e) {
     stopTigerPoll();
     $('payMsg').innerHTML = `<p class="err">${esc(e.message)}</p>`;
-    if (btn) { btn.dataset.busy = '0'; btn.disabled = false; }
+    setPayState('dlgPay', '');
   }
 };
 $('btnClosePay').onclick = () => { stopTigerPoll(); $('dlgPay').close(); };

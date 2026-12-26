@@ -9,6 +9,7 @@ from src.pay_notes.company_banks import (
     VENDOR_PREFIX_7_PAY_BANK_KEY,
     list_company_pay_accounts,
 )
+from src.pay_notes.pay_confirm import embed_pay_confirm
 
 APP = "pay-notes"
 SESSION_COOKIE = "kcw_pay_notes"
@@ -39,7 +40,8 @@ def page(
     ai_flag = "true" if ai_enabled else "false"
     company_pay = list_company_pay_accounts()
     return (
-        _HTML.replace("__USER_JSON__", json.dumps(who, ensure_ascii=False))
+        embed_pay_confirm(_HTML)
+        .replace("__USER_JSON__", json.dumps(who, ensure_ascii=False))
         .replace("__USER__", html_lib.escape(who))
         .replace("__SITE__", site_u)
         .replace("__WRITE__", write_flag)
@@ -698,6 +700,7 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
 }
 .pv-sign3 .sig-fields > span:nth-child(odd) { color:#344054; font-weight:650; white-space:nowrap; }
 .pv-sign3 .sig-fields .line { border-bottom:1px solid #111; min-height:1.15rem; }
+/*__PAY_CONFIRM_CSS__*/
 </style>
 </head>
 <body>
@@ -1397,7 +1400,7 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
 <dialog id="dlgCashBuy" class="dlg">
   <div class="dlg-head">
     <h2>บันทึกจ่ายบิลซื้อสด</h2>
-    <button type="button" class="dlg-x" id="btnCloseCashBuy" aria-label="ปิด">×</button>
+    <button type="button" class="dlg-x" id="btnCloseCashBuy" data-pay-close aria-label="ปิด">×</button>
   </div>
   <div class="dlg-body">
     <div class="sum-box">
@@ -1441,16 +1444,16 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
     </div>
     <div id="cbSettleMsg"></div>
   </div>
-  <div class="dlg-foot">
-    <button type="button" class="btn ghost" id="btnCancelCashBuy">ยกเลิก</button>
-    <button type="button" class="btn primary" id="btnConfirmCashBuy">บันทึก · ไปแนบสลิป</button>
+  <div class="dlg-foot pay-foot">
+    <button type="button" class="btn ghost" id="btnCancelCashBuy" data-pay-close>ยกเลิก</button>
+    <button type="button" class="btn primary" id="btnConfirmCashBuy" data-pay-save>บันทึก · ไปแนบสลิป</button>
   </div>
 </dialog>
 
 <dialog id="dlgPay" class="dlg">
   <div class="dlg-head">
     <h2>บันทึกการจ่าย</h2>
-    <button type="button" class="dlg-x" id="btnClosePay" aria-label="ปิด">×</button>
+    <button type="button" class="dlg-x" id="btnClosePay" data-pay-close aria-label="ปิด">×</button>
   </div>
   <div class="dlg-body">
     <div class="sum-box">
@@ -1488,11 +1491,13 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
     </div>
     <div id="payMsg"></div>
   </div>
-  <div class="dlg-foot">
-    <button type="button" class="btn ghost" id="btnCancelPay">ยกเลิก</button>
-    <button type="button" class="btn primary" id="btnConfirmPay">บันทึกการจ่าย</button>
+  <div class="dlg-foot pay-foot">
+    <button type="button" class="btn ghost" id="btnCancelPay" data-pay-close>ยกเลิก</button>
+    <button type="button" class="btn primary" id="btnConfirmPay" data-pay-save>บันทึกการจ่าย</button>
   </div>
 </dialog>
+
+<!--__PAY_CONFIRM_DIALOG__-->
 
 <dialog id="dlgDetail" class="dlg">
   <div class="dlg-head">
@@ -1986,7 +1991,7 @@ function showEditPanel(on) {
 }
 
 function closeDialogs() {
-  ['dlgDetail', 'dlgPay', 'dlgCashBuy'].forEach((id) => {
+  ['dlgPayConfirm', 'dlgDetail', 'dlgPay', 'dlgCashBuy'].forEach((id) => {
     const el = $(id);
     if (el && typeof el.close === 'function' && el.open) el.close();
   });
@@ -2290,6 +2295,7 @@ function initCashPayBankSelect(acctno) {
 }
 async function openCashSettle() {
   if (!WRITE_ENABLED) { alert('KSS write ปิดอยู่'); return; }
+  if (reopenIfPaySaving('dlgCashBuy')) return;
   const { rows, acct, total } = cashBuySelection();
   if (!rows.length) { alert('เลือกบิลอย่างน้อย 1'); return; }
   cashBuySettleAcct = { acctno: acct, acctname: String(rows[0].ACCTNAME || '').trim(), rows, total };
@@ -2350,7 +2356,7 @@ $('btnCbSaveBank')?.addEventListener('click', async () => {
 });
 $('btnConfirmCashBuy')?.addEventListener('click', async () => {
   if (!WRITE_ENABLED) { $('cbSettleMsg').innerHTML = '<p class="err">KSS write ปิดอยู่</p>'; return; }
-  if (!cashBuySettleAcct) return;
+  if (!cashBuySettleAcct || isPaySaving('dlgCashBuy')) return;
   const bankId = $('cbVendorBank').value.trim();
   if (!bankId) { $('cbSettleMsg').innerHTML = '<p class="err">เลือกบัญชีปลายทาง</p>'; return; }
   const chkdate = $('cbChkdate').value.trim();
@@ -2358,27 +2364,45 @@ $('btnConfirmCashBuy')?.addEventListener('click', async () => {
   const payBank = $('cbPayBank').value.trim();
   if (!payBank) { $('cbSettleMsg').innerHTML = '<p class="err">เลือกบัญชีต้นทาง</p>'; return; }
   const billnos = cashBuySettleAcct.rows.map(r => String(r.BILLNO || '').trim()).filter(Boolean);
+  const payload = {
+    acctno: cashBuySettleAcct.acctno,
+    acctname: cashBuySettleAcct.acctname,
+    billnos,
+    bank_id: bankId,
+    pay_bank: payBank,
+    chkdate,
+    settle_method: 'transfer',
+    remark_extra: ($('cbRemarkExtra').value || '').trim() || null,
+  };
+  $('cbSettleMsg').innerHTML = '';
+  const ok = await confirmPay({
+    title: 'ยืนยันบันทึกจ่ายบิลซื้อสด',
+    rows: [
+      ['รหัสเจ้าหนี้', payload.acctno],
+      ['เลขใบวางบิล', 'ระบบออกเลขให้หลังบันทึก'],
+      ['เลขบิล', billnos.join(', ')],
+      ['วิธีชำระ', settleLabel(payload.settle_method)],
+    ],
+    amountLabel: 'ยอดเงิน',
+    amount: cashBuySettleAcct.total,
+    note: 'กดยืนยันเมื่อจ่ายเงินจริงแล้วเท่านั้น',
+    okLabel: 'ยืนยันบันทึกการจ่าย',
+  });
+  if (!ok) return;
+  setPayState('dlgCashBuy', 'saving');
   try {
     $('cbSettleMsg').innerHTML = '<p class="muted">กำลังบันทึก…</p>';
     const res = await api('/cash-buy/settle', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        acctno: cashBuySettleAcct.acctno,
-        acctname: cashBuySettleAcct.acctname,
-        billnos,
-        bank_id: bankId,
-        pay_bank: payBank,
-        chkdate,
-        settle_method: 'transfer',
-        remark_extra: ($('cbRemarkExtra').value || '').trim() || null,
-      }),
+      body: JSON.stringify(payload),
     });
     cashBuySelected = new Set();
     cashBuySettleAcct = null;
     $('cbSettleMsg').innerHTML = `<p class="ok">บันทึกแล้ว · ${esc(res.voucno || '')} · ไปแนบสลิป</p>`;
-    setTimeout(() => { $('dlgCashBuy').close(); showTab('awaitproof'); }, 700);
+    setTimeout(() => { setPayState('dlgCashBuy', ''); $('dlgCashBuy').close(); showTab('awaitproof'); }, 700);
   } catch (e) {
+    setPayState('dlgCashBuy', '');
     $('cbSettleMsg').innerHTML = `<p class="err">${esc(e.message)}</p>`;
   }
 });
@@ -3413,7 +3437,9 @@ $('notePayCheque')?.addEventListener('click', () => setNotePayMethod('cheque', '
 $('editPayTransfer')?.addEventListener('click', () => setNotePayMethod('transfer', 'edit'));
 $('editPayCheque')?.addEventListener('click', () => setNotePayMethod('cheque', 'edit'));
 
+/*__PAY_CONFIRM_JS__*/
 function openPay(acct, note, billamt, discount, bankname) {
+  if (reopenIfPaySaving('dlgPay')) return;
   const bill = Number(billamt || 0);
   const disc = Number(discount || 0);
   const net = Math.max(0, bill - disc);
@@ -3440,7 +3466,7 @@ $('btnClosePay').onclick = () => $('dlgPay').close();
 $('btnCancelPay').onclick = () => $('dlgPay').close();
 $('btnConfirmPay').onclick = async () => {
   if (!WRITE_ENABLED) { $('payMsg').innerHTML = '<p class="err">KSS write ปิดอยู่</p>'; return; }
-  if (!payTarget) return;
+  if (!payTarget || isPaySaving('dlgPay')) return;
   const chkno = settleMethod === 'transfer' ? ($('payChkno').value.trim() || 'โอน')
     : settleMethod === 'cash' ? $('payChkno').value.trim()
     : $('payChkno').value.trim();
@@ -3451,19 +3477,38 @@ $('btnConfirmPay').onclick = async () => {
   if (chkamt <= 0 && payTarget.netamt > 0) {
     $('payMsg').innerHTML = '<p class="err">กรอกจำนวนเงินที่จ่าย</p>'; return;
   }
+  const payload = {
+    acctno: payTarget.acctno, noteno: payTarget.noteno,
+    settle_method: settleMethod, chkno, chkamt,
+    chkdate: $('payChkdate').value,
+    pay_bank: $('payBankSelect').value.trim()
+  };
+  $('payMsg').innerHTML = '';
+  const ok = await confirmPay({
+    title: 'ยืนยันบันทึกการจ่าย',
+    rows: [
+      ['รหัสเจ้าหนี้', payload.acctno],
+      ['เลขใบวางบิล', displayNoteno(payload.noteno)],
+      ['วิธีชำระ', settleLabel(settleMethod) + (settleMethod === 'cheque' ? ` · เลขที่ ${chkno}` : '')],
+    ],
+    amountLabel: 'ยอดเงิน',
+    amount: chkamt,
+    note: 'กดยืนยันเมื่อจ่ายเงินจริงแล้วเท่านั้น',
+    okLabel: 'ยืนยันบันทึกการจ่าย',
+  });
+  if (!ok) return;
+  setPayState('dlgPay', 'saving');
   try {
     const res = await api('/vouchers', {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({
-        acctno: payTarget.acctno, noteno: payTarget.noteno,
-        settle_method: settleMethod, chkno, chkamt,
-        chkdate: $('payChkdate').value,
-        pay_bank: $('payBankSelect').value.trim()
-      })
+      body: JSON.stringify(payload)
     });
     $('payMsg').innerHTML = `<p class="ok">บันทึกแล้ว · ${esc(res.voucno)}</p>`;
-    setTimeout(() => { $('dlgPay').close(); showTab('awaitproof'); }, 700);
-  } catch (e) { $('payMsg').innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+    setTimeout(() => { setPayState('dlgPay', ''); $('dlgPay').close(); showTab('awaitproof'); }, 700);
+  } catch (e) {
+    setPayState('dlgPay', '');
+    $('payMsg').innerHTML = `<p class="err">${esc(e.message)}</p>`;
+  }
 };
 
 let vendorTimer = null;
