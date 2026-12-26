@@ -52,6 +52,12 @@ th,td{border-bottom:1px solid #eaecf0;padding:7px 4px;text-align:left;vertical-a
 .hidden{display:none!important}
 a{color:var(--red);font-weight:600}
 .status-cancel{color:var(--bad);font-weight:700}
+button.danger{background:var(--bad)}
+.cancel-note{color:var(--bad);font-size:12px;max-width:18rem;overflow-wrap:anywhere}
+dialog{border:0;border-radius:14px;padding:16px;width:min(440px,calc(100vw - 24px));color:var(--text)}
+dialog::backdrop{background:rgba(15,23,42,.45)}
+dialog h3{margin:0 0 6px;font-size:16px;color:var(--bad)}
+dialog textarea{width:100%}
 .status-draft{color:#1d4ed8;font-weight:700}
 .status-printed{color:#b54708;font-weight:700}
 .stock-over td{background:#fff1f0}
@@ -182,9 +188,23 @@ iframe.toframe{width:100%;min-height:75vh;border:1px solid var(--line);border-ra
   <iframe class="toframe" id="toFrame" title="ใบเต็ม TO" src="about:blank"></iframe>
 </section>
 </main>
+<dialog id="cnCancelDlg">
+  <h3>ยกเลิกใบลดหนี้ <span id="cnCancelNo"></span></h3>
+  <p class="meta" id="cnCancelInfo"></p>
+  <p class="meta">ระบบจะตัดสต็อกที่รับคืนออกและยกเลิกยอดลดหนี้ลูกหนี้ บิลขายและการรับชำระเดิมไม่เปลี่ยน · ยกเลิกแล้วย้อนกลับไม่ได้</p>
+  <label class="field"><span>เหตุผลที่ยกเลิก (จำเป็น)</span>
+    <textarea id="cnCancelReason" rows="3" maxlength="300"></textarea>
+  </label>
+  <p class="meta err" id="cnCancelErr"></p>
+  <div class="row" style="justify-content:flex-end">
+    <button type="button" class="ghost" id="cnCancelBack">ปิด</button>
+    <button type="button" class="danger" id="cnCancelOk" disabled>ยืนยันยกเลิกใบลดหนี้</button>
+  </div>
+</dialog>
 <script>
 const USER = __USER_JSON__;
 const WRITE = __WRITE__;
+const CAN_CANCEL_CN = __CAN_CANCEL_CN__;
 const TO_BILL_TOKEN = __TO_BILL_TOKEN_JSON__;
 const SEARCH_PAGE_SIZE = 40;
 const state = {
@@ -207,6 +227,7 @@ function toBillHref(params){
 }
 
 const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money = (n) => Number(n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
 function stockUnits(ln){ return Number(ln.qty||0) * (Number(ln.mtp||1) || 1); }
 function unitChoices(p){
@@ -874,6 +895,9 @@ async function init() {
       else status = '<span class="status-draft">ฉบับร่าง</span>';
     } else if (b.canceled) {
       status = '<span class="status-cancel">ยกเลิก</span>';
+      const who = [b.canceled_by, b.canceled_at].filter(Boolean).join(' · ');
+      if (b.cancel_reason) status += `<div class="cancel-note">${esc(b.cancel_reason)}</div>`;
+      if (who) status += `<div class="cancel-note">${esc(who)}</div>`;
     } else {
       status = b.kind==='cntad' ? 'CNTAD' : 'TAD';
     }
@@ -887,6 +911,11 @@ async function init() {
       }
     } else if (b.kind==='cntad') {
       actions = `<a href="/online-sale/print/cntad/${encodeURIComponent(b.billno)}" target="_blank">พิมพ์</a>`;
+      if (CAN_CANCEL_CN && WRITE && !b.canceled) {
+        actions += b.cancel_block
+          ? ` · <span class="meta">ยกเลิกไม่ได้: ${esc(b.cancel_block)}</span>`
+          : ` · <a href="#" class="status-cancel" data-cancel-cn="${esc(b.billno)}">ยกเลิกใบลดหนี้</a>`;
+      }
     } else {
       actions = `<a href="/online-sale/print/tad/${encodeURIComponent(b.billno)}" target="_blank">พิมพ์ TAD</a>`;
     }
@@ -1003,6 +1032,11 @@ async function init() {
       try { await loadDraftForEdit(a.dataset.editDraft); }
       catch (err) { alert(err.message); }
     });
+    box.querySelectorAll('a[data-cancel-cn]').forEach(a => a.onclick = (e) => {
+      e.preventDefault();
+      const bill = bills.find(b => b.billno === a.dataset.cancelCn);
+      if (bill) openCnCancel(bill);
+    });
     box.querySelectorAll('a[data-cancel-draft]').forEach(a => a.onclick = async (e) => {
       e.preventDefault();
       if (!confirm('ยืนยันยกเลิกฉบับร่างนี้?')) return;
@@ -1011,6 +1045,36 @@ async function init() {
         $('doSearch').click();
       } catch (err) { alert(err.message); }
     });
+  }
+  function openCnCancel(bill){
+    const dlg = $('cnCancelDlg'), reason = $('cnCancelReason'), ok = $('cnCancelOk'), back = $('cnCancelBack');
+    let busy = false;
+    const sync = () => { ok.disabled = busy || !reason.value.trim(); back.disabled = busy; };
+    $('cnCancelNo').textContent = bill.billno;
+    $('cnCancelInfo').textContent = `อ้างอิง ${bill.online_po || '-'} · ยอด ${money(Math.abs(bill.aftertax))} บาท`;
+    $('cnCancelErr').textContent = '';
+    reason.value = '';
+    sync();
+    reason.oninput = sync;
+    back.onclick = () => dlg.close();
+    dlg.oncancel = (e) => { if (busy) e.preventDefault(); };
+    ok.onclick = async () => {
+      if (busy || !reason.value.trim()) return;
+      busy = true; sync();
+      $('cnCancelErr').textContent = '';
+      try {
+        const data = await api('/api/returns/'+encodeURIComponent(bill.billno)+'/cancel', {
+          method:'POST', body: JSON.stringify({reason: reason.value.trim()}),
+        });
+        dlg.close();
+        const stock = (data.result.stock || []).map(s => `${s.bcode}: ${s.before} → ${s.after}`).join('\\n');
+        alert(`ยกเลิก ${bill.billno} แล้ว` + (stock ? '\\nสต็อก\\n' + stock : ''));
+        $('doSearch').click();
+      } catch (err) { $('cnCancelErr').textContent = err.message; }
+      finally { busy = false; sync(); }
+    };
+    dlg.showModal();
+    reason.focus();
   }
   function renderSearchResults(bills, toDocs){
     state.searchBills = bills || [];
@@ -1096,11 +1160,18 @@ init().catch(e => { $('saleMsg').textContent = e.message; $('saleMsg').className
 """
 
 
-def page(*, user_name: str = "", write_enabled: bool = False, to_bill_token: str = "") -> str:
+def page(
+    *,
+    user_name: str = "",
+    write_enabled: bool = False,
+    to_bill_token: str = "",
+    can_cancel_cn: bool = False,
+) -> str:
     who = (user_name or "operator").strip()
     return (
         _HTML.replace("__USER_JSON__", json.dumps(who, ensure_ascii=False))
         .replace("__USER__", html_lib.escape(who))
         .replace("__WRITE__", "true" if write_enabled else "false")
+        .replace("__CAN_CANCEL_CN__", "true" if can_cancel_cn else "false")
         .replace("__TO_BILL_TOKEN_JSON__", json.dumps((to_bill_token or "").strip(), ensure_ascii=False))
     )

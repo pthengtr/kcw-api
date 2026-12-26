@@ -7,6 +7,10 @@ GRANT INSERT ON dbo.SIMAS TO [python_writer];
 GRANT SELECT ON dbo.SIDET TO [python_writer];
 GRANT INSERT ON dbo.SIDET TO [python_writer];
 
+-- Edit TAD / cancel CNTAD
+GRANT UPDATE ON dbo.SIMAS TO [python_writer];
+GRANT UPDATE ON dbo.SIDET TO [python_writer];
+
 -- Stock cut / restore on sale and return
 GRANT SELECT ON dbo.ICMAS TO [python_writer];
 GRANT UPDATE ON dbo.ICMAS TO [python_writer];

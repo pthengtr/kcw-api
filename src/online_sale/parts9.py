@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import text
 
 from src.online_sale.errors import OnlineSaleError
+from src.online_sale.writers.cntad_simas import cntad_cancel_block
 from src.parts9_explorer.db import format_sql_error, get_site_engine
 from src.transfer.parts9 import lookup_transfer_product
 
@@ -37,7 +38,10 @@ _SEARCH = text(
       BEFORETAX AS beforetax,
       TAX AS tax,
       AFTERTAX AS aftertax,
-      CANCELED AS canceled
+      CANCELED AS canceled,
+      NOTENO AS noteno, VOUCNO1 AS voucno1, VOUCNO2 AS voucno2,
+      PAID AS paid, CASHED AS cashed, CASHAMT AS cashamt, CHKAMT AS chkamt,
+      POSTED1 AS posted1, POSTED2 AS posted2, DONE AS done
     FROM dbo.SIMAS WITH (NOLOCK)
     WHERE (
         UPPER(LTRIM(RTRIM(BILLNO))) LIKE 'TAD%'
@@ -222,6 +226,7 @@ def search_bills(
             continue
         billno = str(r.get("billno") or "").strip().upper()
         kind = "cntad" if billno.startswith("CNTAD") else "tad"
+        block = cntad_cancel_block(dict(r)) if kind == "cntad" else None
         out.append(
             {
                 "billno": billno,
@@ -236,6 +241,8 @@ def search_bills(
                 "tax": _num(r.get("tax")),
                 "aftertax": _num(r.get("aftertax")),
                 "canceled": str(r.get("canceled") or "N").strip().upper() == "Y",
+                # Why this CNTAD cannot be cancelled; empty when it can.
+                "cancel_block": block[1] if block else "",
             }
         )
     return out

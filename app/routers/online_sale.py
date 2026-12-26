@@ -6,12 +6,14 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
+from src.online_sale.access import can_cancel_cntad
 from src.online_sale.config import get_online_sale_settings
 from src.online_sale.errors import OnlineSaleError
 from src.online_sale.net import is_private_lan
 from src.online_sale.service import (
     bill_payload,
     cancel_draft_payload,
+    cancel_return_payload,
     check_po_payload,
     draft_payload,
     meta_payload,
@@ -62,6 +64,10 @@ class ReturnBody(BaseModel):
     reason_note: str = ""
     confirm_unmapped: bool = False
     lines: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class CancelReturnBody(BaseModel):
+    reason: str = Field(default="", max_length=300)
 
 
 def _settings():
@@ -251,6 +257,7 @@ def ui_home(request: Request):
                 user_name=_actor(ident),
                 write_enabled=settings.write_enabled,
                 to_bill_token=to_bill_token,
+                can_cancel_cn=can_cancel_cntad(ident.line_user_id),
             ),
             service_id="online-sale",
             api_base="/online-sale/_shell",
@@ -444,6 +451,23 @@ def api_returns(request: Request, body: ReturnBody):
             _actor(ident),
             line_user_id=ident.line_user_id,
             confirm_unmapped=confirm,
+        )
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/returns/{billno}/cancel")
+def api_cancel_return(request: Request, billno: str, body: CancelReturnBody):
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        if not can_cancel_cntad(ident.line_user_id):
+            raise OnlineSaleError(
+                "forbidden", "ยกเลิกใบลดหนี้ได้เฉพาะ Admin/Exec ที่เปิดจาก LINE", status=403
+            )
+        return cancel_return_payload(
+            billno, body.reason, _actor(ident), line_user_id=ident.line_user_id
         )
     except Exception as exc:
         return _err(exc)

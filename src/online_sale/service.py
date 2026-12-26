@@ -10,7 +10,9 @@ from src.online_sale.config import get_online_sale_settings
 from src.online_sale.errors import OnlineSaleError
 from src.online_sale.bill_sheets import (
     get_bill_cancellation,
+    get_bill_cancellations,
     get_bill_sheet_reason,
+    save_bill_cancellation,
     save_bill_sheet,
 )
 from src.online_sale.issuers import resolve_print_issuer, save_doc_issuer
@@ -28,7 +30,7 @@ from src.online_sale.shops import (
     tax_id_from_remarks,
     validate_online_po,
 )
-from src.online_sale.writers.cntad_simas import post_cntad
+from src.online_sale.writers.cntad_simas import cancel_cntad, post_cntad
 from src.online_sale.writers.tad_simas import post_tad, update_tad
 from src.staff.errors import StaffMappingError
 from src.staff.profiles import issuer_label_for_actor, require_staff_mapping
@@ -185,6 +187,14 @@ def search_payload(
                 date_to=date_to_excl,
                 platform=platform,
             )
+
+    canceled = get_bill_cancellations([b["billno"] for b in bills if b.get("canceled")])
+    for bill in bills:
+        recorded = canceled.get(bill["billno"])
+        if recorded:
+            bill["cancel_reason"] = recorded["reason"]
+            bill["canceled_by"] = recorded["canceled_by"]
+            bill["canceled_at"] = recorded["canceled_at"]
 
     to_hits: list[dict[str, Any]] = []
     if want_bills and kind_key not in ("draft", "drafts"):
@@ -470,6 +480,45 @@ def save_return_payload(
     except Exception:
         pass
     return {"ok": True, "result": result, "bill": enriched, "original": original}
+
+
+def cancel_return_payload(
+    billno: str, reason: str, actor: str, *, line_user_id: str = ""
+) -> dict[str, Any]:
+    """Cancel a CNTAD that is not billed, paid, or in a closed period.
+
+    The caller has already checked that the user is admin/exec.
+    """
+    settings = get_online_sale_settings()
+    if not settings.write_enabled:
+        raise OnlineSaleError("write_disabled", "ยังไม่เปิด ONLINE_SALE_WRITE_ENABLED", status=403)
+    reason_text = (reason or "").strip()
+    if not reason_text:
+        raise OnlineSaleError("reason", "ระบุเหตุผลที่ยกเลิกใบลดหนี้")
+    canceled_by = issuer_label_for_actor(line_user_id=line_user_id, display_name=actor)
+
+    def record(result: dict[str, Any]) -> None:
+        try:
+            save_bill_cancellation(
+                result,
+                reason=reason_text,
+                canceled_by=canceled_by,
+                line_user_id=line_user_id,
+            )
+        except Exception as exc:
+            raise OnlineSaleError(
+                "history",
+                "บันทึกประวัติการยกเลิกไม่สำเร็จ — ยังไม่ได้ยกเลิกใบลดหนี้ ลองใหม่อีกครั้ง",
+                status=502,
+            ) from exc
+
+    result = cancel_cntad(billno=billno, record=record)
+    try:
+        # Refresh the stored sheet so the VAT register shows the cancelled stamp.
+        print_cntad_html(result["billno"])
+    except Exception:
+        pass
+    return {"ok": True, "result": result}
 
 
 def _enrich_tad_for_print(bill: dict[str, Any]) -> dict[str, Any]:
