@@ -505,8 +505,20 @@ def _enrich_with_vendor_names(products: list[dict[str, Any]]) -> list[dict[str, 
     return products
 
 
+def _size_value_sql(slot: int, *, oring_thickness: bool = False) -> str:
+    """Trimmed SIZE{slot}.
+
+    O-ring thickness (slot 2 of CODE1=O) is SIZE2; most old rows left it blank
+    (or "0") and hold the thickness in SIZE3, so fall back to that for them.
+    """
+    col = f"LTRIM(RTRIM(COALESCE(CONVERT(varchar(40), SIZE{slot}), '')))"
+    if oring_thickness and slot == 2:
+        return f"CASE WHEN {col} IN ('', '0') THEN {_size_value_sql(3)} ELSE {col} END"
+    return col
+
+
 def _primary_term_match_parts(
-    key: str, *, include_size_slot: int | None = None
+    key: str, *, include_size_slot: int | None = None, oring_thickness: bool = False
 ) -> list[str]:
     """Match a token against OEM (PCODE), factory (MCODE), codes, name, location, SIZE."""
     parts = [
@@ -524,7 +536,7 @@ def _primary_term_match_parts(
     if include_size_slot is not None:
         parts.insert(
             0,
-            f"LTRIM(RTRIM(COALESCE(CONVERT(varchar(40), SIZE{include_size_slot}), ''))) LIKE :{key}",
+            f"{_size_value_sql(include_size_slot, oring_thickness=oring_thickness)} LIKE :{key}",
         )
     return parts
 
@@ -550,9 +562,12 @@ def _term_match_sql(
     include_size_slot: int | None = None,
     include_remarks: bool = True,
     extra_clause: str = "",
+    oring_thickness: bool = False,
 ) -> str:
     """Match a token against primary product fields and optionally ICMAS.REMARKS."""
-    parts = _primary_term_match_parts(key, include_size_slot=include_size_slot)
+    parts = _primary_term_match_parts(
+        key, include_size_slot=include_size_slot, oring_thickness=oring_thickness
+    )
     if extra_clause:
         parts.append(extra_clause)
     if include_remarks:
@@ -561,19 +576,23 @@ def _term_match_sql(
 
 
 def _primary_term_match_sql(
-    key: str, *, include_size_slot: int | None = None, extra_clause: str = ""
+    key: str,
+    *,
+    include_size_slot: int | None = None,
+    extra_clause: str = "",
+    oring_thickness: bool = False,
 ) -> str:
     """Primary fields only — used to rank remarks-only hits below code matches."""
-    parts = _primary_term_match_parts(key, include_size_slot=include_size_slot)
+    parts = _primary_term_match_parts(
+        key, include_size_slot=include_size_slot, oring_thickness=oring_thickness
+    )
     if extra_clause:
         parts.append(extra_clause)
     return "(" + " OR ".join(parts) + ")"
 
 
-def _size_exact_sql(slot: int, key: str) -> str:
-    return (
-        f"LTRIM(RTRIM(COALESCE(CONVERT(varchar(40), SIZE{slot}), ''))) = :{key}"
-    )
+def _size_exact_sql(slot: int, key: str, *, oring_thickness: bool = False) -> str:
+    return f"{_size_value_sql(slot, oring_thickness=oring_thickness)} = :{key}"
 
 
 # Internal BCODE is 8 digits, optional letter/digit suffix. Shorter digit
@@ -681,6 +700,8 @@ def search_products(
     if cat in CATEGORY_LABELS:
         where.append("LEFT(LTRIM(RTRIM(BCODE)), 2) = :category")
         params["category"] = cat
+    # All three sizes given = the user is matching each slot literally.
+    oring_thickness = parsed.code1 == "O" and len(parsed.sizes) < 3
     if code_size:
         for slot, val, key in (
             (1, parsed.size1, "sz1"),
@@ -688,7 +709,7 @@ def search_products(
             (3, parsed.size3, "sz3"),
         ):
             if val:
-                where.append(_size_exact_sql(slot, key))
+                where.append(_size_exact_sql(slot, key, oring_thickness=oring_thickness))
                 params[key] = val
         for i, term in enumerate(parsed.text_terms):
             key = f"t{i}"
@@ -701,9 +722,21 @@ def search_products(
             key = f"sz{i}"
             extra = _extra_numbers_clause(params, key, sz)
             primary_bits.append(
-                _primary_term_match_sql(key, include_size_slot=i, extra_clause=extra)
+                _primary_term_match_sql(
+                    key,
+                    include_size_slot=i,
+                    extra_clause=extra,
+                    oring_thickness=oring_thickness,
+                )
             )
-            where.append(_term_match_sql(key, include_size_slot=i, extra_clause=extra))
+            where.append(
+                _term_match_sql(
+                    key,
+                    include_size_slot=i,
+                    extra_clause=extra,
+                    oring_thickness=oring_thickness,
+                )
+            )
             _set_term_like_params(params, key, sz)
         for i, term in enumerate(parsed.text_terms):
             key = f"t{i}"
