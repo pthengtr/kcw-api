@@ -97,9 +97,11 @@ systemctl --user enable --now kcw-pay-notes
 curl -s http://127.0.0.1:8791/health
 ```
 
-SQL grants for `python_writer` (run on HQ `PARTS9` as admin, e.g. WinRM + `sqlcmd -E`):
+SQL grants for `python_writer` (HQ `PARTS9`, applied with the KSS Windows login over WinRM + `sqlcmd -E`). Re-run whenever the SQL file changes:
 
-`scripts/sql/grant_pay_notes_writer.sql`
+`scripts/sql/grant_pay_notes_writer.sql` · `python scripts/apply_pay_notes_grants.py` (needs `KSS_SMB_PASSWORD`)
+
+Without `UPDATE` on `BPDET`, ยกเลิกการชำระ fails with **400** `permission_denied`.
 
 Supabase: schema `pay_note` (vendor_bank, reminder, payment_cancel) + image bucket paths under `public/pay_note/…`. Migrations `2026082712*_pay_note_*.sql`, `20260827140000_pay_note_reminder_discount.sql` (`discount_mode` / `discount_input` / `discount_amount` on reminder), `20260828120000_pay_note_reminder_kbiz_datetime.sql` (`kbiz_datetime` optional on reminder), `20260831120000_pay_note_remark_structured.sql` (`bill_month` + `remark_extra` on reminder), `20260828100000_pay_note_reminder_settle.sql` + `20260911140000_pay_note_reminder_pay_method.sql` (`settle_method` intended at create: `transfer` | `cheque`; confirmed at voucher, may be `cash`), `20260908120000_pay_note_vendor_bank_from_party.sql` (one-time copy of `public.party_bank_info` into `pay_note.vendor_bank`), `2026112514*_pay_note_payment_cancel*.sql` (await-proof payment cancel audit).
 
