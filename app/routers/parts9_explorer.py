@@ -73,6 +73,9 @@ class ProductCreateBody(BaseModel):
     mcode: str = ""
     location1: str = ""
     code1: str = ""
+    size1: str = ""
+    size2: str = ""
+    size3: str = ""
     cost: float = 0
     price1: float = 0
     qtymin: float = 0
@@ -95,6 +98,9 @@ class ProductUpdateBody(BaseModel):
     mcode: str | None = None
     location1: str | None = None
     code1: str | None = None
+    size1: str | None = None
+    size2: str | None = None
+    size3: str | None = None
     cost: float | None = None
     price1: float | None = None
     # Explicit null clears the slot; omit the key to leave it unchanged.

@@ -5,7 +5,12 @@ the host page: ``$``, ``esc``, ``COPY_ICON``, ``setEditMsg``, ``apiJson``, ``CAN
 ``CATEGORY_LABELS``, ``PF_CATEGORIES_URL`` (GET -> ``{categories}``) and ``PF_PRODUCT_URL``
 (GET ``<url><bcode>?site=hq`` -> ``{product}``), plus the base form CSS classes
 (``edit-grid``, ``edit-msg``, ``field``, ``field-lbl``, ``copy-btn`` ...).
+รหัสคุม (CODE1) names and its SIZE1–3 labels come from ``query.py`` (same as รหัส+ขนาด search).
 """
+
+import json
+
+from src.parts9_explorer.query import CODE1_LABELS, SIZE_LABELS
 
 PRODUCT_FORM_CSS = r"""/* Compact manage form (Minimal Classic): tight 2-col grid, no group frames. */
 .edit-compact .edit-grid { gap:.3rem .5rem; }
@@ -33,6 +38,8 @@ PRODUCT_FORM_CSS = r"""/* Compact manage form (Minimal Classic): tight 2-col gri
 .pf-hint { color:var(--muted); font-size:.74rem; }
 .pf-inline { display:flex; gap:.25rem; align-items:center; }
 .pf-inline input { flex:1; min-width:0; }
+.pf-sizes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.3rem .5rem; }
+.pf-sizes input { width:100%; min-width:0; }
 .pf-l-wrap { display:flex; flex-direction:column; gap:.25rem; }
 .pf-l-wrap .pf-no-reorder { font-size:.78rem; color:var(--muted); display:flex; gap:.35rem; align-items:center; }
 .pf-l-wrap .pf-no-reorder input { margin:0; }
@@ -40,7 +47,9 @@ PRODUCT_FORM_CSS = r"""/* Compact manage form (Minimal Classic): tight 2-col gri
 .edit-inline-actions { display:flex; flex-wrap:wrap; gap:.3rem; margin-top:.25rem; }
 """
 
-PRODUCT_FORM_JS = r"""function normPartNo(v) { return String(v || "").replace(/[-\s]+/g, "").toUpperCase(); }
+PRODUCT_FORM_JS = r"""const PF_CODE1_LABELS = __PF_CODE1_LABELS__;
+const PF_SIZE_LABELS = __PF_SIZE_LABELS__;
+function normPartNo(v) { return String(v || "").replace(/[-\s]+/g, "").toUpperCase(); }
 function xnumRowHtml(v) {
   return "<div class='xnum-row'><input class='xnum' maxlength='60' placeholder='เบอร์เพิ่มเติม' value='"+esc(v||"")+"'/>"
     +"<button type='button' class='mini-btn' data-xnum-del aria-label='ลบเบอร์' title='ลบเบอร์'>✕</button></div>";
@@ -115,6 +124,67 @@ function pfReadL(px) {
   const n = Number(s);
   return Number.isFinite(n) ? n : 0;
 }
+// รหัสคุม = ICMAS.CODE1. Codes without a name (N, B, M ...) are in use too, so they stay selectable.
+function pfCode1FieldHtml(px) {
+  const named = Object.keys(PF_CODE1_LABELS).sort();
+  const other = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").filter(c => named.indexOf(c) < 0);
+  return "<label class='field'><span class='field-lbl'>รหัสคุม</span><select id='"+px+"Code1'>"
+    +"<option value=''>— ไม่ระบุ —</option>"
+    +named.map(c => "<option value='"+c+"'>"+esc(c+" — "+PF_CODE1_LABELS[c])+"</option>").join("")
+    +"<optgroup label='รหัสอื่น'>"+other.map(c => "<option value='"+c+"'>"+c+"</option>").join("")+"</optgroup>"
+    +"</select></label>";
+}
+function pfSizesHtml(px) {
+  return "<div class='span2 pf-sizes' id='"+px+"Sizes' hidden>"+[1,2,3].map(n =>
+    "<label class='field' id='"+px+"Size"+n+"Slot' hidden><span class='field-lbl' id='"+px+"Size"+n+"Lbl'></span>"
+    +"<input id='"+px+"Size"+n+"' maxlength='5' autocomplete='off'/></label>").join("")+"</div>";
+}
+function pfSetCode1(px, code) {
+  const sel = $(px+"Code1"), c = String(code || "").trim();
+  if (!sel) return;
+  // Keep a legacy code that is not in the list (e.g. "จ") instead of silently blanking it.
+  if (c && !Array.from(sel.options).some(o => o.value === c)) {
+    const opt = document.createElement("option");
+    opt.value = opt.textContent = c;
+    sel.appendChild(opt);
+  }
+  sel.value = c;
+}
+// Show the SIZE1–3 slots the selected code uses. A slot the code does not name but that was loaded
+// with data (e.g. old O-rings with the thickness in SIZE3) stays visible, so nothing is hidden or lost.
+function pfRenderSizes(px) {
+  const code = pfVal(px, "Code1");
+  const labels = PF_SIZE_LABELS[code] || (code ? ["SIZE1", "SIZE2", "SIZE3"] : []);
+  let any = false;
+  for (let n = 1; n <= 3; n++) {
+    const show = !!(labels[n-1] || $(px+"Size"+n).dataset.loaded);
+    $(px+"Size"+n+"Lbl").textContent = labels[n-1] || "SIZE"+n+" (ข้อมูลเดิม)";
+    $(px+"Size"+n+"Slot").hidden = !show;
+    any = any || show;
+  }
+  $(px+"Sizes").hidden = !any;
+}
+function pfSetSizes(px, v) {
+  for (let n = 1; n <= 3; n++) {
+    const val = String(v["size"+n] == null ? "" : v["size"+n]).trim();
+    pfSet(px, "Size"+n, val);
+    $(px+"Size"+n).dataset.loaded = val;
+  }
+  pfRenderSizes(px);
+}
+function pfReadSizes(px) {
+  const out = {};
+  for (let n = 1; n <= 3; n++) out["size"+n] = $(px+"Size"+n+"Slot").hidden ? "" : pfVal(px, "Size"+n);
+  return out;
+}
+// Edit mode: only the sizes that differ from what was loaded; untouched SIZE1–3 are never sent.
+function pfChangedSizes(px) {
+  const now = pfReadSizes(px), out = {};
+  for (let n = 1; n <= 3; n++) {
+    if (now["size"+n] !== ($(px+"Size"+n).dataset.loaded || "")) out["size"+n] = now["size"+n];
+  }
+  return out;
+}
 function pfBcodeCopyHtml(px, code) {
   const c = String(code || "").trim();
   return "<button type='button' class='copy-btn' id='"+px+"BcodeCopy' data-copy='"+esc(c)+"'"
@@ -164,7 +234,8 @@ function productFormHtml(px, opts) {
     +pfInput(px, "Pcode", "เบอร์แท้")
     +pfInput(px, "Mcode", "เบอร์โรงงาน")
     +pfInput(px, "Vendor", "เจ้าหนี้", lock("Vendor"))
-    +pfInput(px, "Code1", "กลุ่มสินค้า (CODE1)", "maxlength='1'")
+    +pfCode1FieldHtml(px)
+    +pfSizesHtml(px)
     +(CAN_SEE_COST ? pfInput(px, "Cost", "ทุน", "type='number' step='any' min='0'") : "")
     +pfInput(px, "Price1", "ราคาขาย 1", "type='number' step='any' min='0'", CAN_SEE_COST ? "" : "span2")
     +pfInput(px, "Price2", "ราคาขาย 2", "type='number' step='any' min='0'")
@@ -228,7 +299,7 @@ function pfFill(px, v) {
   pfSet(px, "Ui", v.ui == null ? "ชิ้น" : v.ui);
   pfSet(px, "Descr", v.descr); pfSet(px, "Model", v.model); pfSet(px, "Brand", v.brand);
   pfSet(px, "Pcode", v.pcode); pfSet(px, "Mcode", v.mcode);
-  pfSet(px, "Vendor", v.vendor); pfSet(px, "Code1", v.code1);
+  pfSet(px, "Vendor", v.vendor); pfSetCode1(px, v.code1); pfSetSizes(px, v);
   pfSet(px, "Cost", v.cost); pfSet(px, "Price1", v.price1);
   pfSet(px, "Loc", v.location1);
   pfSetL(px, v.qtymin != null ? v.qtymin : 0);
@@ -252,6 +323,7 @@ function pfRead(px) {
     remarks: ($(px+"Remarks") || {}).value ? $(px+"Remarks").value.trim() : "",
     extra_numbers: pfExtras(px),
   };
+  Object.assign(body, pfReadSizes(px));
   for (let n = 2; n <= 5; n++) body["price"+n] = num("Price"+n) > 0 ? num("Price"+n) : null;
   if (CAN_SEE_COST && pfVal(px, "Cost") !== "") body.cost = Number(pfVal(px, "Cost"));
   return body;
@@ -263,6 +335,7 @@ function pfValuesFromProduct(p) {
   const v = {
     bcode: "", category: (String(p.bcode || "").match(/^\d{2}/) || [""])[0], ui: p.ui1 || "ชิ้น", descr: p.descr, model: p.model, brand: p.brand,
     pcode: p.pcode, mcode: p.mcode, vendor: p.vendor, code1: p.code1,
+    size1: p.size1, size2: p.size2, size3: p.size3,
     price1: pr.PRICE1, location1: p.location1 != null ? p.location1 : p.location,
     qtymin: 0, remarks: p.remarks_text || "", extra_numbers: (p.extra_numbers || []).filter(Boolean),
   };
@@ -311,6 +384,9 @@ function wireProductForm(px, msgId) {
   $(px+"More").addEventListener("toggle", () => growTextarea(rem));
   const noReorder = $(px+"NoReorder");
   if (noReorder) noReorder.addEventListener("change", () => pfApplyNoReorder(px));
+  $(px+"Code1").addEventListener("change", () => pfRenderSizes(px));
   pfLoadCategories(px);
 }
-"""
+""".replace(
+    "__PF_CODE1_LABELS__", json.dumps(CODE1_LABELS, ensure_ascii=False)
+).replace("__PF_SIZE_LABELS__", json.dumps(SIZE_LABELS, ensure_ascii=False))
