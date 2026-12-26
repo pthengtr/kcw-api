@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -32,6 +32,28 @@ def _iso_date(val: Any) -> Any:
     if isinstance(val, date):
         return val.isoformat()
     return val
+
+
+def credit_term_days(val: Any) -> int | None:
+    """ARMAS.TERM credit days. Zero / blank means no usable default."""
+    if val is None or val == "":
+        return None
+    try:
+        days = int(val)
+    except (TypeError, ValueError):
+        return None
+    if days <= 0:
+        return None
+    return days
+
+
+def suggested_due_date(term: Any, *, as_of: date | None = None) -> str | None:
+    """Default billing-note due date = as-of date + customer credit days."""
+    days = credit_term_days(term)
+    if days is None:
+        return None
+    base = as_of or datetime.now(_BKK).date()
+    return (base + timedelta(days=days)).isoformat()
 
 
 def _to_float(val: Any, default: float = 0.0) -> float:
@@ -122,7 +144,7 @@ def search_debtors(site: str, q: str, *, limit: int = 30) -> list[dict[str, Any]
 
 
 def get_debtor(site: str, acctno: str) -> dict[str, Any] | None:
-    """ARMAS row for printable bill header (address + tax id)."""
+    """ARMAS row for printable bill header (address + tax id + credit term)."""
     acct = (acctno or "").strip()
     if not acct:
         return None
@@ -134,7 +156,8 @@ def get_debtor(site: str, acctno: str) -> dict[str, Any] | None:
           LTRIM(RTRIM(ACCTNAME)) AS acctname,
           LTRIM(RTRIM(COALESCE(ADDR1, ''))) AS addr1,
           LTRIM(RTRIM(COALESCE(ADDR2, ''))) AS addr2,
-          LTRIM(RTRIM(COALESCE(MOBILE, ''))) AS tax_id
+          LTRIM(RTRIM(COALESCE(MOBILE, ''))) AS tax_id,
+          TERM AS term_days
         FROM dbo.ARMAS
         WHERE LTRIM(RTRIM(ACCTNO)) = :acctno
           AND ISNULL(CANCELED, 'N') <> 'Y'
@@ -150,6 +173,9 @@ def get_debtor(site: str, acctno: str) -> dict[str, Any] | None:
     item = dict(row)
     parts = [str(item.get("addr1") or "").strip(), str(item.get("addr2") or "").strip()]
     item["address"] = "\n".join(p for p in parts if p)
+    term = credit_term_days(item.pop("term_days", None))
+    item["term"] = term
+    item["suggested_due_date"] = suggested_due_date(term)
     return item
 
 

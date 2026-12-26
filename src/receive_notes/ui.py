@@ -850,9 +850,9 @@ tr.row-receipt-canceled td.num { color:#b91c1c; text-decoration:line-through; }
               </div>
             </div>
             <div style="margin-top:.85rem">
-              <label class="lbl" for="dueDate">วันครบกำหนดชำระ (optional)</label>
+              <label class="lbl" for="dueDate">วันครบกำหนดชำระ</label>
               <input class="inp date-ce" id="dueDate" type="date" lang="en" inputmode="none"/>
-              <p class="date-hint">ว่างไว้ = ใช้วันนี้ · แตะวันที่เพื่อเปิดปฏิทิน · ปี ค.ศ.</p>
+              <p class="date-hint" id="dueDateHint">เลือกวันครบกำหนดชำระก่อนบันทึก · แตะวันที่เพื่อเปิดปฏิทิน · ปี ค.ศ.</p>
             </div>
             <div style="margin:.55rem 0 .15rem">
               <label class="lbl" for="noteReceiveBank">บัญชีสำหรับรับชำระ (optional)</label>
@@ -1814,7 +1814,6 @@ function showTab(name) {
   });
   $('pageTitle').textContent = `รับชำระลูกหนี้ · ${SITE}`;
   setCrumb(name);
-  if (name === 'create' && !$('dueDate').value) $('dueDate').value = todayISO();
   if (name === 'pending') loadPending();
   if (name === 'voucher') loadVouchers();
   if (name === 'byap') loadByAp();
@@ -2510,6 +2509,9 @@ function fillPrintSheet(det, row) {
     `<div class="pv-k">เลขที่เอกสาร</div><div class="pv-docno">${esc(docno)}</div>`,
     `<div class="pv-k">วันที่</div><div>${esc(fmtDate(docDate))}</div>`,
   ];
+  if (!voucno) {
+    rightFields.push(`<div class="pv-k">วันครบกำหนดชำระ</div><div>${esc(fmtDate(due))}</div>`);
+  }
   if (voucno) {
     rightFields.push(`<div class="pv-k">เลขที่ใบวางบิลอ้างอิง</div><div>${esc(displayNoteno(noteno))}</div>`);
   }
@@ -3776,6 +3778,32 @@ document.addEventListener('click', (e) => {
   }
 });
 
+function setDueDateHint(term) {
+  const hint = $('dueDateHint');
+  if (!hint) return;
+  const days = Number(term);
+  if (days > 0) {
+    hint.textContent = `ค่าเริ่มต้นจากเครดิตลูกค้า ${days} วัน · แก้ไขได้ · ปี ค.ศ.`;
+  } else {
+    hint.textContent = 'เลือกวันครบกำหนดชำระก่อนบันทึก · แตะวันที่เพื่อเปิดปฏิทิน · ปี ค.ศ.';
+  }
+}
+async function applyCreateDueDefault(acctno) {
+  if ($('dueDate')) $('dueDate').value = '';
+  setDueDateHint(null);
+  if (!acctno) return;
+  try {
+    const debtor = await api('/debtor?acctno=' + encodeURIComponent(acctno));
+    const term = Number(debtor && debtor.term);
+    const suggested = String((debtor && debtor.suggested_due_date) || '').slice(0, 10);
+    if (term > 0 && suggested.length === 10) {
+      $('dueDate').value = suggested;
+      setDueDateHint(term);
+    }
+  } catch (_) {
+    // Leave the date empty so staff must pick it before save.
+  }
+}
 async function pickVendor(acctno, acctname) {
   picked = {acctno, acctname};
   $('vendorQ').value = `${acctno} — ${acctname}`;
@@ -3783,7 +3811,7 @@ async function pickVendor(acctno, acctname) {
   $('pickedVendor').classList.remove('hidden');
   $('vendorResults').classList.add('hidden');
   fillRemarkForm('note', {}, acctno);
-  if (!$('dueDate').value) $('dueDate').value = todayISO();
+  await applyCreateDueDefault(acctno);
   await loadBills();
 }
 
@@ -3955,11 +3983,12 @@ async function createNote({ openPayAfter = false } = {}) {
     || (btnCreate && btnCreate.dataset.busy === '1')
     || (btnAndPay && btnAndPay.dataset.busy === '1');
   if (createBusy) return;
-  const due = $('dueDate').value || todayISO();
+  const due = ($('dueDate').value || '').trim();
   const billnos = [...$('billList').querySelectorAll('input:checked')].map(x => x.value);
   $('createMsg').innerHTML = '';
   if (!WRITE_ENABLED) { $('createMsg').innerHTML = '<p class="err">KSS write ปิดอยู่ (RECEIVE_NOTES_WRITE_ENABLED)</p>'; return; }
   if (!picked) { $('createMsg').innerHTML = '<p class="err">เลือกลูกหนี้</p>'; return; }
+  if (!due) { $('createMsg').innerHTML = '<p class="err">เลือกวันครบกำหนดชำระก่อนบันทึก</p>'; return; }
   if (!billnos.length) { $('createMsg').innerHTML = '<p class="err">เลือกบิลอย่างน้อย 1</p>'; return; }
   const { total } = selectedBillTotal();
   if (discExceedsBill(resolveDiscAmount(total), total)) {
@@ -4020,6 +4049,7 @@ async function createNote({ openPayAfter = false } = {}) {
     noteReceiveBankKey = '';
     fillReceiveBankSelect($('noteReceiveBank'), '');
     setDiscMode('amount');
+    await applyCreateDueDefault(picked?.acctno || '');
     await loadBills();
     if (openPayAfter) {
       // Keep note in รอรับชำระ/รอคืนเงิน if modal is closed without settle.

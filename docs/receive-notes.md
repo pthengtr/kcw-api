@@ -23,7 +23,10 @@ Template: [`pay-notes.md`](./pay-notes.md) — same Layout / Process / Function 
 - No manual เลขที่ใบวางบิล (system allocates)
 - No เอกสารแนบ on create (we issue the note ourselves)
 - Optional **บัญชีสำหรับรับชำระ** (company bank shown on billing note; not required)
-- Flow: เลือกลูกหนี้ → เลือกบิล → ส่วนลด (ถ้ามี) → บัญชีรับชำระ (optional) → บันทึก
+- ต้องระบุ **วันครบกำหนดชำระ** ก่อนบันทึก (ระบบไม่ใส่ให้อัตโนมัติ)
+- ถ้าลูกหนี้มี `ARMAS.TERM` (จำนวนวันเครดิต) ระบบใส่ค่าเริ่มต้น = วันนี้ + TERM และแก้ไขได้
+- ใบวางบิลเดิมไม่ถูกเปลี่ยนวันครบกำหนดย้อนหลัง
+- Flow: เลือกลูกหนี้ → เลือกบิล → ส่วนลด (ถ้ามี) → วันครบกำหนดชำระ → บัญชีรับชำระ (optional) → บันทึก
 
 ### Number series
 
@@ -51,7 +54,7 @@ Mixed VAT/Non-VAT bills → reject (`mixed_jourmode`). Voucher is **note-first o
 ### Print format
 
 - Company header matches ใบ TO (logo / name / address / phone / tax id)
-- Left: customer code, name, address, tax id; Right: doc no, date, ref note (receipt), bill month
+- Left: customer code, name, address, tax id; Right: doc no, date, due date (billing note), ref note (receipt), bill month
 - `@page { margin: 0 }` to avoid browser print header/footer chrome
 - Receipt title **ใบเสร็จรับเงิน** (prefix `RC` / `RCN`, or `RVI` for marketplace TAD); checkboxes show actual BRDET settle only
 - Bill pick / note bill lists: `BILLDATE DESC` (newest first)
