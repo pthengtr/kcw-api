@@ -10,7 +10,12 @@ from src.receive_notes.company_banks import (
     resolve_company_receive_account,
 )
 from src.receive_notes.noteno import buddhist_yymm, note_stem
-from src.receive_notes.parts9 import infer_settle_method, sort_bills_for_display
+from src.receive_notes.parts9 import (
+    credit_term_days,
+    infer_settle_method,
+    sort_bills_for_display,
+    suggested_due_date,
+)
 from src.receive_notes.tiger import ar_pos_bill_id, is_ar_pos_bill_id, receipt_id_from_pos_bill_id
 from src.receive_notes.writer import voucher_stem
 from src.staff_shell.catalog import get_service
@@ -185,6 +190,76 @@ def test_ensure_open_note_blocks_received(monkeypatch):
         assert False, "expected NoteOverlayConflict"
     except rn_db.NoteOverlayConflict as exc:
         assert exc.code == "already_received"
+
+
+def test_customer_credit_term_suggests_due_date():
+    from datetime import date
+
+    assert credit_term_days(30) == 30
+    assert credit_term_days("14") == 14
+    assert credit_term_days(0) is None
+    assert credit_term_days(None) is None
+    assert credit_term_days("") is None
+    assert suggested_due_date(30, as_of=date(2026, 12, 26)) == "2027-01-25"
+    assert suggested_due_date(None, as_of=date(2026, 12, 26)) is None
+    assert suggested_due_date(0, as_of=date(2026, 12, 26)) is None
+
+
+def test_get_debtor_exposes_credit_term(monkeypatch):
+    from src.receive_notes import parts9 as rn_parts9
+
+    class _Result:
+        def mappings(self):
+            return self
+
+        def first(self):
+            return {
+                "acctno": "7PCH",
+                "acctname": "พีซีเอช",
+                "addr1": "ระยอง",
+                "addr2": "",
+                "tax_id": "123",
+                "term_days": 30,
+            }
+
+    class _Conn:
+        def execute(self, *_a, **_k):
+            return _Result()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    class _Eng:
+        def connect(self):
+            return _Conn()
+
+    monkeypatch.setattr(rn_parts9, "get_site_engine", lambda *_a, **_k: _Eng())
+    monkeypatch.setattr(rn_parts9, "suggested_due_date", lambda term, as_of=None: "2027-01-25" if term == 30 else None)
+    row = rn_parts9.get_debtor("HQ", "7PCH")
+    assert row["term"] == 30
+    assert row["suggested_due_date"] == "2027-01-25"
+    assert row["address"] == "ระยอง"
+
+
+def test_ui_create_requires_due_date_and_prints_it():
+    from src.receive_notes import ui as rn_ui
+
+    html = rn_ui.page(user_name="Test", site="HQ", write_enabled=True)
+    assert 'id="dueDate"' in html
+    assert "วันครบกำหนดชำระ (optional)" not in html
+    assert "ว่างไว้ = ใช้วันนี้" not in html
+    assert "เลือกวันครบกำหนดชำระก่อนบันทึก" in html
+    assert "applyCreateDueDefault" in html
+    assert "/debtor?acctno=" in html
+    create_fn = html[html.index("async function createNote") : html.index("$('btnCreateNote').onclick")]
+    assert "todayISO()" not in create_fn
+    assert "เลือกวันครบกำหนดชำระก่อนบันทึก" in create_fn
+    print_fn = html[html.index("function fillPrintSheet") : html.index("function printDetail")]
+    assert "วันครบกำหนดชำระ" in print_fn
+    assert "if (!voucno)" in print_fn
 
 
 def test_ui_exports_and_tabs():

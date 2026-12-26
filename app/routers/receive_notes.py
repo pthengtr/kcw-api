@@ -962,6 +962,24 @@ def api_banks(request: Request, acctno: str = ""):
     return []
 
 
+@router.get("/api/debtor")
+def api_debtor(request: Request, acctno: str = ""):
+    _, err = _require_api(request)
+    if err:
+        return err
+    settings = _settings()
+    acct = (acctno or "").strip()
+    if not acct:
+        return JSONResponse({"error": "acctno required"}, status_code=400)
+    try:
+        row = get_debtor(settings.site, acct)
+    except RuntimeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=502)
+    if not row:
+        return JSONResponse({"error": "debtor not found"}, status_code=404)
+    return row
+
+
 @router.get("/api/debtor-summary")
 def api_debtor_summary(request: Request, acctno: str = ""):
     _, err = _require_api(request)
