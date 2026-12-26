@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""Split the free item out of paid bill KBN691201046 (7PB, -202511/02128).
+
+The bill was keyed as 11 @ 2,545.4545 = 28,000. The vendor sold 10 @ 2,800 and gave
+1 free. The app refuses to amend a paid bill, and that rule stays: this script handles
+this one bill only and refuses if anything on it differs from what was reviewed.
+
+Writes (only with --apply):
+  PARTS9  PIDET line 10 -> 10 @ 2,800 = 28,000; new PIDET line 20 -> 1 @ 0; PIMAS.LINES = 2
+  Overlay hq_receive.lines, plus one receipt_amendments row (before/after history)
+
+Never writes: bill totals, VAT, PAID / NOTENO / VOUCNO2, voucher P6903-088, credit note
+-202512/00062, ICMAS cost, ICLOW. Stock must be identical before and after or PARTS9 is
+rolled back (trg_PIDET_sync_icmas_qtyoh2 rebuilds QTYOH2 on every PIDET write).
+
+Accounting impact to approve first: this bill's unit cost becomes 2,800 (was 2,545.4545),
+so reports that recost sales made from this purchase may show a higher cost.
+
+Usage:
+  python scripts/remediate_kbn691201046_free_line.py                          # read-only preview
+  python scripts/remediate_kbn691201046_free_line.py --apply --approved-by "NAME"
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import uuid
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+from sqlalchemy import text
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+
+KBN = "KBN691201046"
+RECEIPT_ID = "98050b83-723e-43f9-b56b-b36b5e75f6eb"
+BILLNO = "-202511/02128"
+ACCTNO = "7PB"
+VOUCNO = "P6903-088"
+CN_BILLNO = "-202512/00062"
+BCODE = "30052792"
+
+BEFORETAX, TAX, NET = 28000.0, 1960.0, 29960.0
+OLD_LINES = [(10, BCODE, 11.0, 28000.0)]
+NEW_LINES = [(10, BCODE, 10.0, 28000.0), (20, BCODE, 1.0, 0.0)]
+PAID_PRICE = 2800.0
+CN_QTY, CN_NET = -2.0, -5992.0
+
+# Same id on every run, so a retry can never add a second history row.
+AMENDMENT_ID = str(uuid.uuid5(uuid.NAMESPACE_URL, f"kcw-api/{KBN}/split-free-line"))
+
+_BILL = "LTRIM(RTRIM(BILLNO)) = :bn AND LTRIM(RTRIM(ACCTNO)) = :acct AND LTRIM(RTRIM(BILLTYPE)) = '1'"
+_PARAMS = {"bn": BILLNO, "acct": ACCTNO}
+
+
+class Refused(SystemExit):
+    """Live data is not what was reviewed; nothing is written."""
+
+
+def _require(ok: bool, message: str) -> None:
+    if not ok:
+        raise Refused(f"REFUSED: {message}")
+
+
+def _near(a: Any, b: float) -> bool:
+    return abs(float(a or 0) - b) <= 0.005
+
+
+def read_state(conn, *, lock: bool = False) -> dict[str, Any]:
+    hint = "WITH (UPDLOCK, HOLDLOCK)" if lock else ""
+
+    def rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [dict(r) for r in conn.execute(text(sql), params).mappings().all()]
+
+    return {
+        "head": rows(
+            f"""
+            SELECT BILLDATE, BEFORETAX, TAX, AFTERTAX, DUEAMT, CASHAMT, CHKAMT, CONVERT(int, LINES) AS LINES,
+                   LTRIM(RTRIM(COALESCE(PAID,''))) AS PAID,
+                   LTRIM(RTRIM(COALESCE(NOTENO,''))) AS NOTENO,
+                   LTRIM(RTRIM(COALESCE(VOUCNO2,''))) AS VOUCNO2,
+                   LTRIM(RTRIM(COALESCE(CANCELED,''))) AS CANCELED,
+                   LTRIM(RTRIM(COALESCE(POSTED1,''))) AS POSTED1,
+                   LTRIM(RTRIM(COALESCE(POSTED2,''))) AS POSTED2,
+                   LTRIM(RTRIM(COALESCE(DONE,''))) AS DONE
+            FROM dbo.PIMAS {hint} WHERE {_BILL}
+            """,
+            _PARAMS,
+        ),
+        # Canceled rows included: a leftover LINE 20 would collide with the new one.
+        "lines": rows(
+            f"""
+            SELECT CONVERT(int, LINE) AS LINE, LTRIM(RTRIM(COALESCE(BCODE,''))) AS BCODE,
+                   CONVERT(float, QTY) AS QTY, CONVERT(float, AMOUNT) AS AMOUNT,
+                   LTRIM(RTRIM(COALESCE(CANCELED,''))) AS CANCELED
+            FROM dbo.PIDET {hint} WHERE {_BILL} ORDER BY LINE
+            """,
+            _PARAMS,
+        ),
+        "credit_notes": rows(
+            """
+            SELECT LTRIM(RTRIM(m.BILLNO)) AS BILLNO, m.AFTERTAX,
+                   LTRIM(RTRIM(COALESCE(m.VOUCNO2,''))) AS VOUCNO2,
+                   (SELECT SUM(CONVERT(float, d.QTY)) FROM dbo.PIDET d
+                    WHERE d.BILLNO = m.BILLNO AND LTRIM(RTRIM(COALESCE(d.BCODE,''))) = :bcode
+                      AND COALESCE(d.CANCELED,'') <> 'Y') AS QTY
+            FROM dbo.PIMAS m
+            WHERE LTRIM(RTRIM(COALESCE(m.PO,''))) = :bn AND LTRIM(RTRIM(m.ACCTNO)) = :acct
+              AND COALESCE(m.CANCELED,'') <> 'Y'
+            """,
+            {**_PARAMS, "bcode": BCODE},
+        ),
+        "product": rows(
+            f"""
+            SELECT CONVERT(float, COALESCE(QTYOH2,0)) AS QTYOH2, COSTLAST, COSTNET, COSTSET1
+            FROM dbo.ICMAS {hint} WHERE LTRIM(RTRIM(BCODE)) = :bcode
+            """,
+            {"bcode": BCODE},
+        ),
+        # What the PIDET trigger will set QTYOH2 to (same formula as icmas_qtyoh2_pidet_sync.sql).
+        "ledger_qty": rows(
+            """
+            SELECT COALESCE((SELECT SUM(CONVERT(float, QTYBEG2)) FROM dbo.ICMAS WHERE LTRIM(RTRIM(BCODE)) = :bcode), 0)
+                 + COALESCE((SELECT SUM(CONVERT(float, QTY) * COALESCE(NULLIF(CONVERT(float, MTP), 0), 1))
+                             FROM dbo.PIDET WHERE LTRIM(RTRIM(BCODE)) = :bcode
+                               AND COALESCE(JOURMODE,'') <> '0' AND COALESCE(CANCELED,'') <> 'Y'), 0)
+                 - COALESCE((SELECT SUM(CONVERT(float, QTY) * COALESCE(NULLIF(CONVERT(float, MTP), 0), 1))
+                             FROM dbo.SIDET WHERE LTRIM(RTRIM(BCODE)) = :bcode
+                               AND COALESCE(JOURMODE,'') <> '0' AND COALESCE(CANCELED,'') <> 'Y'), 0) AS QTY
+            """,
+            {"bcode": BCODE},
+        )[0]["QTY"],
+    }
+
+
+def _lines_are(lines: list[dict[str, Any]], want: list[tuple[int, str, float, float]]) -> bool:
+    return len(lines) == len(want) and all(
+        ln["LINE"] == no and ln["BCODE"] == bcode and ln["CANCELED"] != "Y"
+        and _near(ln["QTY"], qty) and _near(ln["AMOUNT"], amount)
+        for ln, (no, bcode, qty, amount) in zip(lines, want)
+    )
+
+
+def check_parts9(state: dict[str, Any]) -> bool:
+    """Refuse unless PARTS9 is exactly as reviewed. True when it is already split."""
+    from src.hq_receive.writers.receive_amend import assert_not_period_locked
+
+    _require(len(state["head"]) == 1, f"found {len(state['head'])} PIMAS rows for {BILLNO}")
+    head = state["head"][0]
+    _require(
+        _near(head["BEFORETAX"], BEFORETAX) and _near(head["TAX"], TAX) and _near(head["AFTERTAX"], NET),
+        f"bill totals are not {BEFORETAX:,.2f} + {TAX:,.2f} = {NET:,.2f}",
+    )
+    _require(
+        head["PAID"] == "Y" and head["VOUCNO2"] == VOUCNO,
+        f"bill is not paid by {VOUCNO} (PAID={head['PAID']!r} VOUCNO2={head['VOUCNO2']!r})",
+    )
+    _require(head["CANCELED"] != "Y", "bill is canceled")
+    _require("Y" not in (head["POSTED1"], head["POSTED2"], head["DONE"]), "bill is posted / closed")
+    assert_not_period_locked(head["BILLDATE"])
+
+    cns = state["credit_notes"]
+    _require(
+        len(cns) == 1 and cns[0]["BILLNO"] == CN_BILLNO and cns[0]["VOUCNO2"] == VOUCNO
+        and _near(cns[0]["AFTERTAX"], CN_NET) and _near(cns[0]["QTY"], CN_QTY),
+        f"linked documents are not exactly {CN_BILLNO} ({CN_QTY:g} pcs, {CN_NET:,.2f}): {cns}",
+    )
+    _require(len(state["product"]) == 1, f"found {len(state['product'])} ICMAS rows for {BCODE}")
+    if _lines_are(state["lines"], NEW_LINES) and head["LINES"] == 2:
+        return True
+    _require(_lines_are(state["lines"], OLD_LINES), f"bill lines are not as reviewed: {state['lines']}")
+    _require(
+        _near(state["product"][0]["QTYOH2"], float(state["ledger_qty"])),
+        f"on-hand {state['product'][0]['QTYOH2']:g} differs from the stock ledger {state['ledger_qty']:g}; "
+        "any PIDET write would move stock, so fix the stock first",
+    )
+    return False
+
+
+def split_parts9(conn) -> None:
+    """Split the line inside the caller's transaction; raise (= roll back) on any side effect."""
+    before = read_state(conn, lock=True)
+    if check_parts9(before):
+        return
+    for sql in (
+        f"UPDATE dbo.PIDET SET QTY = 10, PRICE = 2800 WHERE {_BILL} AND CONVERT(int, LINE) = 10",
+        f"""
+        INSERT INTO dbo.PIDET (
+          JOURMODE, JOURTYPE, JOURDATE, BILLTYPE, BILLDATE, BILLNO, LINE, ITEMNO, BCODE, PCODE, MCODE,
+          DETAIL, WHNUMBER, LOCATION1, STATUS, SERIAL, TAXIC, EXMPT, ISVAT, QTY, UI, MTP, PRICE, VAT,
+          AMOUNT, ACCTNO, PAID, DONE, CANCELED)
+        SELECT JOURMODE, JOURTYPE, JOURDATE, BILLTYPE, BILLDATE, BILLNO, 20, 2, BCODE, PCODE, MCODE,
+          DETAIL, WHNUMBER, LOCATION1, STATUS, SERIAL, TAXIC, 'N', ISVAT, 1, UI, MTP, 0, VAT,
+          0, ACCTNO, PAID, DONE, CANCELED
+        FROM dbo.PIDET WHERE {_BILL} AND CONVERT(int, LINE) = 10
+        """,
+        f"UPDATE dbo.PIMAS SET LINES = 2 WHERE {_BILL}",
+    ):
+        res = conn.execute(text(sql), _PARAMS)
+        _require(res.rowcount == 1, f"expected 1 row, got {res.rowcount}: {' '.join(sql.split())[:60]}")
+
+    after = read_state(conn)
+    _require(_lines_are(after["lines"], NEW_LINES), f"unexpected lines after write: {after['lines']}")
+    _require(
+        after["head"] == [{**before["head"][0], "LINES": 2}], "bill header changed beyond LINES"
+    )
+    _require(after["credit_notes"] == before["credit_notes"], "credit note changed")
+    _require(after["product"] == before["product"], "stock or product cost moved")
+
+
+def overlay_lines(receipt: dict[str, Any]) -> list[dict[str, Any]]:
+    """New overlay lines, or refuse when the overlay bill is not as reviewed."""
+    from src.hq_receive.calc import compute_totals
+
+    lines = receipt.get("lines") or []
+    _require(
+        receipt.get("kcw_billno") == KBN and receipt.get("pimas_billno") == BILLNO
+        and _near(receipt.get("net"), NET),
+        "overlay receipt is not the reviewed bill",
+    )
+    _require(
+        [(int(ln["line_no"]), ln["bcode"]) for ln in lines] == [(10, BCODE)]
+        and _near(lines[0]["qty"], 11) and _near(lines[0]["amount"], BEFORETAX),
+        "overlay lines are not as reviewed",
+    )
+
+    def line(no: int, qty: float, cost: float, amount: float) -> dict[str, Any]:
+        return {
+            **lines[0], "line_no": no, "qty": qty, "bill_qty": qty, "received_qty": qty,
+            "cost": cost, "unit_cost_4dp": cost, "amount": amount, "line_base_2dp": amount,
+        }
+
+    new = [line(10, 10.0, PAID_PRICE, BEFORETAX), line(20, 1.0, 0.0, 0.0)]
+    totals = compute_totals([dict(ln) for ln in new], receipt)
+    _require(
+        _near(totals["net"], NET) and _near(totals["tax"], TAX), f"overlay totals would change: {totals['net']}"
+    )
+    return new
+
+
+def save_overlay(receipt: dict[str, Any], lines: list[dict[str, Any]], *, approved_by: str) -> None:
+    from src.hq_receive import service
+
+    new_receipt = {**receipt, "lines": lines}
+    service._save_amendment_with_retry(
+        RECEIPT_ID,
+        body={},
+        lines=lines,
+        audit={
+            "amendment_id": AMENDMENT_ID,
+            "pimas_billno": BILLNO,
+            "reason": f"แยกของแถม 10+1 ในบิลที่ชำระแล้ว ({VOUCNO}) ยอดสุทธิคงเดิม — อนุมัติโดย {approved_by}",
+            "changes": service.amendment_changes(receipt, new_receipt),
+            "before": service._receipt_snapshot(receipt),
+            "after": service._receipt_snapshot(new_receipt),
+            "parts9": {
+                "old_aftertax": NET, "aftertax": NET, "beforetax": BEFORETAX, "tax": TAX,
+                "stock_changes": [], "po_changes": [],
+                "cost_changes": [{"bcode": BCODE, "old_cost": 2545.4545, "new_cost": PAID_PRICE}],
+                "warnings": [f"ใบลดหนี้ {CN_BILLNO} และทุนล่าสุดในสินค้าไม่เปลี่ยน"],
+            },
+        },
+        actor=approved_by,
+        billno=BILLNO,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--apply", action="store_true", help="write PARTS9 and the overlay")
+    parser.add_argument("--approved-by", default="", help="who approved the accounting impact (kept in history)")
+    args = parser.parse_args(argv)
+    approved_by = args.approved_by.strip()
+    if args.apply and not approved_by:
+        parser.error("--apply needs --approved-by")
+
+    load_dotenv(REPO / ".env")
+    load_dotenv("/home/hqadmin/projects/kcw-api/.env")  # stable checkout on hq-ubuntu-server
+
+    from src.hq_receive import db, db_v2
+    from src.hq_receive.config import get_hq_receive_settings
+    from src.transfer.writers._engine import reader_engine_for_branch, writer_engine_for_branch
+
+    with reader_engine_for_branch("hq").connect() as conn:
+        state = read_state(conn)
+    print("PIMAS  ", state["head"])
+    print("PIDET  ", state["lines"])
+    print("CN     ", state["credit_notes"])
+    print("ICMAS  ", state["product"], "ledger qty:", state["ledger_qty"])
+    done = check_parts9(state)
+
+    receipt = db.get_receipt(RECEIPT_ID)
+    status = str(receipt.get("status") or "")
+    print("Overlay", {k: receipt.get(k) for k in ("kcw_billno", "status", "net", "vat")},
+          [(ln["line_no"], ln["qty"], ln["cost"], ln["amount"]) for ln in receipt["lines"]])
+    if done and status == "confirmed" and len(receipt["lines"]) == 2:
+        print("Already split in PARTS9 and the overlay. Nothing to do.")
+        return 0
+    lines = overlay_lines(receipt)
+    # "confirming" is only valid when an earlier run wrote PARTS9 but not the overlay.
+    _require(
+        status == "editing" or (done and status == "confirming"),
+        f"overlay status is {status!r}; unlock the bill (ปลดล็อกแก้ไข) first",
+    )
+    print("PLAN    line 10: 11 @ 2,545.4545 -> 10 @ 2,800 = 28,000 | line 20: 1 @ 0 | net stays 29,960")
+    if not args.apply:
+        print("PREVIEW ONLY. Nothing written.")
+        return 0
+
+    _require(get_hq_receive_settings().write_enabled, "HQ_RECEIVE_PIMAS_WRITE_ENABLED is off")
+    db_v2.assert_amendment_log_ready()
+    if status == "editing":
+        db_v2.claim_amend(RECEIPT_ID, actor=approved_by)
+    try:
+        with writer_engine_for_branch("hq").begin() as conn:
+            split_parts9(conn)
+    except BaseException:
+        if status == "editing":
+            db_v2.release_amend_claim(RECEIPT_ID, actor=approved_by)
+        raise
+    save_overlay(receipt, lines, approved_by=approved_by)
+    print("APPLIED. PARTS9 and overlay split; history row", AMENDMENT_ID)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
