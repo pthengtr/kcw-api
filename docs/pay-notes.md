@@ -64,7 +64,7 @@ Requires `OPENAI_API_KEY` and `PAY_NOTES_AI_ENABLED=true` (default on when key i
 - `GET /api/bills?acctno=&noteno=` — bills for edit UI (attached + **credit** pickable when no `noteno`)
 - `GET /api/cash-buy/bills?acctno=` — unpaid cash / COD bills for the จ่ายบิลซื้อสด tab (all vendors when `acctno` omitted)
 - `POST /api/cash-buy/settle` — one-shot note + voucher for cash bills (`bank_id`, `pay_bank`, `chkdate`, `billnos[]`); no bill-image requirement; response includes `voucno` and `stage=await_proof`
-- `GET /api/vouchered?proof=awaiting|done|all` — vouchered board (removed: `/api/awaiting-proof`, `/api/paid`)
+- `GET /api/vouchered?proof=awaiting|done|all&page=&page_size=&q=&bill_month=&date_from=&date_to=&method=` — one page of the vouchered board, newest payment first: `{items, total, total_all, page, page_size, pages}` (removed: `/api/awaiting-proof`, `/api/paid`). Proof status for all vouchers comes from one listing of the payment image folder; `502` if that listing fails. Items carry `has_proof`, not the images (use the note detail)
 - `POST /api/vouchers` — record payment (allocates `VOUCNO`, stamps `PIMAS`, inserts `BPDET`). **409/400** if already vouchered (`code: already_vouchered`)
 - `POST /api/vouchers/cancel` — **cancel await-proof payment only** (required `reason`): soft-cancel `BPDET` (`CANCELED='Y'`), clear `PVMAS`/`PIMAS` payment stamps, keep the note + reminder so it returns to รอชำระ for a new payment. Writes `pay_note.payment_cancel`. **409** if proof already attached (`has_proof`) or not vouchered
 - `GET /api/vouchers/cancel-history?acctno=&noteno=` — payment-cancel audit rows

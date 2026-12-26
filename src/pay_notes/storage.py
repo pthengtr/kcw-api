@@ -57,8 +57,11 @@ def bill_image_prefix(acctno: str, noteno: str) -> str:
     return f"public/pay_note/bill/{acct}/{note}"
 
 
+PAYMENT_IMAGE_ROOT = "public/pay_note/payment"
+
+
 def payment_image_prefix(voucno: str) -> str:
-    return f"public/pay_note/payment/{safe_storage_segment(voucno, default='vouc')}"
+    return f"{PAYMENT_IMAGE_ROOT}/{safe_storage_segment(voucno, default='vouc')}"
 
 
 def public_url(path: str) -> str | None:
@@ -88,6 +91,36 @@ def list_folder(client, prefix: str) -> list[dict[str, Any]]:
         url = public_url(rel)
         out.append({"name": name, "path": rel, "url": url})
     return out
+
+
+def list_payment_proof_prefixes(client, *, batch_size: int = 1000) -> set[str]:
+    """Every ``payment_image_prefix`` that holds at least one proof image.
+
+    Listing the parent folder answers "has proof?" for all vouchers at once,
+    instead of one Storage call per voucher. Unlike ``list_folder`` this raises
+    when Storage fails: an empty set would show every paid voucher as awaiting.
+    """
+    settings = get_pay_notes_settings()
+    bucket = client.storage.from_(settings.supabase_image_bucket or "pictures")
+    out: set[str] = set()
+    offset = 0
+    while True:
+        items = bucket.list(
+            PAYMENT_IMAGE_ROOT,
+            {
+                "limit": batch_size,
+                "offset": offset,
+                "sortBy": {"column": "name", "order": "asc"},
+            },
+        )
+        # Stop on empty, not on a short batch: the server may cap below batch_size.
+        if not items:
+            return out
+        offset += len(items)
+        for item in items:
+            # Storage reports sub-folders with a null id; loose files are not vouchers.
+            if item.get("name") and item.get("id") is None:
+                out.add(f"{PAYMENT_IMAGE_ROOT}/{item['name']}")
 
 
 def upload_bytes(client, path: str, data: bytes, *, content_type: str = "image/jpeg") -> str:

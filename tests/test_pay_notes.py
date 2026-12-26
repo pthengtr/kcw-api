@@ -1,3 +1,7 @@
+from unittest.mock import MagicMock, patch
+
+from fastapi.testclient import TestClient
+
 from src.handlers.pay_notes_entry import is_pay_notes_command
 from src.pay_notes.net import rewrite_base_port
 from src.pay_notes.ui import initials, page
@@ -15,6 +19,7 @@ from src.pay_notes.parts9 import (
 from src.pay_notes.baht_text import baht_text
 from src.pay_notes.storage import (
     bill_image_prefix,
+    list_payment_proof_prefixes,
     payment_image_prefix,
     safe_storage_filename,
     safe_storage_segment,
@@ -450,42 +455,189 @@ def test_page_has_voucher_and_proof_tabs():
     assert "กรุณาระบุเหตุผลการยกเลิก" in html
 
 
-def test_await_proof_board_lists_newest_payment_first():
-    """The API returns oldest first; a new payment must be on page 1, not the last page."""
+class _FakeStorage:
+    """Storage bucket that counts list calls and can cap its page size."""
+
+    def __init__(self, folders, *, cap=1000, error=None):
+        self.entries = [{"name": name, "id": None} for name in folders]
+        self.cap = cap
+        self.error = error
+        self.calls = []
+
+    @property
+    def storage(self):
+        return self
+
+    def from_(self, _bucket):
+        return self
+
+    def list(self, path=None, options=None):
+        self.calls.append((path, options))
+        if self.error:
+            raise self.error
+        start = options["offset"]
+        return self.entries[start : start + min(options["limit"], self.cap)]
+
+
+def _voucher_row(voucno, day, *, acctno="7BNT", bill_month=None, remark=""):
+    return {
+        "acctno": acctno,
+        "acctname": "บริษัท ทดสอบ",
+        "noteno": f"N-{voucno}",
+        "voucno": voucno,
+        "VOUCDATE": day,
+        "NETAMT": 100.0,
+        "reminder": {"bill_month": bill_month, "remark": remark, "remark_extra": ""},
+    }
+
+
+def _get_vouchered(rows, storage, chkno_by_voucno=None, **params):
+    from app.pay_notes_app import app
+
+    methods_read = []
+
+    def attach(_site, batch):
+        methods_read.append([r["voucno"] for r in batch])
+        for row in batch:
+            row["chkno"] = (chkno_by_voucno or {}).get(row["voucno"], "โอน")
+            row["settle_method"] = infer_settle_method(row["chkno"])
+
+    with (
+        patch("app.routers.pay_notes._require_api", return_value=(None, None)),
+        patch("app.routers.pay_notes.get_pay_notes_supabase_client", return_value=storage),
+        patch("app.routers.pay_notes.list_board_reminders", return_value=[]),
+        patch("app.routers.pay_notes.list_vouchered_notes", return_value=[dict(r) for r in rows]),
+        patch("app.routers.pay_notes.attach_voucher_payment", side_effect=attach),
+    ):
+        res = TestClient(app).get("/pay-notes/api/vouchered", params=params)
+    return res, methods_read
+
+
+def test_vouchered_board_checks_proof_in_one_batch_and_pages():
+    """No per-voucher Storage call; a new payment must be on page 1, not the last page."""
+    rows = [_voucher_row(f"P6911-{i:03d}", "2026-11-23") for i in range(1, 41)] + [
+        _voucher_row("P6912-060", "2026-12-26", acctno="7ORB"),
+        _voucher_row("P6912-061", "2026-12-26", acctno="7SSY"),
+    ]
+    storage = _FakeStorage([f"P6911-{i:03d}" for i in range(1, 21)])
+    res, methods_read = _get_vouchered(rows, storage, proof="awaiting", page_size=10)
+    assert res.status_code == 200
+    body = res.json()
+    assert (body["total"], body["total_all"], body["page"], body["pages"]) == (22, 22, 1, 3)
+    vouchers = [r["voucno"] for r in body["items"]]
+    assert vouchers[:3] == ["P6912-061", "P6912-060", "P6911-040"]
+    assert len(vouchers) == 10
+    assert {r["stage"] for r in body["items"]} == {"await_proof"}
+    # One listing plus the empty page that ends it, whatever the voucher count.
+    assert len(storage.calls) == 2
+    # BPDET is read for the visible page only.
+    assert methods_read == [vouchers]
+
+    done, _ = _get_vouchered(rows, storage, proof="done", page=99, page_size=10)
+    body = done.json()
+    assert (body["total"], body["page"], body["pages"]) == (20, 2, 2)
+    assert {r["stage"] for r in body["items"]} == {"voucher"}
+    assert all(r["has_proof"] for r in body["items"])
+
+
+def test_vouchered_board_search_and_filters_run_on_the_server():
+    rows = [
+        _voucher_row("P6910-001", "2026-10-05", acctno="7ORB", bill_month="2026-09-01"),
+        _voucher_row("P6911-001", "2026-11-05", acctno="7SSY", remark="ค่าอะไหล่ด่วน"),
+        _voucher_row("P6912-001", "2026-12-05", acctno="7SSY", bill_month="2026-11-01"),
+    ]
+    storage = _FakeStorage([r["voucno"] for r in rows])
+
+    def found(**params):
+        res, _ = _get_vouchered(rows, storage, {"P6911-001": "00123"}, proof="done", **params)
+        assert res.json()["total_all"] == 3
+        return [r["voucno"] for r in res.json()["items"]]
+
+    assert found(q=" 7orb ") == ["P6910-001"]
+    assert found(q="อะไหล่ด่วน") == ["P6911-001"]
+    assert found(q="9/2026") == ["P6910-001"]
+    assert found(q="ไม่มี") == []
+    assert found(bill_month="2026-11") == ["P6912-001"]
+    assert found(date_from="2026-11-05", date_to="2026-11-30") == ["P6911-001"]
+    assert found(method="cheque") == ["P6911-001"]
+    assert found(method="transfer") == ["P6912-001", "P6910-001"]
+
+
+def test_vouchered_board_reports_storage_failure_instead_of_awaiting():
+    """A failed proof lookup must not make paid vouchers look like they await proof."""
+    storage = _FakeStorage([], error=RuntimeError("storage down"))
+    res, _ = _get_vouchered([_voucher_row("P6911-001", "2026-11-23")], storage, proof="awaiting")
+    assert res.status_code == 502
+    assert "storage down" in res.json()["error"]
+
+
+def test_list_payment_proof_prefixes_reads_every_page():
+    storage = _FakeStorage([f"P6911-{i:03d}" for i in range(250)], cap=100)
+    storage.entries.append({"name": "loose.jpg", "id": "file-id"})
+    prefixes = list_payment_proof_prefixes(storage)
+    assert len(prefixes) == 250
+    assert payment_image_prefix("P6911-249") in prefixes
+
+
+def test_list_vouchered_notes_stays_under_sql_parameter_limit(monkeypatch):
+    from src.pay_notes import parts9
+
+    param_counts = []
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, _sql, params):
+            param_counts.append(len(params))
+            n = len([k for k in params if k.startswith("a")])
+            rows = [
+                {"acctno": params[f"a{i}"], "noteno": params[f"n{i}"], "voucno": params[f"n{i}"], "VOUCDATE": None}
+                for i in range(n)
+            ]
+            result = MagicMock()
+            result.mappings.return_value.all.return_value = rows
+            return result
+
+    engine = MagicMock()
+    engine.connect.side_effect = Conn
+    monkeypatch.setattr(parts9, "get_site_engine", lambda _site: engine)
+    reminders = [{"acctno": "7BNT", "noteno": f"N{i}"} for i in range(2500)]
+    rows = parts9.list_vouchered_notes("HQ", reminders, with_payment=False)
+    assert len(rows) == 2500
+    assert max(param_counts) <= 2100
+
+
+def test_proof_upload_finds_voucher_that_is_not_on_the_visible_page():
     import json
     import shutil
     import subprocess
 
-    from src.pay_notes.ui import page
-
     node = shutil.which("node")
-    assert node, "node is required to check the await-proof sort"
+    assert node, "node is required to check the proof upload flow"
     html = page(user_name="x", site="HQ", write_enabled=True)
-    filter_fn = html[html.index("function filteredAwaitProof") : html.index("function renderAwaitProof")]
-    start = html.index("function voucDate(r)")
-    vouc_date = html[start : html.index("\n", start)]
-    rows = [
-        {"acctno": "7BNT", "voucno": f"P6911-{i:03d}", "VOUCDATE": "2026-11-23"} for i in range(1, 13)
-    ] + [
-        {"acctno": "7ORB", "voucno": "P6912-060", "VOUCDATE": "2026-12-26"},
-        {"acctno": "7SSY", "voucno": "P6912-061", "VOUCDATE": "2026-12-26"},
-    ]
+    flow = html[html.index("function applyDetailProof") : html.index("async function deleteProofImage")]
     program = (
-        "const els = {afQ: {value: ''}, afBillMonth: {value: ''}};\n"
-        "const $ = id => els[id];\n"
-        "const remBillMonth = () => '';\n"
-        "const remarkSearchHay = () => '';\n"
-        f"{vouc_date}\n"
-        f"const awaitProofRows = {json.dumps(rows)};\n"
-        f"{filter_fn}\n"
-        "const first = filteredAwaitProof().map(r => r.voucno);\n"
-        "els.afQ.value = '7orb';\n"
-        "console.log(JSON.stringify([first, filteredAwaitProof().map(r => r.voucno)]));\n"
+        "const log = [];\n"
+        "const MAX_FILE_BYTES = 10, AI_ENABLED = false;\n"
+        "let awaitProofRows = [], voucherRows = [];\n"
+        "let detailRow = {acctno: '7ORB', noteno: 'N1', voucno: 'P1', stage: 'await_proof', has_proof: false};\n"
+        "globalThis.FormData = class { append() {} };\n"
+        "const fetch = async () => ({ok: true, json: async () => ({})});\n"
+        "const api = async (path) => { log.push(path); return [{path: 'slip.jpg'}]; };\n"
+        "const loadAwaitProof = async () => {}, loadVouchers = async () => {};\n"
+        "const keyOf = r => r.acctno + '|' + r.noteno;\n"
+        "const $ = () => ({close() {}});\n"
+        "const showTab = name => log.push('tab:' + name);\n"
+        "const openDetailByKey = (key, opts) => log.push([key, opts.voucher, opts.row.stage, opts.row.has_proof]);\n"
+        f"{flow}\n"
+        "uploadProofFiles([{name: 'slip.jpg', size: 1}]).then(() => console.log(JSON.stringify(log)));\n"
     )
-    ordered, searched = json.loads(subprocess.check_output([node, "-e", program], text=True))
-    assert ordered[:3] == ["P6912-061", "P6912-060", "P6911-012"]
-    assert len(ordered) == len(rows)
-    assert searched == ["P6912-060"]
+    log = json.loads(subprocess.check_output([node, "-e", program], text=True))
+    assert log == ["/images/payment?voucno=P1", "tab:voucher", ["7ORB|N1", True, "voucher", True]]
 
 
 def test_workflow_meta():
