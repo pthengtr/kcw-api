@@ -207,37 +207,59 @@ def rename_reminder(
     return insert_reminder(client, new_row)
 
 
-def list_reminders(client: Client) -> list[dict[str, Any]]:
-    resp = (
-        _table(client, "reminder")
-        .select("*, vendor_bank(*)")
-        .order("due_date")
-        .execute()
-    )
-    return list(resp.data or [])
+def _read_reminders(
+    client: Client,
+    columns: str,
+    *,
+    acctnos: list[str] | None = None,
+    batch_size: int = 1000,
+) -> list[dict[str, Any]]:
+    """All matching reminders, read past PostgREST's row cap (it truncates silently)."""
+    out: list[dict[str, Any]] = []
+    while True:
+        query = _table(client, "reminder").select(columns)
+        if acctnos is not None:
+            query = query.in_("acctno", acctnos)
+        resp = (
+            query.order("acctno")
+            .order("noteno")
+            .range(len(out), len(out) + batch_size - 1)
+            .execute()
+        )
+        # Stop on empty, not on a short batch: the server may cap below batch_size.
+        if not resp.data:
+            return out
+        out.extend(resp.data)
+
+
+def list_reminders(client: Client, *, acctnos: list[str] | None = None) -> list[dict[str, Any]]:
+    """Full reminders with their vendor bank; ``acctnos`` limits them to those vendors."""
+    if acctnos is not None:
+        acctnos = sorted({a.strip() for a in acctnos if (a or "").strip()})
+        if not acctnos:
+            return []
+    return _read_reminders(client, "*, vendor_bank(*)", acctnos=acctnos)
 
 
 # Reminder fields the vouchered boards show or search; the detail view loads the rest.
 _BOARD_REMINDER_COLS = (
     "acctno, noteno, due_date, kbiz_datetime, settle_method, bill_month, remark, remark_extra"
 )
+# รอชำระ also shows the net amount and opens the edit / pay forms from the row.
+_PENDING_REMINDER_COLS = (
+    f"{_BOARD_REMINDER_COLS}, bank_id, discount_mode, discount_input, discount_amount, "
+    "vendor_bank(bank_name, bank_account_name, bank_account_number)"
+)
 
 
-def list_board_reminders(client: Client, *, batch_size: int = 1000) -> list[dict[str, Any]]:
-    """Slim reminders for the vouchered boards, read past PostgREST's row cap."""
-    out: list[dict[str, Any]] = []
-    while True:
-        resp = (
-            _table(client, "reminder")
-            .select(_BOARD_REMINDER_COLS)
-            .order("acctno")
-            .order("noteno")
-            .range(len(out), len(out) + batch_size - 1)
-            .execute()
-        )
-        if not resp.data:
-            return out
-        out.extend(resp.data)
+def list_board_reminders(client: Client) -> list[dict[str, Any]]:
+    """Slim reminders for the vouchered boards."""
+    return _read_reminders(client, _BOARD_REMINDER_COLS)
+
+
+def list_pending_reminders(client: Client) -> list[dict[str, Any]]:
+    """Slim reminders for the รอชำระ board."""
+    return _read_reminders(client, _PENDING_REMINDER_COLS)
 
 
 def insert_payment_cancel(client: Client, row: dict[str, Any]) -> dict[str, Any]:
