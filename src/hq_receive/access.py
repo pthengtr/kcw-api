@@ -42,3 +42,8 @@ def can_unlock_receipt(line_user_id: str | None) -> bool:
 def can_adopt_legacy_bill(line_user_id: str | None) -> bool:
     """True for LINE admin/exec or Tailscale — import Kacc9 PIMAS into overlay."""
     return _is_elevated(line_user_id)
+
+
+def can_cancel_credit_note(line_user_id: str | None) -> bool:
+    """True for LINE admin/exec or Tailscale — cancel an unpaid HQ credit note."""
+    return _is_elevated(line_user_id)

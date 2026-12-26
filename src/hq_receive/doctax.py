@@ -479,7 +479,10 @@ def _enrich_queue_item(it: dict[str, Any]) -> dict[str, Any]:
             parts.append(str(p.get("reason")))
         detail = " · ".join(str(x) for x in parts if x)
         cn_st = str(p.get("cn_status") or "")
-        if work == "done" or cn_st == "completed":
+        if cn_st == "canceled":
+            status_label = "ยกเลิก"
+            work = "done"
+        elif work == "done" or cn_st == "completed":
             status_label = "ครบแล้ว"
             work = "done"
         elif p.get("is_vat") and cn_st == "awaiting_vendor_doc":
@@ -655,6 +658,7 @@ def _append_credit_notes(
                     "vendor_cn_no": cn.get("vendor_cn_no"),
                     "vendor_cn_date": cn.get("vendor_cn_date"),
                     "can_convert_to_claim": db.return_cn_can_convert_to_claim(cn),
+                    "can_cancel": db.credit_note_can_cancel(cn),
                 },
                 "created_at": cn.get("created_at") or cn.get("updated_at"),
             }

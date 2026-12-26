@@ -1108,6 +1108,7 @@ def save_credit_note(row: dict[str, Any]) -> dict[str, Any]:
         "lines": row.get("lines") or [],
         "kind": kind,
         "reason": (str(row.get("reason") or "").strip() or None),
+        "reopen_po": bool(row.get("reopen_po")),
         "created_by": row.get("created_by"),
         "updated_by": row.get("updated_by") or row.get("created_by"),
         "created_at": row.get("created_at") or _now(),
@@ -1269,15 +1270,34 @@ def return_cn_can_convert_to_claim(cn: dict[str, Any]) -> bool:
     return True
 
 
-def cancel_credit_note(credit_note_id: str, *, actor: str) -> dict[str, Any]:
-    """Mark an overlay credit note canceled. Does not touch PARTS9."""
+def credit_note_can_cancel(cn: dict[str, Any]) -> bool:
+    """Overlay gate for ยกเลิกใบลดหนี้. PARTS9 paid/noted/period checks run on submit."""
+    if str(cn.get("status") or "").strip().lower() == "canceled":
+        return False
+    if str(cn.get("vendor_cn_no") or "").strip():
+        return False
+    if not str(cn.get("cn_billno") or "").strip():
+        return False
+    if credit_note_settles_claim(cn):
+        return False
+    return True
+
+
+def cancel_credit_note(
+    credit_note_id: str, *, actor: str, reason: str = ""
+) -> dict[str, Any]:
+    """Mark an overlay credit note canceled. Does not touch PARTS9 or delete the row."""
     row = get_credit_note(credit_note_id)
     if str(row.get("status") or "") == "canceled":
         raise HqReceiveError("cn_canceled", "ใบลดหนี้นี้ยกเลิกแล้ว")
+    now = _now()
     patch = {
         "status": "canceled",
+        "cancel_reason": (str(reason or "").strip() or None),
+        "canceled_by": actor,
+        "canceled_at": now,
         "updated_by": actor,
-        "updated_at": _now(),
+        "updated_at": now,
     }
     row.update(patch)
     _MEMORY_CREDIT_NOTES[str(row["credit_note_id"])] = row

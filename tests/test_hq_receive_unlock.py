@@ -87,6 +87,8 @@ def test_access_admin_exec_only(monkeypatch):
     assert access.can_adopt_legacy_bill("tailscale") is True
     assert access.can_adopt_legacy_bill("lan") is False
     assert access.can_adopt_legacy_bill("Ustaff") is False
+    assert access.can_cancel_credit_note("Uadmin") is True
+    assert access.can_cancel_credit_note("Ustaff") is False
 
 
 def test_unlock_lock_roundtrip(memory):
