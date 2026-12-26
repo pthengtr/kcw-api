@@ -1,20 +1,28 @@
 #!/usr/bin/env python3
 """Split the free item out of paid bill KBN691201046 (7PB, -202511/02128).
 
-The bill was keyed as 11 @ 2,545.4545 = 28,000. The vendor sold 10 @ 2,800 and gave
-1 free. The app refuses to amend a paid bill, and that rule stays: this script handles
+The bill was keyed as 11 @ 2,545.4545 = 28,000. The original tax invoice says 10 @ 2,800
+plus 1 free. The app refuses to amend a paid bill, and that rule stays: this script handles
 this one bill only and refuses if anything on it differs from what was reviewed.
 
 Writes (only with --apply):
   PARTS9  PIDET line 10 -> 10 @ 2,800 = 28,000; new PIDET line 20 -> 1 @ 0; PIMAS.LINES = 2
   Overlay hq_receive.lines, plus one receipt_amendments row (before/after history)
+  Overlay hq_receive.credit_notes: imports existing credit note -202512/00062 (2 pcs, -5,992).
+          PARTS9 already cut that stock, so the import only reads PARTS9.
 
-Never writes: bill totals, VAT, PAID / NOTENO / VOUCNO2, voucher P6903-088, credit note
--202512/00062, ICMAS cost, ICLOW. Stock must be identical before and after or PARTS9 is
-rolled back (trg_PIDET_sync_icmas_qtyoh2 rebuilds QTYOH2 on every PIDET write).
+Never writes: bill totals, VAT, PAID / NOTENO / VOUCNO2, voucher P6903-088, the PARTS9 credit
+note, sale bills, transfer TFV6812-002, ICMAS cost, ICLOW. Stock must be identical before and
+after or PARTS9 is rolled back (trg_PIDET_sync_icmas_qtyoh2 rebuilds QTYOH2 on every PIDET
+write).
 
-Accounting impact to approve first: this bill's unit cost becomes 2,800 (was 2,545.4545),
-so reports that recost sales made from this purchase may show a higher cost.
+Accounting impact to approve first (live data, 2026-12-26). Money paid does not change, but
+reports take cost from the paid line and ignore the free one, so 2,545.4545 becomes 2,800:
+  FIFO profit      10 pcs in 7 sale bills: cost +2,545.45 at the next rebuild
+  BI profit        6 pcs in 3 sale bills (3-8 Dec 2025): cost +1,527.27 if those rows are rebuilt
+  VAT stock 2026   SYP stock value +509.09 (2 pcs); cost of TAD6903-116 +254.55
+  Transfer         TFV6812-002 stays 2 @ 2,723.64 (old cost + VAT); at 2,800 it would be 2,996.00,
+                   544.72 more in total. It is paid and matches at both branches: left as is.
 
 Usage:
   python scripts/remediate_kbn691201046_free_line.py                          # read-only preview
@@ -260,12 +268,24 @@ def save_overlay(receipt: dict[str, Any], lines: list[dict[str, Any]], *, approv
                 "old_aftertax": NET, "aftertax": NET, "beforetax": BEFORETAX, "tax": TAX,
                 "stock_changes": [], "po_changes": [],
                 "cost_changes": [{"bcode": BCODE, "old_cost": 2545.4545, "new_cost": PAID_PRICE}],
-                "warnings": [f"ใบลดหนี้ {CN_BILLNO} และทุนล่าสุดในสินค้าไม่เปลี่ยน"],
+                "warnings": [
+                    f"ใบลดหนี้ {CN_BILLNO} ทุนล่าสุดในสินค้า และใบโอน TFV6812-002 ไม่เปลี่ยน",
+                    "รายงานกำไรย้อนหลังที่คิดทุนจากบิลนี้จะใช้ 2,800 แทน 2,545.4545",
+                ],
             },
         },
         actor=approved_by,
         billno=BILLNO,
     )
+
+
+def import_credit_note(*, approved_by: str) -> None:
+    """Add the existing PARTS9 credit note to the overlay. Reads PARTS9, never writes it."""
+    from src.hq_receive import db
+    from src.hq_receive.legacy_adopt import adopt_legacy_pimas
+
+    if db.find_credit_note_by_cn_billno(CN_BILLNO) is None:
+        adopt_legacy_pimas(CN_BILLNO, actor=approved_by)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -296,33 +316,45 @@ def main(argv: list[str] | None = None) -> int:
     status = str(receipt.get("status") or "")
     print("Overlay", {k: receipt.get(k) for k in ("kcw_billno", "status", "net", "vat")},
           [(ln["line_no"], ln["qty"], ln["cost"], ln["amount"]) for ln in receipt["lines"]])
-    if done and status == "confirmed" and len(receipt["lines"]) == 2:
-        print("Already split in PARTS9 and the overlay. Nothing to do.")
+    cn = db.find_credit_note_by_cn_billno(CN_BILLNO)
+    print("Overlay CN", cn and {k: cn.get(k) for k in ("cn_billno", "status", "aftertax", "receipt_id")})
+    _require(cn is None or cn.get("receipt_id") == RECEIPT_ID, f"{CN_BILLNO} is linked to another receipt")
+
+    split_saved = done and status == "confirmed" and len(receipt["lines"]) == 2
+    if split_saved and cn:
+        print("Already split and credit note already imported. Nothing to do.")
         return 0
-    lines = overlay_lines(receipt)
-    # "confirming" is only valid when an earlier run wrote PARTS9 but not the overlay.
-    _require(
-        status == "editing" or (done and status == "confirming"),
-        f"overlay status is {status!r}; unlock the bill (ปลดล็อกแก้ไข) first",
-    )
-    print("PLAN    line 10: 11 @ 2,545.4545 -> 10 @ 2,800 = 28,000 | line 20: 1 @ 0 | net stays 29,960")
+    if not split_saved:
+        lines = overlay_lines(receipt)
+        # "confirming" is only valid when an earlier run wrote PARTS9 but not the overlay.
+        _require(
+            status == "editing" or (done and status == "confirming"),
+            f"overlay status is {status!r}; unlock the bill (ปลดล็อกแก้ไข) first",
+        )
+        print("PLAN    line 10: 11 @ 2,545.4545 -> 10 @ 2,800 = 28,000 | line 20: 1 @ 0 | net stays 29,960")
+    if cn is None:
+        print(f"PLAN    import {CN_BILLNO} ({CN_QTY:g} pcs, {CN_NET:,.2f}) into the overlay; no stock cut")
     if not args.apply:
         print("PREVIEW ONLY. Nothing written.")
         return 0
 
     _require(get_hq_receive_settings().write_enabled, "HQ_RECEIVE_PIMAS_WRITE_ENABLED is off")
-    db_v2.assert_amendment_log_ready()
-    if status == "editing":
-        db_v2.claim_amend(RECEIPT_ID, actor=approved_by)
-    try:
-        with writer_engine_for_branch("hq").begin() as conn:
-            split_parts9(conn)
-    except BaseException:
+    if not split_saved:
+        db_v2.assert_amendment_log_ready()
         if status == "editing":
-            db_v2.release_amend_claim(RECEIPT_ID, actor=approved_by)
-        raise
-    save_overlay(receipt, lines, approved_by=approved_by)
-    print("APPLIED. PARTS9 and overlay split; history row", AMENDMENT_ID)
+            db_v2.claim_amend(RECEIPT_ID, actor=approved_by)
+        try:
+            with writer_engine_for_branch("hq").begin() as conn:
+                split_parts9(conn)
+        except BaseException:
+            if status == "editing":
+                db_v2.release_amend_claim(RECEIPT_ID, actor=approved_by)
+            raise
+        save_overlay(receipt, lines, approved_by=approved_by)
+        print("APPLIED. PARTS9 and overlay split; history row", AMENDMENT_ID)
+    # Last, so a failure here is fixed by running again: only this step is left to do.
+    import_credit_note(approved_by=approved_by)
+    print("APPLIED. Credit note", CN_BILLNO, "is in the overlay")
     return 0
 
 

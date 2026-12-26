@@ -10,7 +10,8 @@ from typing import Any
 import pytest
 
 from scripts import remediate_kbn691201046_free_line as fix
-from src.hq_receive import db, db_v2
+from src.hq_receive import config, db, db_v2, legacy_adopt
+from src.transfer.writers import _engine
 
 
 class FakeParts9:
@@ -146,3 +147,90 @@ def test_apply_needs_a_named_approver():
     with pytest.raises(SystemExit) as e:
         fix.main(["--apply"])
     assert e.value.code == 2
+
+
+class FakeEngine:
+    def __init__(self, conn: Any) -> None:
+        self.conn = conn
+
+    def connect(self) -> Any:
+        return self
+
+    begin = connect
+
+    def __enter__(self) -> Any:
+        return self.conn
+
+    def __exit__(self, *exc: Any) -> None:
+        return None
+
+
+@pytest.fixture
+def live(monkeypatch):
+    """Whole script against fake PARTS9 and the in-memory overlay."""
+    p9 = FakeParts9()
+    monkeypatch.setattr(fix, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setattr(config, "get_hq_receive_settings", lambda: SimpleNamespace(write_enabled=True))
+    for mod, name in (
+        (_engine, "reader_engine_for_branch"),
+        (_engine, "writer_engine_for_branch"),
+        (legacy_adopt, "writer_engine_for_branch"),
+    ):
+        monkeypatch.setattr(mod, name, lambda branch: FakeEngine(p9))
+    for mod in (db, db_v2):
+        monkeypatch.setattr(mod, "_use_memory", lambda: True)
+    # Both refuse the in-memory overlay, which is right outside tests.
+    monkeypatch.setattr(db_v2, "_require_supabase_active", lambda **k: None)
+    monkeypatch.setattr(db_v2, "assert_amendment_log_ready", lambda: None)
+    monkeypatch.setattr(db_v2, "_MEMORY", {fix.RECEIPT_ID: _receipt()})
+    monkeypatch.setattr(db_v2, "_MEMORY_AMENDMENTS", [])
+    monkeypatch.setattr(db, "_MEMORY_CREDIT_NOTES", {})
+    monkeypatch.setattr(db, "get_receipt", lambda rid: copy.deepcopy(db_v2._MEMORY[rid]))
+    # Credit note as it is in PARTS9.
+    monkeypatch.setattr(legacy_adopt, "_fetch_pimas_header", lambda conn, bn: {
+        "BILLNO": bn, "ACCTNO": "7PB", "ACCTNAME": "เดชณรงค์", "BILLTYPE": "2", "BOOKNO": "5", "JOURMODE": "1",
+        "BILLDATE": datetime(2025, 12, 24), "BEFORETAX": -5600.0, "TAX": -392.0, "AFTERTAX": -5992.0, "VAT": 7,
+        "PO": fix.BILLNO, "REMARKS": "12/01/2569##0275555000306",
+    })
+    monkeypatch.setattr(legacy_adopt, "_fetch_pidet_rows", lambda conn, bn: (
+        [{"line_no": 10, "bcode": fix.BCODE, "qty": -2.0, "cost": 2800.0, "unit_cost": 2800.0, "amount": -5600.0}],
+        "คืนเนื่องจาก รั่ว",
+    ))
+    return p9
+
+
+APPLY = ["--apply", "--approved-by", "acc"]
+
+
+def test_preview_writes_nothing(live):
+    assert fix.main([]) == 0
+    assert live.writes == []
+    assert db_v2._MEMORY[fix.RECEIPT_ID]["status"] == "editing"
+    assert db._MEMORY_CREDIT_NOTES == {} and db_v2._MEMORY_AMENDMENTS == []
+
+
+def test_apply_imports_credit_note_on_the_paid_line_without_cutting_stock(live):
+    product, cns = dict(live.product), copy.deepcopy(live.cns)
+    assert fix.main(APPLY) == 0
+    (cn,) = db._MEMORY_CREDIT_NOTES.values()
+    assert (cn["receipt_id"], cn["cn_billno"], cn["status"]) == (fix.RECEIPT_ID, fix.CN_BILLNO, "completed")
+    assert (cn["beforetax"], cn["tax"], cn["aftertax"]) == (-5600.0, -392.0, -5992.0)
+    assert [(ln["line_no"], ln["qty"], ln["cost"]) for ln in cn["lines"]] == [(10, 2.0, 2800.0)]
+    assert db.returned_qty_by_line(fix.RECEIPT_ID) == {10: 2.0}
+    assert (live.product, live.cns) == (product, cns)
+    assert len(live.writes) == 3  # the split only
+
+    assert fix.main(APPLY) == 0  # a second run changes nothing
+    assert len(live.writes) == 3
+    assert len(db._MEMORY_CREDIT_NOTES) == 1 and len(db_v2._MEMORY_AMENDMENTS) == 1
+
+
+def test_rerun_after_failed_import_only_imports(live, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(db, "save_credit_note", lambda row: (_ for _ in ()).throw(RuntimeError("supabase down")))
+        with pytest.raises(RuntimeError):
+            fix.main(APPLY)
+    assert db_v2._MEMORY[fix.RECEIPT_ID]["status"] == "confirmed"
+    assert fix.main(APPLY) == 0
+    assert len(live.writes) == 3
+    assert len(db._MEMORY_CREDIT_NOTES) == 1 and len(db_v2._MEMORY_AMENDMENTS) == 1
