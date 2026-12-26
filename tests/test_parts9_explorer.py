@@ -797,7 +797,7 @@ def test_explorer_page_shows_location_bits():
     assert "ราคาขาย 1 " not in html.split("function fmtPrices")[1].split("function codeBits")[0]
     assert "ชื่อบริษัท" in html
     assert "หน่วยใหญ่" in html
-    assert "กลุ่มสินค้า (CODE1)" in html
+    assert "กลุ่มสินค้า (CODE1)" not in html and "รหัสคุม" in html
     assert "toggleDetailPane" in html
     assert "detail-collapsed" in html
     assert "--shell-max:1560px" in html
@@ -2047,12 +2047,12 @@ def test_new_product_form_layout_copy_and_collapsed_extras():
     assert "function productFormHtml(px, opts)" in html
     assert "คัดลอกข้อมูลจากสินค้าเดิม" in html
     assert "คัดลอกเพื่อสร้างสินค้าใหม่" in html
-    # Field order (2 columns): code|unit, name, model|brand, pcode|mcode, vendor|code1,
+    # Field order (2 columns): code|unit, name, model|brand, pcode|mcode, vendor|code1, sizes,
     # cost|price1, price2|price3, loc|L. Prices 4–5 stay in extras.
     order = [
         'หมวดสินค้า"+star', '"Bcode", "รหัสสินค้า"', '"Ui", "หน่วย"', '"Descr", "ชื่อสินค้า"',
         '"Model", "รุ่น"', '"Brand", "ยี่ห้อ"', '"Pcode", "เบอร์แท้"', '"Mcode", "เบอร์โรงงาน"',
-        '"Vendor", "เจ้าหนี้"', '"Code1", "กลุ่มสินค้า (CODE1)"', '"Cost", "ทุน"', '"Price1", "ราคาขาย 1"',
+        '"Vendor", "เจ้าหนี้"', "+pfCode1FieldHtml(px)", "+pfSizesHtml(px)", '"Cost", "ทุน"', '"Price1", "ราคาขาย 1"',
         '"Price2", "ราคาขาย 2"', '"Price3", "ราคาขาย 3"', '"Loc", "ที่เก็บ"', "+pfLFieldHtml(px)",
     ]
     pos = [html.index(o) for o in order]
@@ -2671,3 +2671,172 @@ def test_delete_product_from_explorer_refuses_when_blocked(monkeypatch):
     with pytest.raises(writes.ExplorerWriteError) as exc:
         writes.delete_product_from_explorer("30053286")
     assert exc.value.code == "delete_blocked"
+
+
+# --- รหัสคุม (CODE1) + ขนาด (SIZE1–3) ในฟอร์มกลาง ------------------------------------------
+
+
+def _run_size_form(script: str) -> dict:
+    """Run the central form's CODE1/SIZE functions in node against a minimal element stub."""
+    import json
+    import shutil
+    import subprocess
+
+    from src.parts9_explorer.product_form import PRODUCT_FORM_JS
+
+    node = shutil.which("node")
+    assert node, "node is required to check the product form sizes"
+    program = """
+const els = {};
+const $ = (id) => els[id];
+const document = {createElement: () => ({})};
+const mk = (id) => { els[id] = {value: "", dataset: {}, hidden: true, options: [], textContent: "",
+  appendChild(o) { this.options.push(o); }}; };
+["Code1", "Sizes"].forEach(k => mk("x"+k));
+[1,2,3].forEach(n => ["", "Slot", "Lbl"].forEach(k => mk("xSize"+n+k)));
+const shown = () => [1,2,3].filter(n => !$("xSize"+n+"Slot").hidden).map(n => $("xSize"+n+"Lbl").textContent);
+const load = (v) => { pfSetCode1("x", v.code1); pfSetSizes("x", v); };
+const pick = (c) => { $("xCode1").value = c; pfRenderSizes("x"); };
+""" + PRODUCT_FORM_JS + "\nconst out = {};\n" + script + "\nprocess.stdout.write(JSON.stringify(out));"
+    return json.loads(subprocess.check_output([node, "-e", program], text=True))
+
+
+def test_product_form_size_slots_follow_code1():
+    out = _run_size_form(
+        """
+load({}); out.none = shown(); out.box = $("xSizes").hidden;
+pick("C"); out.C = shown();
+[1,2,3].forEach(n => { $("xSize"+n).value = String(n * 10); });
+out.seal = pfReadSizes("x");
+pick("O"); out.O = shown(); out.oring = pfReadSizes("x");
+pick("N"); out.N = shown();
+"""
+    )
+    assert out["none"] == [] and out["box"] is True
+    assert out["C"] == ["ใน", "นอก", "หนา"]
+    assert out["seal"] == {"size1": "10", "size2": "20", "size3": "30"}
+    # A value typed into a slot the new code does not have is not saved.
+    assert out["O"] == ["ใน", "หนา"]
+    assert out["oring"] == {"size1": "10", "size2": "20", "size3": ""}
+    assert out["N"] == ["SIZE1", "SIZE2", "SIZE3"]
+
+
+def test_product_form_sends_only_changed_sizes_and_keeps_legacy_slot():
+    out = _run_size_form(
+        """
+load({code1: "O", size1: "44", size2: "", size3: "3.53"});
+out.labels = shown(); out.untouched = pfChangedSizes("x");
+pick("C"); out.codeOnly = pfChangedSizes("x");
+$("xSize1").value = "45"; $("xSize3").value = ""; out.edited = pfChangedSizes("x");
+load({code1: "จ", size1: "170"}); out.legacyCode = $("xCode1").value; out.legacy = pfChangedSizes("x");
+const v = pfValuesFromProduct({bcode: "25010001", code1: "C", size1: "30", size2: "46", size3: "7"});
+load(v); out.copied = pfReadSizes("x");
+"""
+    )
+    # Old O-rings keep the thickness in SIZE3: shown, never silently dropped.
+    assert out["labels"] == ["ใน", "หนา", "SIZE3 (ข้อมูลเดิม)"]
+    assert out["untouched"] == {} and out["codeOnly"] == {}
+    assert out["edited"] == {"size1": "45", "size3": ""}
+    assert out["legacyCode"] == "จ" and out["legacy"] == {}
+    assert out["copied"] == {"size1": "30", "size2": "46", "size3": "7"}
+
+
+def test_both_hosts_of_the_form_load_and_save_sizes():
+    from src.hq_receive.ui import page as receive_page
+
+    explorer = page(user_name="t", site="hq", probes={}, can_see_cost=True)
+    receive = receive_page(user_name="t", write_enabled=True)
+    assert 'Object.assign(body, pfChangedSizes("mp"));' in explorer
+    assert "Object.assign(body, pfChangedSizes('ep'));" in receive
+    for html in (explorer, receive):
+        assert "__PF_" not in html
+        # Edit values (host page) and copy values (shared form).
+        assert html.count("size1: p.size1, size2: p.size2, size3: p.size3") == 2
+
+
+def _icmas_writer(monkeypatch):
+    from contextlib import contextmanager
+
+    from src.hq_receive import icmas_create
+
+    writes_seen: list[tuple[str, dict]] = []
+
+    class _Result:
+        rowcount = 1
+
+        def __init__(self, row):
+            self.row = row
+
+        def mappings(self):
+            return self
+
+        def first(self):
+            return self.row
+
+    class _Conn:
+        def execute(self, sql, params=None):
+            stmt = str(sql)
+            if "INSERT INTO" in stmt or "UPDATE dbo.ICMAS" in stmt:
+                writes_seen.append((stmt, dict(params)))
+            is_read_back = "SIZE1" in stmt and "SELECT" in stmt
+            return _Result({"BCODE": "25010001", "SIZE1": "35 "} if is_read_back else None)
+
+    class _Engine:
+        @contextmanager
+        def begin(self):
+            yield _Conn()
+
+    monkeypatch.setattr(icmas_create, "_require_write", lambda **kw: None)
+    monkeypatch.setattr(icmas_create, "writer_engine_for_branch", lambda b: _Engine())
+    return icmas_create, writes_seen
+
+
+def test_icmas_create_and_update_write_size_columns(monkeypatch):
+    from src.hq_receive.guards import HqReceiveError
+
+    mod, seen = _icmas_writer(monkeypatch)
+    out = mod.create_product(
+        {"category": "25", "descr": "โอริง", "code1": "O", "size1": " 35 ", "size2": "3"},
+        allocate_bcode=lambda conn, cat: "25010001",
+    )
+    sql, params = seen.pop()
+    assert ":code1, '', 'K', :size1, :size2, :size3" in sql
+    assert (params["size1"], params["size2"], params["size3"]) == ("35", "3", "")
+    assert out["size1"] == "35"
+
+    out = mod.update_product("25010001", {"size1": "35", "size3": ""})
+    sql, params = seen.pop()
+    assert "SET SIZE1 = :size1, SIZE3 = :size3" in sql and "SIZE2 =" not in sql
+    assert params["size1"] == "35" and params["size3"] == ""
+    assert out["size1"] == "35"
+
+    mod.update_product("25010001", {"code1": "O"})
+    assert "SIZE" not in seen.pop()[0]
+
+    with pytest.raises(HqReceiveError) as exc:
+        mod.update_product("25010001", {"size1": "123456"})
+    assert exc.value.code == "size_too_long" and seen == []
+
+
+def test_size_fields_pass_both_apis_and_go_to_hq(monkeypatch):
+    from app.routers import hq_receive, parts9_explorer
+    from src.parts9_explorer import writes
+
+    for router in (parts9_explorer, hq_receive):
+        assert router.ProductCreateBody(size1="30", size3="7").model_dump()["size3"] == "7"
+        assert router.ProductUpdateBody(size2="46").model_dump(exclude_unset=True) == {"size2": "46"}
+    calls = _record_updates(monkeypatch, writes)
+    writes.update_product_from_explorer("25010001", {"size1": "30"}, site="syp")
+    assert calls == [("hq", {"size1": "30"})]
+
+
+def test_saved_code1_sizes_are_found_by_code_size_search():
+    """What the form saves for a code is exactly what รหัส+ขนาด compares against."""
+    from src.parts9_explorer.query import SIZE_LABELS, parse_code_size_query
+
+    for code, labels in SIZE_LABELS.items():
+        saved = {f"size{i}": f"{i}5.5" for i, label in enumerate(labels, start=1) if label}
+        query = " ".join([code] + [f"{labels[int(k[-1]) - 1]} {v}" for k, v in saved.items()])
+        parsed = parse_code_size_query(query)
+        assert parsed.code1 == code
+        assert {k: getattr(parsed, k) for k in saved} == saved, query

@@ -1969,6 +1969,7 @@ function pfValuesForEdit(p){
     bcode: p.bcode, category: (String(p.bcode || '').match(/^\d{2}/) || [''])[0], ui: p.ui1 || '',
     descr: p.descr, model: p.model, brand: p.brand, pcode: p.pcode, mcode: p.mcode,
     vendor: p.vendor, code1: p.code1, cost: CAN_SEE_COST ? p.costlast : '',
+    size1: p.size1, size2: p.size2, size3: p.size3,
     price1: pr.PRICE1, location1: p.location1, qtymin: p.qtymin,
     remarks: p.remarks_text || '', extra_numbers: (p.extra_numbers || []).filter(Boolean),
   };
@@ -2023,6 +2024,7 @@ async function saveEditProduct(){
     const v = pfVal('ep', f);
     if(!same(v, orig[k])) body[k] = v;
   });
+  Object.assign(body, pfChangedSizes('ep'));
   for(let n = 1; n <= 5; n++){
     const raw = pfVal('ep', 'Price'+n);
     const had = orig['price'+n];

@@ -48,6 +48,18 @@ def _parse_money(raw: Any) -> float:
         return 0.0
 
 
+# ICMAS.SIZE1–3 hold at most 5 characters.
+_SIZE_MAX = 5
+
+
+def _size_value(raw: Any) -> str:
+    """SIZE1–3 text. Too long is refused: a truncated size would be a wrong size."""
+    value = str(raw or "").strip()
+    if len(value) > _SIZE_MAX:
+        raise HqReceiveError("size_too_long", f"ขนาด {value} ยาวเกิน {_SIZE_MAX} ตัวอักษร")
+    return value
+
+
 def create_product(
     payload: dict[str, Any],
     *,
@@ -72,6 +84,7 @@ def create_product(
     mcode = str(payload.get("mcode") or "").strip()
     location1 = str(payload.get("location1") or payload.get("location") or "").strip()
     code1 = str(payload.get("code1") or "").strip().upper()
+    sizes = {f"size{slot}": _size_value(payload.get(f"size{slot}")) for slot in range(1, 4)}
     cost = _parse_money(payload.get("cost") or payload.get("costlast") or payload.get("ค่า"))
     price1 = _parse_money(payload.get("price1") or payload.get("price") or payload.get("ราคา"))
     qtymin = _parse_money(payload.get("qtymin") or 0)
@@ -142,7 +155,7 @@ def create_product(
                     ) VALUES (
                       '1', :bcode, '', :descr, :ui1, '', :vendor, :brand, :model,
                       :pcode, :mcode, 'N', :location1, '', '',
-                      :code1, '', 'K', '', '', '',
+                      :code1, '', 'K', :size1, :size2, :size3,
                       :main, :costlast, :costnet, :price1,
                       :price2, :price3, :price4, :price5, :remarks,
                       0, 0, 0, 0, :qtymin, 0, 0, 0,
@@ -161,6 +174,7 @@ def create_product(
                     "mcode": _clip(mcode, 15) or "",
                     "location1": _clip(location1, 10) or "",
                     "code1": _clip(code1, 1) or "",
+                    **sizes,
                     "main": main,
                     "costlast": cost if cost > 0 else None,
                     "costnet": cost if cost > 0 else None,
@@ -192,6 +206,7 @@ def create_product(
         "mcode": mcode,
         "location1": location1,
         "code1": code1,
+        **sizes,
         "cost": cost,
         "costlast": cost,
         "price1": price1,
@@ -250,6 +265,12 @@ def update_product(
         c1 = str(code1 or "").strip().upper()[:1] or None
         sets.append("CODE1 = :code1")
         params["code1"] = c1
+    # SIZE1–3: only the keys that were sent; "" clears the slot.
+    for slot in range(1, 4):
+        key = f"size{slot}"
+        if payload.get(key) is not None:
+            sets.append(f"SIZE{slot} = :{key}")
+            params[key] = _size_value(payload[key])
     if price_raw is not None and str(price_raw).strip() != "":
         price1 = _parse_money(price_raw)
         sets.append("PRICE1 = :price1")
@@ -309,6 +330,9 @@ def update_product(
                       LTRIM(RTRIM(CONVERT(nvarchar(80), COALESCE(MCODE,'')))) AS MCODE,
                       LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(LOCATION1,'')))) AS LOCATION1,
                       LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CODE1,'')))) AS CODE1,
+                      LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(SIZE1,'')))) AS SIZE1,
+                      LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(SIZE2,'')))) AS SIZE2,
+                      LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(SIZE3,'')))) AS SIZE3,
                       PRICE1, PRICE2, PRICE3, PRICE4, PRICE5, COSTLAST, COSTNET,
                       LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(UI1,'')))) AS UI1,
                       CONVERT(nvarchar(4000), COALESCE(CONVERT(nvarchar(4000), REMARKS), N'')) AS REMARKS
@@ -341,6 +365,9 @@ def update_product(
         "mcode": str(product.get("MCODE") or "").strip(),
         "location1": str(product.get("LOCATION1") or "").strip(),
         "code1": str(product.get("CODE1") or "").strip(),
+        "size1": str(product.get("SIZE1") or "").strip(),
+        "size2": str(product.get("SIZE2") or "").strip(),
+        "size3": str(product.get("SIZE3") or "").strip(),
         "price1": product.get("PRICE1"),
         "price2": product.get("PRICE2"),
         "price3": product.get("PRICE3"),

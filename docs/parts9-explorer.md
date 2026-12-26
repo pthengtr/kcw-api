@@ -39,6 +39,7 @@ Search / detail UI on `:8788` (`kcw-parts9-explorer`). Product discovery is read
 
 **จัดการสินค้า form** (compact, 2 columns): ยี่ห้อ|รุ่น, เบอร์แท้|เบอร์โรงงาน, ทุน|ราคาขาย 1, ราคาขาย 2|ราคาขาย 3. Extras keep ราคาขาย 4–5:
 
+- **รหัสคุม + ขนาด** — `ICMAS.CODE1` select; the size inputs under it follow the code (`SIZE_LABELS`: C ใน/นอก/หนา → `SIZE1–3`, O ใน/หนา → `SIZE1–2`). A slot the code does not name but that already holds data is shown as `SIZEn (ข้อมูลเดิม)`. Edit sends only changed sizes (`""` clears); copy carries them over. Max 5 characters per slot, longer is refused. Same form on hq-receive.
 - **ราคาอื่น** — `ICMAS.PRICE2..PRICE5` (slot order kept). PRICE2–PRICE3 sit on the main form; PRICE4–PRICE5 stay in ข้อมูลเพิ่มเติม. Empty extra slots send `null` → column set `NULL`. Absent keys are never touched. Cost (`COSTLAST/COSTNET`) is only written when `cost` is sent.
 - **หมายเหตุ** — `ICMAS.REMARKS` (ntext). Loaded via `remarks_text` in `GET /api/product/{bcode}`; the UI sends `remarks` only when edited.
 - **เบอร์เพิ่มเติม** — untyped extra part numbers in Supabase `catalog.product_extra_numbers` (migration `20261202090000`), sent as `extra_numbers: [...]` on `PUT`. Duplicates (case/dash/space-insensitive) within one BCODE, or equal to its PCODE/MCODE, are rejected. Search matches them like PCODE/MCODE. Search degrades to normal behaviour when Supabase is unreachable.
