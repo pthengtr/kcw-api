@@ -1,23 +1,32 @@
 #!/usr/bin/env python3
-"""Split the free item out of paid bill KBN691201046 (7PB, -202511/02128).
+"""Record the credit note of paid bill KBN691201046 (7PB, -202511/02128); optionally split its free item.
 
-The bill was keyed as 11 @ 2,545.4545 = 28,000. The original tax invoice says 10 @ 2,800
-plus 1 free. The app refuses to amend a paid bill, and that rule stays: this script handles
-this one bill only and refuses if anything on it differs from what was reviewed.
+The app refuses to amend a paid bill, and that rule stays: this script handles this one bill
+only and refuses if anything on it differs from what was reviewed.
 
-Writes (only with --apply):
+Default: the purchase bill and its cost are NOT changed. With --apply it writes the overlay only:
+  hq_receive.credit_notes  imports existing credit note -202512/00062 (2 pcs, -5,992) at its own
+                           price, 2,800. PARTS9 already cut that stock and P6903-088 already
+                           offset the money, so the import only reads PARTS9.
+  hq_receive.receipts      locks the bill again if it is still unlocked (editing -> confirmed)
+
+Vendor credit note IS-202608/00103 is not in PARTS9 or the overlay (checked 2026-12-26) and is not
+handled here: its item, qty and source bill must come from the document. Do not key it with the
+คืน button on this bill: that credits 2,545.4545 instead of 2,800 and cuts stock that is already 0.
+
+--split-bill also splits the line. It was keyed as 11 @ 2,545.4545 = 28,000; the original tax
+invoice says 10 @ 2,800 plus 1 free. Extra writes:
   PARTS9  PIDET line 10 -> 10 @ 2,800 = 28,000; new PIDET line 20 -> 1 @ 0; PIMAS.LINES = 2
   Overlay hq_receive.lines, plus one receipt_amendments row (before/after history)
-  Overlay hq_receive.credit_notes: imports existing credit note -202512/00062 (2 pcs, -5,992).
-          PARTS9 already cut that stock, so the import only reads PARTS9.
 
 Never writes: bill totals, VAT, PAID / NOTENO / VOUCNO2, voucher P6903-088, the PARTS9 credit
 note, sale bills, transfer TFV6812-002, ICMAS cost, ICLOW. Stock must be identical before and
 after or PARTS9 is rolled back (trg_PIDET_sync_icmas_qtyoh2 rebuilds QTYOH2 on every PIDET
 write).
 
-Accounting impact to approve first (live data, 2026-12-26). Money paid does not change, but
-reports take cost from the paid line and ignore the free one, so 2,545.4545 becomes 2,800:
+Accounting impact of --split-bill to approve first (live data, 2026-12-26). Money paid does not
+change, but reports take cost from the paid line and ignore the free one, so 2,545.4545 becomes
+2,800, including for sales made in 2025:
   FIFO profit      10 pcs in 7 sale bills: cost +2,545.45 at the next rebuild
   BI profit        6 pcs in 3 sale bills (3-8 Dec 2025): cost +1,527.27 if those rows are rebuilt
   VAT stock 2026   SYP stock value +509.09 (2 pcs); cost of TAD6903-116 +254.55
@@ -27,6 +36,7 @@ reports take cost from the paid line and ignore the free one, so 2,545.4545 beco
 Usage:
   python scripts/remediate_kbn691201046_free_line.py                          # read-only preview
   python scripts/remediate_kbn691201046_free_line.py --apply --approved-by "NAME"
+  python scripts/remediate_kbn691201046_free_line.py --split-bill [--apply --approved-by "NAME"]
 """
 
 from __future__ import annotations
@@ -290,8 +300,11 @@ def import_credit_note(*, approved_by: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--apply", action="store_true", help="write PARTS9 and the overlay")
-    parser.add_argument("--approved-by", default="", help="who approved the accounting impact (kept in history)")
+    parser.add_argument("--apply", action="store_true", help="write; without it, only preview")
+    parser.add_argument(
+        "--split-bill", action="store_true", help="also split the free item in PARTS9 (changes 2025 cost)"
+    )
+    parser.add_argument("--approved-by", default="", help="who approved this (kept in history)")
     args = parser.parse_args(argv)
     approved_by = args.approved_by.strip()
     if args.apply and not approved_by:
@@ -321,10 +334,16 @@ def main(argv: list[str] | None = None) -> int:
     _require(cn is None or cn.get("receipt_id") == RECEIPT_ID, f"{CN_BILLNO} is linked to another receipt")
 
     split_saved = done and status == "confirmed" and len(receipt["lines"]) == 2
-    if split_saved and cn:
-        print("Already split and credit note already imported. Nothing to do.")
+    split = args.split_bill and not split_saved
+    _require(
+        split or split_saved or (not done and status in ("editing", "confirmed")),
+        f"a split was started but not saved (overlay status {status!r}); run again with --split-bill",
+    )
+    relock = not split and status == "editing"
+    if cn and not split and not relock:
+        print("Credit note already imported and bill locked. Nothing to do.")
         return 0
-    if not split_saved:
+    if split:
         lines = overlay_lines(receipt)
         # "confirming" is only valid when an earlier run wrote PARTS9 but not the overlay.
         _require(
@@ -332,14 +351,18 @@ def main(argv: list[str] | None = None) -> int:
             f"overlay status is {status!r}; unlock the bill (ปลดล็อกแก้ไข) first",
         )
         print("PLAN    line 10: 11 @ 2,545.4545 -> 10 @ 2,800 = 28,000 | line 20: 1 @ 0 | net stays 29,960")
+    else:
+        print("PLAN    purchase bill and its cost stay as they are; PARTS9 is not written")
     if cn is None:
         print(f"PLAN    import {CN_BILLNO} ({CN_QTY:g} pcs, {CN_NET:,.2f}) into the overlay; no stock cut")
+    if relock:
+        print("PLAN    lock the bill again (editing -> confirmed)")
     if not args.apply:
         print("PREVIEW ONLY. Nothing written.")
         return 0
 
-    _require(get_hq_receive_settings().write_enabled, "HQ_RECEIVE_PIMAS_WRITE_ENABLED is off")
-    if not split_saved:
+    if split:
+        _require(get_hq_receive_settings().write_enabled, "HQ_RECEIVE_PIMAS_WRITE_ENABLED is off")
         db_v2.assert_amendment_log_ready()
         if status == "editing":
             db_v2.claim_amend(RECEIPT_ID, actor=approved_by)
@@ -352,9 +375,12 @@ def main(argv: list[str] | None = None) -> int:
             raise
         save_overlay(receipt, lines, approved_by=approved_by)
         print("APPLIED. PARTS9 and overlay split; history row", AMENDMENT_ID)
-    # Last, so a failure here is fixed by running again: only this step is left to do.
+    # After the split, so a failure here is fixed by running again: only these steps are left to do.
     import_credit_note(approved_by=approved_by)
     print("APPLIED. Credit note", CN_BILLNO, "is in the overlay")
+    if relock:
+        db_v2.lock_receipt(RECEIPT_ID, actor=approved_by)
+        print("APPLIED. Bill locked again")
     return 0
 
 

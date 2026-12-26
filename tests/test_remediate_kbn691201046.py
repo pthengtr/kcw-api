@@ -1,4 +1,4 @@
-"""One-bill fix: split the free item out of paid bill KBN691201046 with no money or stock movement."""
+"""One-bill fix for paid bill KBN691201046: import its credit note; split the free item only on request."""
 
 from __future__ import annotations
 
@@ -200,18 +200,48 @@ def live(monkeypatch):
 
 
 APPLY = ["--apply", "--approved-by", "acc"]
+SPLIT = ["--split-bill", *APPLY]
 
 
-def test_preview_writes_nothing(live):
-    assert fix.main([]) == 0
+def test_default_imports_credit_note_and_leaves_the_purchase_bill_alone(live):
+    head, lines, product = dict(live.head), copy.deepcopy(live.lines), dict(live.product)
+    assert fix.main(APPLY) == 0
+    assert live.writes == []
+    assert (live.head, live.lines, live.product) == (head, lines, product)
+    saved = db_v2._MEMORY[fix.RECEIPT_ID]
+    assert saved["status"] == "confirmed"
+    assert [(ln["qty"], ln["cost"], ln["amount"]) for ln in saved["lines"]] == [(11, 2545.4545, 28000)]
+    assert db_v2._MEMORY_AMENDMENTS == []
+    # The credit keeps the vendor's price, and those 2 pcs can no longer be returned again.
+    (cn,) = db._MEMORY_CREDIT_NOTES.values()
+    assert (cn["aftertax"], cn["lines"][0]["cost"]) == (-5992.0, 2800.0)
+    assert db.returned_qty_by_line(fix.RECEIPT_ID) == {10: 2.0}
+
+    assert fix.main(APPLY) == 0  # a second run changes nothing
+    assert len(db._MEMORY_CREDIT_NOTES) == 1 and live.writes == []
+
+
+def test_default_refuses_a_half_saved_split(live):
+    fix.split_parts9(live)
+    db_v2._MEMORY[fix.RECEIPT_ID]["status"] = "confirming"
+    with pytest.raises(fix.Refused, match="--split-bill"):
+        fix.main(APPLY)
+    assert db._MEMORY_CREDIT_NOTES == {}
+    assert fix.main(SPLIT) == 0
+    assert db_v2._MEMORY[fix.RECEIPT_ID]["status"] == "confirmed"
+
+
+@pytest.mark.parametrize("args", [[], ["--split-bill"]])
+def test_preview_writes_nothing(live, args):
+    assert fix.main(args) == 0
     assert live.writes == []
     assert db_v2._MEMORY[fix.RECEIPT_ID]["status"] == "editing"
     assert db._MEMORY_CREDIT_NOTES == {} and db_v2._MEMORY_AMENDMENTS == []
 
 
-def test_apply_imports_credit_note_on_the_paid_line_without_cutting_stock(live):
+def test_split_imports_credit_note_on_the_paid_line_without_cutting_stock(live):
     product, cns = dict(live.product), copy.deepcopy(live.cns)
-    assert fix.main(APPLY) == 0
+    assert fix.main(SPLIT) == 0
     (cn,) = db._MEMORY_CREDIT_NOTES.values()
     assert (cn["receipt_id"], cn["cn_billno"], cn["status"]) == (fix.RECEIPT_ID, fix.CN_BILLNO, "completed")
     assert (cn["beforetax"], cn["tax"], cn["aftertax"]) == (-5600.0, -392.0, -5992.0)
@@ -220,7 +250,7 @@ def test_apply_imports_credit_note_on_the_paid_line_without_cutting_stock(live):
     assert (live.product, live.cns) == (product, cns)
     assert len(live.writes) == 3  # the split only
 
-    assert fix.main(APPLY) == 0  # a second run changes nothing
+    assert fix.main(SPLIT) == 0  # a second run changes nothing
     assert len(live.writes) == 3
     assert len(db._MEMORY_CREDIT_NOTES) == 1 and len(db_v2._MEMORY_AMENDMENTS) == 1
 
@@ -229,8 +259,8 @@ def test_rerun_after_failed_import_only_imports(live, monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(db, "save_credit_note", lambda row: (_ for _ in ()).throw(RuntimeError("supabase down")))
         with pytest.raises(RuntimeError):
-            fix.main(APPLY)
+            fix.main(SPLIT)
     assert db_v2._MEMORY[fix.RECEIPT_ID]["status"] == "confirmed"
-    assert fix.main(APPLY) == 0
+    assert fix.main(SPLIT) == 0
     assert len(live.writes) == 3
     assert len(db._MEMORY_CREDIT_NOTES) == 1 and len(db_v2._MEMORY_AMENDMENTS) == 1
