@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 from typing import Any
 
@@ -159,35 +160,26 @@ def test_return_goods_dry_run_and_over_return_guard(memory):
     assert e.value.code == "return_over"
 
 
-def test_return_price_override_does_not_change_purchase_cost(memory):
+def test_return_price_is_locked_to_the_purchase_line(memory):
     old = _confirmed(memory)
     rid = old["receipt_id"]
     line = next(ln for ln in old["lines"] if ln["bcode"] == "6810JRLLU")
     line_no = line["line_no"]
-    bill_cost = float(line.get("unit_cost_4dp") or line.get("cost") or 0)
-    assert bill_cost > 0
-    out = service.return_goods(
-        rid,
-        {
-            "lines": [{"line_no": line_no, "qty": 1, "cost": 2800}],
-            "reason": "บริษัทลดหนี้ตามราคาซื้อ",
-            "reopen_po": False,
-        },
-        actor="tester",
-    )
-    plan = out["write"]["credit_note"]
-    assert plan["beforetax"] == pytest.approx(-2800)
-    assert plan["lines"][0]["cost"] == pytest.approx(2800)
-    assert plan["lines"][0]["amount"] == pytest.approx(2800)
-    kept = next(ln for ln in memory.get_receipt(rid)["lines"] if ln["line_no"] == line_no)
-    assert float(kept.get("unit_cost_4dp") or kept.get("cost") or 0) == pytest.approx(bill_cost)
-    with pytest.raises(HqReceiveError) as e:
-        service.return_goods(
-            rid,
-            {"lines": [{"line_no": line_no, "qty": 1, "cost": 0}], "reason": "ราคาไม่ถูก"},
-            actor="tester",
-        )
-    assert e.value.code == "return_price"
+    bill_cost = float(line["unit_cost_4dp"])
+    for bad in (2800, 0, bill_cost - 1, float("nan")):
+        with pytest.raises(HqReceiveError) as e:
+            service.return_goods(
+                rid,
+                {"lines": [{"line_no": line_no, "qty": 1, "cost": bad}], "reason": "แก้ราคา"},
+                actor="tester",
+            )
+        assert e.value.code == "return_price_locked"
+    # A page opened before the lock still sends the unchanged bill cost.
+    for sel in ({"line_no": line_no, "qty": 1}, {"line_no": line_no, "qty": 1, "cost": bill_cost}):
+        out = service.return_goods(rid, {"lines": [sel], "reason": "คืน"}, actor="tester")
+        plan = out["write"]["credit_note"]
+        assert plan["beforetax"] == pytest.approx(-285.05)
+        assert plan["lines"][0]["cost"] == pytest.approx(bill_cost)
 
 
 def test_multi_return_tracks_qty_without_duplicate_shortfall_block(memory):
@@ -338,7 +330,7 @@ def test_ui_has_return_controls():
         'id="retReopenPo"',
         "/return",
         "คืนสินค้า",
-        "ราคาคืน",
+        "ราคาจากบิลซื้อ",
         "data-ret-price",
         "เปิดยอดค้างรับ PO",
         "เปลี่ยนเป็นเคลม",
@@ -346,6 +338,10 @@ def test_ui_has_return_controls():
         "/claim",
     ):
         assert needle in html
+    # Price is shown, never typed or sent.
+    assert "return_price" not in html
+    assert not re.search(r"<input[^>]*data-ret-price", html)
+    assert "CAN_UNLOCK && cn.can_cancel" in html
 
 
 def _saved_return(memory, *, cn_billno: str = "7KCCN6912-077", **over: Any) -> tuple[dict, dict]:

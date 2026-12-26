@@ -374,6 +374,24 @@ def _money(line: dict[str, Any]) -> tuple[float, float, float]:
     return qty, cost, amount
 
 
+def cost_line_by_bcode(lines: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The one line per bcode that sets the product's last purchase cost.
+
+    A bill may key the same item twice — 10 at full price plus 1 free, or 5 at
+    full price plus 1 at half price. The free / discounted line is a promotion,
+    not the item's price, so the highest unit cost wins (ties: the last line).
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for line in lines:
+        bcode = str(line.get("bcode") or "").strip()
+        if not bcode:
+            continue
+        kept = out.get(bcode)
+        if kept is None or _money(line)[1] >= _money(kept)[1]:
+            out[bcode] = line
+    return out
+
+
 def _pidet_ui_mtp_price(
     line: dict[str, Any], product: dict[str, Any]
 ) -> tuple[str, float, float]:
@@ -793,6 +811,7 @@ def post_vendor_receive(
                 receipt.get("vat_mode")
                 or ("non_vat" if not is_vat_bill else "inclusive")
             ).lower()
+            cost_lines = cost_line_by_bcode(plan["lines"])
             for i, line in enumerate(plan["lines"], start=1):
                 bcode = str(line.get("bcode") or "").strip()
                 qty, cost, amount = _money(line)
@@ -831,13 +850,18 @@ def post_vendor_receive(
                 new_qty = float(product.get("QTYOH2") or 0) + stock_qty
                 # Cost stamp: COSTLAST + COSTNET + COSTSET1 + DATELAST (never 0).
                 # VENDOR tracks the same last-purchase bill's creditor.
+                # Free / promo line of an item also bought at full price: stock only.
                 bill_unit = resolve_bill_unit_price(working)
-                costs = icmas_purchase_costs(
-                    unit_cost=cost,
-                    bill_price=bill_unit if bill_unit > 0 else None,
-                    mtp=mtp,
-                    vat_mode=vat_mode,
-                    billdate=billdate,
+                costs = (
+                    icmas_purchase_costs(
+                        unit_cost=cost,
+                        bill_price=bill_unit if bill_unit > 0 else None,
+                        mtp=mtp,
+                        vat_mode=vat_mode,
+                        billdate=billdate,
+                    )
+                    if cost_lines.get(bcode) is line
+                    else {}
                 )
                 try:
                     if costs:

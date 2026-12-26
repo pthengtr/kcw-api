@@ -92,7 +92,11 @@ def plan_return_credit_note(
         raise HqReceiveError("return_reason", "กรอกเหตุผลการคืนสินค้า")
     before = round(sum(float(ln.get("amount") or 0) for ln in lines), 2)
     if before <= 0:
-        raise HqReceiveError("return_empty", "ยอดคืนต้องมากกว่า 0")
+        raise HqReceiveError(
+            "return_free_only",
+            "รายการที่เลือกเป็นของแถม (ราคา 0) ไม่มียอดให้ลดหนี้ — "
+            "เลือกรายการที่จ่ายเงินร่วมด้วย หรือใช้ เคลม",
+        )
     is_vat = receipt_is_vat(receipt)
     tax = round(before * 0.07, 2) if is_vat else 0.0
     after = round(before + tax, 2)

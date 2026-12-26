@@ -77,6 +77,7 @@ from src.hq_receive.writers.receive_pimas import (
     _is_vat,
     _money,
     _pidet_ui_mtp_price,
+    cost_line_by_bcode,
     gr_bill_tax_matched,
     is_delivery_note,
     latest_stock_purchase,
@@ -196,11 +197,7 @@ def stock_by_bcode(lines: list[dict[str, Any]]) -> dict[str, float]:
 
 
 def _cost_by_bcode(lines: list[dict[str, Any]]) -> dict[str, float]:
-    return {
-        str(ln.get("bcode") or "").strip(): _money(ln)[1]
-        for ln in lines
-        if str(ln.get("bcode") or "").strip()
-    }
+    return {bcode: _money(ln)[1] for bcode, ln in cost_line_by_bcode(lines).items()}
 
 
 def po_consumption(lines: list[dict[str, Any]]) -> dict[int, tuple[float, bool, str]]:
@@ -1046,11 +1043,7 @@ def amend_vendor_receive(
                 or old_receipt.get("vat_mode")
                 or ("non_vat" if not is_vat_bill else "inclusive")
             ).lower()
-            new_line_by_bcode = {
-                str(ln.get("bcode") or "").strip(): ln
-                for ln in new_lines
-                if str(ln.get("bcode") or "").strip()
-            }
+            new_line_by_bcode = cost_line_by_bcode(new_lines)
             for bcode in sorted(set(old_stock) | set(new_stock)):
                 delta = round(new_stock.get(bcode, 0.0) - old_stock.get(bcode, 0.0), 4)
                 cost_moved = abs((old_cost.get(bcode) or 0.0) - (new_cost.get(bcode) or 0.0)) > 0.00005
