@@ -618,7 +618,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
     <div class="hist-wrap"><table>
       <thead><tr>
         <th></th><th>สินค้า</th><th class="num">รับเข้า</th><th class="num">คืนแล้ว</th>
-        <th class="num">เคลมค้าง</th><th class="num">ทำได้</th><th class="num">จำนวน</th><th class="num" id="retPriceHead">ราคาคืน</th>
+        <th class="num">เคลมค้าง</th><th class="num">ทำได้</th><th class="num">จำนวน</th><th class="num" id="retPriceHead">ราคาจากบิลซื้อ</th>
       </tr></thead>
       <tbody id="retLines"></tbody>
     </table></div>
@@ -1800,10 +1800,39 @@ function addDraftLine(ln){
   state.acceptRounding = false;
   openDraft();
 }
+/* ของแถม / ราคาพิเศษ: the same item again as its own bill line (10 @ x + 1 @ 0, 5 @ x + 1 @ 50%).
+   Never linked to a PO, so ค้างรับ is cut only by the paid line. */
+function promoLineFrom(src){
+  const {_c, line_no, ...rest} = src;
+  return {
+    ...rest,
+    iclow_id: null, po_docno: '', po_vendor: '', open_qty: null, po_close_remaining: false,
+    qty: 1, bill_qty: 1, received_qty: 1, free_qty: 0, quarantine_qty: 0, is_free_separate: false,
+    variance_action: null, drv: 'price', bill_price: 0, line_total: null, price_auto: false,
+    disc_type: 'pct', disc_value: 0, status: 'ok', hold_reason: null, flags: [],
+    manual: true, promo: true, selected: true, verified: false, po_seq: null
+  };
+}
+function isPromoLine(ln){
+  if(ln.promo) return true;
+  return ln.drv === 'total' ? ln.line_total === 0 : ln.bill_price === 0;
+}
+function addPromoLine(idx){
+  const src = state.draftLines[idx];
+  if(!src) return;
+  const ln = promoLineFrom(src);
+  state.draftLines.splice(idx + 1, 0, ln);
+  assignPoSeq();
+  state.acceptRounding = false;
+  if(state.lineFilter && state.lineFilter !== 'pending') state.lineFilter = 'all';
+  renderDraft();
+  const inp = document.querySelector('#draftLines input[data-k="bill_qty"][data-i="' + state.draftLines.indexOf(ln) + '"]');
+  if(inp){ inp.scrollIntoView({block:'center'}); inp.focus(); inp.select(); }
+}
 /* off-PO add: never carries iclow_id, so ICLOW ค้างรับ is untouched when the bill posts */
 function addDirect(p){
   beginNewBillIfConfirmed();
-  const dup = state.draftLines.find(l => !l.iclow_id && l.bcode === p.bcode);
+  const dup = state.draftLines.find(l => !l.iclow_id && l.bcode === p.bcode && !isPromoLine(l));
   if(dup){
     dup.bill_qty = Number(dup.bill_qty||0) + 1;
     dup.received_qty = Number(dup.received_qty||0) + 1;
@@ -2245,7 +2274,7 @@ function renderDraft(){
         <div style="display:flex;gap:8px;align-items:flex-start">
           ${thumbHtml(ln)}
           <div><strong>${esc(ln.bcode||'')}</strong>${ln.open_qty!=null?' · ค้าง '+ln.open_qty:''}${hqOhBit(ln)}
-            <div class="meta">${esc(ln.po_docno||'')}${ln.po_vendor && state.vendor && String(ln.po_vendor).toUpperCase() !== String(state.vendor.acctno||'').toUpperCase() ? ' · PO จาก ' + esc(ln.po_vendor) : ''}${ln.flags&&ln.flags.includes('new_product')?' · สินค้าใหม่':''}</div>
+            <div class="meta">${esc(ln.po_docno||'')}${ln.po_vendor && state.vendor && String(ln.po_vendor).toUpperCase() !== String(state.vendor.acctno||'').toUpperCase() ? ' · PO จาก ' + esc(ln.po_vendor) : ''}${ln.flags&&ln.flags.includes('new_product')?' · สินค้าใหม่':''}${ln.promo?' · แถม/ราคาพิเศษ':''}</div>
           </div>
         </div>
       </td>
@@ -2263,6 +2292,7 @@ function renderDraft(){
       <td data-vardiff="${idx}"></td>
       <td><span class="chip ${st}">${esc(STATUS_LABEL[st]||st)}</span></td>
       <td>
+        <button type="button" class="ghost" data-promo="${idx}" title="เพิ่มสินค้าเดิมอีกบรรทัด ราคา 0 (ของแถม) หรือใส่ราคาพิเศษ — ไม่ผูก PO และไม่เปลี่ยนทุนสินค้า">+ แถม/ราคาพิเศษ</button>
         <button type="button" class="ghost" data-hold="${idx}">${st==='hold'?'ปลดพัก':'พัก'}</button>
         <button type="button" class="ghost" data-skip="${idx}" title="${state.amendId ? 'นำรายการออกจากบิล (คืนสต็อก/คืนค้างรับ PO)' : 'ไม่รับรอบนี้ คงค้างรับ'}">${state.amendId ? 'ลบรายการ' : 'ไม่รับ'}</button>
       </td>`;
@@ -2333,6 +2363,9 @@ function renderDraft(){
     });
   });
   syncSelectAll();
+  body.querySelectorAll('button[data-promo]').forEach(btn=>{
+    btn.addEventListener('click', ()=> addPromoLine(Number(btn.dataset.promo)));
+  });
   body.querySelectorAll('button[data-hold]').forEach(btn=>{
     btn.addEventListener('click', ()=>{
       const i = Number(btn.dataset.hold);
@@ -3715,8 +3748,11 @@ function renderReturnHistory(returns, claims){
           <button type="button" data-cn-view>ดูรายละเอียด</button>
           ${canceled ? '' : '<button type="button" data-cn-print>พิมพ์เอกสาร</button>'}
           ${cn.can_convert_to_claim ? '<button type="button" class="ghost" data-cn-claim>เปลี่ยนเป็นเคลม</button>' : ''}
+          ${CAN_UNLOCK && cn.can_cancel ? '<button type="button" class="danger" data-cn-cancel>ยกเลิกใบลดหนี้</button>' : ''}
         </div></div></div>`;
       wireCnViewPrint(row, cn.credit_note_id);
+      const cnCancelBtn = row.querySelector('[data-cn-cancel]');
+      if(cnCancelBtn) cnCancelBtn.onclick = ()=> openCnCancelDlg(cn.credit_note_id).catch(e=> showBanner(e.message||String(e), true));
       const cnClaimBtn = row.querySelector('[data-cn-claim]');
       if(cnClaimBtn) cnClaimBtn.onclick = ()=> openReturnClaimDlg(cn.credit_note_id).catch(e=> showBanner(e.message||String(e), true));
       list.appendChild(row);
@@ -3782,27 +3818,24 @@ function syncRetModeUi(){
   const isClaim = mode === 'claim';
   el('retNote').textContent = isClaim
     ? 'ตัดสต็อก KCWN/7KCWN (ไม่ลดหนี้) · รอรับของแทน · ทุนจากบิลเดิม — ไม่แก้ไขบิลรับเข้า'
-    : 'ตัดสต็อกและสร้างใบลดหนี้ (KCCN / 7KCCN) อ้างอิง BN เดิม — แก้ราคาคืนให้ตรงยอดที่บริษัทลดหนี้ได้ ราคาเป็นยอดก่อน VAT และไม่เปลี่ยนทุนสินค้าหรือบิลรับเข้า';
+    : 'ตัดสต็อกและสร้างใบลดหนี้ (KCCN / 7KCCN) อ้างอิง BN เดิม — เลือกบรรทัดจากบิลซื้อ ราคาก่อน VAT ตามบิลซื้อ แก้ไม่ได้';
   el('retReasonLbl').textContent = isClaim ? 'เหตุผลการเคลม *' : 'เหตุผลการคืน *';
   el('retReopenWrap').hidden = isClaim;
   el('retSubmit').textContent = isClaim ? 'ยืนยันเคลม' : 'ยืนยันคืนสินค้า';
-  if(el('retPriceHead')) el('retPriceHead').textContent = isClaim ? 'ทุนจากบิลเดิม' : 'ราคาคืน';
-  document.querySelectorAll('[data-ret-price]').forEach(inp=>{
-    inp.disabled = isClaim;
-  });
+  if(el('retPriceHead')) el('retPriceHead').textContent = isClaim ? 'ทุนจากบิลเดิม' : 'ราคาจากบิลซื้อ';
   retUpdateTotals();
 }
-function retReturnPrice(ln){
-  const typed = Number(ln.return_price);
-  if(Number.isFinite(typed) && typed > 0) return typed;
-  return retUnitCost(ln);
+/* unit cost is per primary unit; the return qty is in the bill's unit (ลัง) */
+function retBillPrice(ln){
+  const mtp = Number(ln.mtp) > 0 ? Number(ln.mtp) : 1;
+  return retUnitCost(ln) * mtp;
 }
+function retLineAmount(ln){ return Math.round(Number(ln.return_qty||0) * retBillPrice(ln) * 100) / 100; }
 function retUpdateTotals(){
   const isClaim = retMode() === 'claim';
   let before = 0;
   (returnState.lines||[]).forEach(ln=>{
-    const q = Number(ln.return_qty||0);
-    if(q > 0) before += q * (isClaim ? retUnitCost(ln) : retReturnPrice(ln));
+    if(Number(ln.return_qty||0) > 0) before += retLineAmount(ln);
   });
   before = Math.round(before*100)/100;
   if(isClaim){
@@ -3825,7 +3858,6 @@ function openReturnDlg(data){
   returnState.lines = (data.lines||[]).filter(ln => Number(ln.returnable_qty||0) > 0).map(ln => ({
     ...ln,
     return_qty: 0,
-    return_price: retUnitCost(ln),
     selected: false,
   }));
   el('retTitle').textContent = 'คืน / เคลม · ' + (histBillNo(h) || h.short_id || '');
@@ -3840,17 +3872,16 @@ function openReturnDlg(data){
     const tr = document.createElement('tr');
     const maxQ = Number(ln.returnable_qty||0);
     tr.innerHTML = `<td><input type="checkbox" data-ret-sel="${idx}"/></td>
-      <td><strong>${esc(ln.bcode||'')}</strong><div class="meta">${esc(ln.descr||'')}</div></td>
+      <td><strong>${esc(ln.bcode||'')}</strong><div class="meta">บรรทัด ${esc(ln.line_no ?? '')} · ${esc(ln.descr||'')}${retUnitCost(ln) > 0 ? '' : ' · ของแถม'}</div></td>
       <td class="num">${histQty(ln.received_qty != null ? ln.received_qty : ln.qty)}</td>
       <td class="num">${histQty(ln.returned_qty)}</td>
       <td class="num">${histQty(ln.claim_open_qty)}</td>
       <td class="num">${histQty(maxQ)}</td>
       <td class="num"><input type="number" min="0" step="any" max="${maxQ}" value="0" data-ret-qty="${idx}" style="width:5rem;text-align:right"/></td>
-      <td class="num"><input type="number" min="0" step="any" value="${retUnitCost(ln)}" data-ret-price="${idx}" style="width:6.5rem;text-align:right"/></td>`;
+      <td class="num" data-ret-price="${idx}">${retBillPrice(ln).toLocaleString('th-TH',{minimumFractionDigits:2,maximumFractionDigits:4})}</td>`;
     body.appendChild(tr);
     const sel = tr.querySelector('[data-ret-sel]');
     const qtyInp = tr.querySelector('[data-ret-qty]');
-    const priceInp = tr.querySelector('[data-ret-price]');
     sel.onchange = ()=>{
       ln.selected = sel.checked;
       if(sel.checked && !(Number(ln.return_qty)>0)){
@@ -3869,10 +3900,6 @@ function openReturnDlg(data){
       sel.checked = q > 0;
       retUpdateTotals();
     };
-    priceInp.oninput = ()=>{
-      ln.return_price = Number(priceInp.value||0);
-      retUpdateTotals();
-    };
   });
   if(!returnState.lines.length) body.innerHTML = '<tr><td colspan="8" class="meta">ไม่มีรายการที่คืน/เคลมได้</td></tr>';
   syncRetModeUi();
@@ -3889,16 +3916,11 @@ async function submitReturn(){
     err.hidden = false; return;
   }
   const chosen = returnState.lines.filter(ln => ln.selected && Number(ln.return_qty||0) > 0);
-  if(mode !== 'claim'){
-    const bad = chosen.find(ln => !(Number(ln.return_price) > 0));
-    if(bad){
-      err.textContent = 'กรอกราคาคืนของ ' + (bad.bcode || 'รายการ') + ' ให้มากกว่า 0';
-      err.hidden = false; return;
-    }
+  if(mode !== 'claim' && chosen.length && !(chosen.reduce((s, ln)=> s + retLineAmount(ln), 0) > 0)){
+    err.textContent = 'รายการที่เลือกเป็นของแถม (ราคา 0) ไม่มียอดให้ลดหนี้ — เลือกรายการที่จ่ายเงินร่วมด้วย หรือใช้ เคลม';
+    err.hidden = false; return;
   }
-  const lines = chosen.map(ln => mode === 'claim'
-    ? { line_no: Number(ln.line_no), qty: Number(ln.return_qty) }
-    : { line_no: Number(ln.line_no), qty: Number(ln.return_qty), cost: Number(ln.return_price) });
+  const lines = chosen.map(ln => ({ line_no: Number(ln.line_no), qty: Number(ln.return_qty) }));
   if(!lines.length){
     err.textContent = mode === 'claim' ? 'เลือกรายการและจำนวนที่ต้องการเคลม' : 'เลือกรายการและจำนวนที่ต้องการคืน';
     err.hidden = false; return;

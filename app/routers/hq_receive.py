@@ -136,7 +136,8 @@ class AdoptBody(BaseModel):
 class ReturnLineBody(BaseModel):
     line_no: int
     qty: float = 0
-    # Optional return unit price before VAT. Omitted keeps the purchase-line cost.
+    # Not an override: the credit always uses the purchase line. Accepted only so a
+    # page opened before the price was locked is refused when it sends another price.
     cost: float | None = None
 
 

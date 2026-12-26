@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import time
 from datetime import date
 from typing import Any
@@ -33,6 +32,7 @@ from src.hq_receive.rules import (
     VARIANCE_CHANGE_PRODUCT,
     VARIANCE_ACTIONS,
     line_bill_qty,
+    line_mtp,
     line_received_qty,
     line_sticker_qty,
     qty_tolerance,
@@ -1682,7 +1682,8 @@ def _build_claim_credit_lines(
         cn_disc = round(disc * (qty / bill), 2) if bill > 0 and disc else 0.0
         if purchase.get("unit_cost_4dp") is not None:
             cn_disc = 0.0
-        amount = round(max(0.0, qty * cost - cn_disc), 2)
+        mtp = line_mtp(purchase or src)
+        amount = round(max(0.0, qty * cost * mtp - cn_disc), 2)
         if amount <= 0:
             raise HqReceiveError(
                 "claim_cost",
@@ -1698,6 +1699,7 @@ def _build_claim_credit_lines(
                 "qty": qty,
                 "cost": cost,
                 "unit_cost_4dp": cost,
+                "price": round(cost * mtp, 4),
                 "discount": cn_disc,
                 "amount": amount,
             }
@@ -2190,27 +2192,28 @@ def _build_return_lines(
             if ln.get("unit_cost_4dp") is not None
             else (ln.get("cost") or 0)
         )
-        cost = bill_cost
-        price_override = raw.get("cost")
-        if price_override is not None and str(price_override).strip() != "":
+        # The credit always equals the purchase line. A page opened before the
+        # price was locked still sends ``cost``; refuse it when it was edited.
+        sent = raw.get("cost")
+        if sent is not None and str(sent).strip() != "":
             try:
-                cost = float(price_override)
+                sent_cost = float(sent)
             except (TypeError, ValueError):
-                cost = float("nan")
-            if not math.isfinite(cost) or cost <= 0:
+                sent_cost = float("nan")
+            if not abs(sent_cost - bill_cost) <= 0.0001:
                 raise HqReceiveError(
-                    "return_price",
-                    f"รายการ {ln.get('bcode')} กรอกราคาคืนก่อน VAT ให้มากกว่า 0",
+                    "return_price_locked",
+                    f"รายการ {ln.get('bcode')} แก้ราคาคืนไม่ได้ — ใช้ราคาจากบิลซื้อ "
+                    f"{bill_cost:,.4f} (รีเฟรชหน้าแล้วทำใหม่)",
                 )
-            cost = round(cost, 4)
         bill = line_bill_qty(ln)
         disc = float(ln.get("discount") or 0)
         cn_disc = round(disc * (qty / bill), 2) if bill > 0 and disc else 0.0
-        if ln.get("unit_cost_4dp") is not None or (
-            price_override is not None and str(price_override).strip() != ""
-        ):
+        if ln.get("unit_cost_4dp") is not None:
             cn_disc = 0.0
-        amount = round(max(0.0, qty * cost - cn_disc), 2)
+        # qty is in the bill's unit (ลัง), unit cost is per primary unit.
+        unit_price = round(bill_cost * line_mtp(ln), 4)
+        amount = round(max(0.0, qty * bill_cost * line_mtp(ln) - cn_disc), 2)
         out.append(
             {
                 **dict(ln),
@@ -2218,9 +2221,9 @@ def _build_return_lines(
                 "qty": qty,
                 "discount": cn_disc,
                 "amount": amount,
-                "cost": cost,
-                "unit_cost_4dp": cost,
-                "bill_cost": bill_cost,
+                "cost": bill_cost,
+                "unit_cost_4dp": bill_cost,
+                "price": unit_price,
             }
         )
         seen.add(line_no)
