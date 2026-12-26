@@ -25,7 +25,8 @@ class FakeParts9:
             "POSTED1": "N", "POSTED2": "N", "DONE": "N",
         }
         self.lines = [{"LINE": 10, "BCODE": "30052792", "QTY": 11.0, "AMOUNT": 28000.0, "CANCELED": "N"}]
-        self.cns = [{"BILLNO": "-202512/00062", "AFTERTAX": -5992.0, "VOUCNO2": "P6903-088", "QTY": -2.0}]
+        self.cns = [{"BILLNO": "-202512/00062", "TAX": -392.0, "AFTERTAX": -5992.0, "VOUCNO2": "P6903-088", "QTY": -2.0}]
+        self.vendor_cn_bills: list[dict[str, Any]] = []
         self.product = {"QTYOH2": 0.0, "COSTLAST": 2800.0, "COSTNET": 2996.0, "COSTSET1": 2800.0}
         self.other_qty = -11.0
         self.writes: list[str] = []
@@ -48,6 +49,8 @@ class FakeParts9:
             return SimpleNamespace(rowcount=1)
         if "SIDET" in sql:
             rows = [{"QTY": self.ledger()}]
+        elif "IN (:full, :short)" in sql:
+            rows = self.vendor_cn_bills
         elif "FROM dbo.PIMAS m" in sql:
             rows = self.cns
         elif "FROM dbo.PIMAS" in sql:
@@ -104,6 +107,8 @@ def test_second_run_writes_nothing():
         lambda p: p.lines.append({**p.lines[0], "LINE": 20, "CANCELED": "Y"}),
         lambda p: p.cns.clear(),
         lambda p: p.cns[0].update(QTY=-3.0),
+        lambda p: p.cns[0].update(TAX=0.0),
+        lambda p: p.vendor_cn_bills.append({"BILLNO": "-202608/00103"}),  # keyed as a second return
         lambda p: p.cns.append({**p.cns[0], "BILLNO": "-202601/00001"}),
         lambda p: p.product.update(QTYOH2=5.0),  # stale on-hand: the trigger would move stock
     ],
@@ -165,6 +170,23 @@ class FakeEngine:
         return None
 
 
+class FakeCreditNoteTable:
+    """Supabase update of hq_receive.credit_notes, kept in the same store the overlay reads."""
+
+    def update(self, patch: dict[str, Any]) -> Any:
+        self.patch = patch
+        return self
+
+    def eq(self, key: str, value: str) -> Any:
+        self.rows = [r for r in db._MEMORY_CREDIT_NOTES.values() if r[key] == value]
+        return self
+
+    def execute(self) -> Any:
+        for row in self.rows:
+            row.update(self.patch)
+        return SimpleNamespace(data=copy.deepcopy(self.rows))
+
+
 @pytest.fixture
 def live(monkeypatch):
     """Whole script against fake PARTS9 and the in-memory overlay."""
@@ -185,6 +207,8 @@ def live(monkeypatch):
     monkeypatch.setattr(db_v2, "_MEMORY", {fix.RECEIPT_ID: _receipt()})
     monkeypatch.setattr(db_v2, "_MEMORY_AMENDMENTS", [])
     monkeypatch.setattr(db, "_MEMORY_CREDIT_NOTES", {})
+    monkeypatch.setattr(db, "get_hq_receive_supabase_client", lambda: None)
+    monkeypatch.setattr(db, "_table", lambda client, name: FakeCreditNoteTable())
     monkeypatch.setattr(db, "get_receipt", lambda rid: copy.deepcopy(db_v2._MEMORY[rid]))
     # Credit note as it is in PARTS9.
     monkeypatch.setattr(legacy_adopt, "_fetch_pimas_header", lambda conn, bn: {
@@ -219,6 +243,50 @@ def test_default_imports_credit_note_and_leaves_the_purchase_bill_alone(live):
 
     assert fix.main(APPLY) == 0  # a second run changes nothing
     assert len(db._MEMORY_CREDIT_NOTES) == 1 and live.writes == []
+
+
+def _assert_linked_once() -> None:
+    (cn,) = db._MEMORY_CREDIT_NOTES.values()
+    assert (cn["cn_billno"], cn["vendor_cn_no"], cn["vendor_cn_date"]) == (
+        "-202512/00062", "IS-202608/00103", "2026-08-31",
+    )
+    assert (cn["status"], cn["tax"], cn["aftertax"], cn["updated_by"]) == ("completed", -392.0, -5992.0, "acc")
+    assert cn["reason"].startswith("คืนเนื่องจาก รั่ว | ") and cn["reason"].count("IS-202608/00103") == 1
+    assert db.returned_qty_by_line(fix.RECEIPT_ID) == {10: 2.0}
+
+
+def test_vendor_credit_note_is_linked_to_the_existing_return(live):
+    product, cns = dict(live.product), copy.deepcopy(live.cns)
+    for _ in range(2):  # a second run changes nothing
+        assert fix.main(APPLY) == 0
+        _assert_linked_once()
+    assert live.writes == [] and (live.product, live.cns) == (product, cns)
+
+
+def test_credit_note_imported_earlier_is_only_linked(live):
+    fix.import_credit_note(approved_by="earlier")
+    db_v2._MEMORY[fix.RECEIPT_ID]["status"] = "confirmed"
+    assert fix.main(APPLY) == 0
+    _assert_linked_once()
+    assert live.writes == []
+
+
+def test_link_that_is_not_saved_is_reported_and_can_be_rerun(live, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(FakeCreditNoteTable, "execute", lambda self: SimpleNamespace(data=[]))
+        with pytest.raises(fix.Refused, match="was not saved"):
+            fix.main(APPLY)
+    assert fix.main(APPLY) == 0
+    _assert_linked_once()
+
+
+def test_refuses_to_replace_another_vendor_number(live):
+    fix.import_credit_note(approved_by="earlier")
+    (cn,) = db._MEMORY_CREDIT_NOTES.values()
+    cn["vendor_cn_no"] = "IS-202609/00001"
+    with pytest.raises(fix.Refused, match="another vendor number"):
+        fix.main(APPLY)
+    assert cn["vendor_cn_no"] == "IS-202609/00001"
 
 
 def test_default_refuses_a_half_saved_split(live):
