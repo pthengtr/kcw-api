@@ -8,11 +8,18 @@ Default: the purchase bill and its cost are NOT changed. With --apply it writes 
   hq_receive.credit_notes  imports existing credit note -202512/00062 (2 pcs, -5,992) at its own
                            price, 2,800. PARTS9 already cut that stock and P6903-088 already
                            offset the money, so the import only reads PARTS9.
+                           Vendor credit note IS-202608/00103 (31/08/2569) is linked to that same
+                           row as vendor_cn_no / vendor_cn_date; cn_billno keeps the old number.
   hq_receive.receipts      locks the bill again if it is still unlocked (editing -> confirmed)
 
-Vendor credit note IS-202608/00103 is not in PARTS9 or the overlay (checked 2026-12-26) and is not
-handled here: its item, qty and source bill must come from the document. Do not key it with the
-คืน button on this bill: that credits 2,545.4545 instead of 2,800 and cuts stock that is already 0.
+Why IS-202608/00103 is the same return as -202512/00062 (live data, 2026-12-26): same source bill,
+item 30052792, 2 pcs @ 2,800, VAT 392, total 5,992, reason รั่ว. PARTS9 has one return for this bill,
+and HQ stock was fully used up by 28/08/2569, so no second pair left HQ unrecorded.
+Still to confirm: SYP has 2 pcs from this bill on hand in PARTS9 (TFV6812-002); count them. If they are
+gone, they may be a second return. And ask the vendor: -202512/00062 looks like a vendor number too (IS-202512/00062), so
+IS-202608/00103 should be its replacement. If it is an extra credit instead, 5,992 is still owed to us.
+Do not key IS-202608/00103 again (คืน button or PARTS9): that would cut stock, reduce the payable and
+reduce VAT a second time. Do not rename the PARTS9 credit note either: P6903-088 paid it by that number.
 
 --split-bill also splits the line. It was keyed as 11 @ 2,545.4545 = 28,000; the original tax
 invoice says 10 @ 2,800 plus 1 free. Extra writes:
@@ -65,7 +72,8 @@ BEFORETAX, TAX, NET = 28000.0, 1960.0, 29960.0
 OLD_LINES = [(10, BCODE, 11.0, 28000.0)]
 NEW_LINES = [(10, BCODE, 10.0, 28000.0), (20, BCODE, 1.0, 0.0)]
 PAID_PRICE = 2800.0
-CN_QTY, CN_NET = -2.0, -5992.0
+CN_QTY, CN_TAX, CN_NET = -2.0, -392.0, -5992.0
+VENDOR_CN_NO, VENDOR_CN_DATE = "IS-202608/00103", "2026-08-31"
 
 # Same id on every run, so a retry can never add a second history row.
 AMENDMENT_ID = str(uuid.uuid5(uuid.NAMESPACE_URL, f"kcw-api/{KBN}/split-free-line"))
@@ -120,7 +128,7 @@ def read_state(conn, *, lock: bool = False) -> dict[str, Any]:
         ),
         "credit_notes": rows(
             """
-            SELECT LTRIM(RTRIM(m.BILLNO)) AS BILLNO, m.AFTERTAX,
+            SELECT LTRIM(RTRIM(m.BILLNO)) AS BILLNO, m.TAX, m.AFTERTAX,
                    LTRIM(RTRIM(COALESCE(m.VOUCNO2,''))) AS VOUCNO2,
                    (SELECT SUM(CONVERT(float, d.QTY)) FROM dbo.PIDET d
                     WHERE d.BILLNO = m.BILLNO AND LTRIM(RTRIM(COALESCE(d.BCODE,''))) = :bcode
@@ -130,6 +138,15 @@ def read_state(conn, *, lock: bool = False) -> dict[str, Any]:
               AND COALESCE(m.CANCELED,'') <> 'Y'
             """,
             {**_PARAMS, "bcode": BCODE},
+        ),
+        # The vendor document keyed as a bill of its own would be a second return.
+        "vendor_cn_bills": rows(
+            """
+            SELECT LTRIM(RTRIM(m.BILLNO)) AS BILLNO FROM dbo.PIMAS m
+            WHERE LTRIM(RTRIM(m.ACCTNO)) = :acct AND LTRIM(RTRIM(m.BILLNO)) IN (:full, :short)
+              AND COALESCE(m.CANCELED,'') <> 'Y'
+            """,
+            {"acct": ACCTNO, "full": VENDOR_CN_NO, "short": VENDOR_CN_NO.removeprefix("IS")},
         ),
         "product": rows(
             f"""
@@ -183,8 +200,12 @@ def check_parts9(state: dict[str, Any]) -> bool:
     cns = state["credit_notes"]
     _require(
         len(cns) == 1 and cns[0]["BILLNO"] == CN_BILLNO and cns[0]["VOUCNO2"] == VOUCNO
-        and _near(cns[0]["AFTERTAX"], CN_NET) and _near(cns[0]["QTY"], CN_QTY),
+        and _near(cns[0]["TAX"], CN_TAX) and _near(cns[0]["AFTERTAX"], CN_NET) and _near(cns[0]["QTY"], CN_QTY),
         f"linked documents are not exactly {CN_BILLNO} ({CN_QTY:g} pcs, {CN_NET:,.2f}): {cns}",
+    )
+    _require(
+        not state["vendor_cn_bills"],
+        f"{VENDOR_CN_NO} is already a separate PARTS9 bill: {state['vendor_cn_bills']}",
     )
     _require(len(state["product"]) == 1, f"found {len(state['product'])} ICMAS rows for {BCODE}")
     if _lines_are(state["lines"], NEW_LINES) and head["LINES"] == 2:
@@ -298,6 +319,33 @@ def import_credit_note(*, approved_by: str) -> None:
         adopt_legacy_pimas(CN_BILLNO, actor=approved_by)
 
 
+def link_vendor_credit_note(*, approved_by: str) -> None:
+    """Put the vendor's document number on the imported credit note. Overlay only.
+
+    Not service.fill_vendor_credit_note: that renames the PARTS9 bill, which is already paid.
+    """
+    from src.hq_receive import db
+
+    cn = db.find_credit_note_by_cn_billno(CN_BILLNO)
+    _require(cn is not None, f"{CN_BILLNO} is not in the overlay")
+    if cn.get("vendor_cn_no") == VENDOR_CN_NO:
+        return
+    note = f"{VENDOR_CN_NO} เป็นรายการเดียวกับใบคืนเดิม {CN_BILLNO} — ยืนยันโดย {approved_by}"
+    patch = {
+        "vendor_cn_no": VENDOR_CN_NO,
+        "vendor_cn_date": VENDOR_CN_DATE,
+        "reason": " | ".join(x for x in (cn.get("reason"), note) if x),
+        "updated_by": approved_by,
+        "updated_at": db._now(),
+    }
+    cid = str(cn["credit_note_id"])
+    # No in-memory fallback: if Supabase is down this must fail, not look saved.
+    client = db.get_hq_receive_supabase_client()
+    saved = db._first(db._table(client, "credit_notes").update(patch).eq("credit_note_id", cid).execute())
+    _require((saved or {}).get("vendor_cn_no") == VENDOR_CN_NO, f"{VENDOR_CN_NO} was not saved; run again")
+    db._MEMORY_CREDIT_NOTES[cid] = saved
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--apply", action="store_true", help="write; without it, only preview")
@@ -330,8 +378,13 @@ def main(argv: list[str] | None = None) -> int:
     print("Overlay", {k: receipt.get(k) for k in ("kcw_billno", "status", "net", "vat")},
           [(ln["line_no"], ln["qty"], ln["cost"], ln["amount"]) for ln in receipt["lines"]])
     cn = db.find_credit_note_by_cn_billno(CN_BILLNO)
-    print("Overlay CN", cn and {k: cn.get(k) for k in ("cn_billno", "status", "aftertax", "receipt_id")})
+    print("Overlay CN", cn and {k: cn.get(k) for k in ("cn_billno", "vendor_cn_no", "status", "aftertax", "receipt_id")})
     _require(cn is None or cn.get("receipt_id") == RECEIPT_ID, f"{CN_BILLNO} is linked to another receipt")
+    linked = bool(cn) and cn.get("vendor_cn_no") == VENDOR_CN_NO
+    _require(
+        cn is None or linked or cn.get("vendor_cn_no") in (None, "", CN_BILLNO),
+        f"{CN_BILLNO} already has another vendor number: {(cn or {}).get('vendor_cn_no')}",
+    )
 
     split_saved = done and status == "confirmed" and len(receipt["lines"]) == 2
     split = args.split_bill and not split_saved
@@ -340,8 +393,8 @@ def main(argv: list[str] | None = None) -> int:
         f"a split was started but not saved (overlay status {status!r}); run again with --split-bill",
     )
     relock = not split and status == "editing"
-    if cn and not split and not relock:
-        print("Credit note already imported and bill locked. Nothing to do.")
+    if linked and not split and not relock:
+        print("Credit note already imported and linked, and bill locked. Nothing to do.")
         return 0
     if split:
         lines = overlay_lines(receipt)
@@ -355,6 +408,8 @@ def main(argv: list[str] | None = None) -> int:
         print("PLAN    purchase bill and its cost stay as they are; PARTS9 is not written")
     if cn is None:
         print(f"PLAN    import {CN_BILLNO} ({CN_QTY:g} pcs, {CN_NET:,.2f}) into the overlay; no stock cut")
+    if not linked:
+        print(f"PLAN    link vendor credit note {VENDOR_CN_NO} ({VENDOR_CN_DATE}) to {CN_BILLNO}; overlay only")
     if relock:
         print("PLAN    lock the bill again (editing -> confirmed)")
     if not args.apply:
@@ -377,7 +432,8 @@ def main(argv: list[str] | None = None) -> int:
         print("APPLIED. PARTS9 and overlay split; history row", AMENDMENT_ID)
     # After the split, so a failure here is fixed by running again: only these steps are left to do.
     import_credit_note(approved_by=approved_by)
-    print("APPLIED. Credit note", CN_BILLNO, "is in the overlay")
+    link_vendor_credit_note(approved_by=approved_by)
+    print("APPLIED. Credit note", CN_BILLNO, "is in the overlay, linked to", VENDOR_CN_NO)
     if relock:
         db_v2.lock_receipt(RECEIPT_ID, actor=approved_by)
         print("APPLIED. Bill locked again")
