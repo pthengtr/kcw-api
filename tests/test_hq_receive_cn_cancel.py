@@ -261,3 +261,155 @@ def test_return_po_restore_action():
         )
         is None
     )
+
+
+class _Resp:
+    def __init__(self, data):
+        self.data = data
+
+
+class _CreditNoteQuery:
+    def __init__(self, store: dict[str, dict]):
+        self.store = store
+        self._filters: dict[str, object] = {}
+        self._neq: dict[str, object] = {}
+        self._patch: dict | None = None
+
+    def select(self, *_a, **_k):
+        return self
+
+    def update(self, patch):
+        self._patch = dict(patch)
+        return self
+
+    def eq(self, key, value):
+        self._filters[key] = value
+        return self
+
+    def neq(self, key, value):
+        self._neq[key] = value
+        return self
+
+    def limit(self, *_a, **_k):
+        return self
+
+    def execute(self):
+        rows = []
+        for row in self.store.values():
+            if any(row.get(k) != v for k, v in self._filters.items()):
+                continue
+            if any(row.get(k) == v for k, v in self._neq.items()):
+                continue
+            rows.append(row)
+        if self._patch is not None:
+            for row in rows:
+                row.update(self._patch)
+        return _Resp([dict(r) for r in rows])
+
+
+def test_cancel_writes_supabase_after_credit_note_was_cached(memory, monkeypatch):
+    """Opening the CN caches it; cancel must still persist overlay status."""
+    cn = _return_cn(memory)
+    cid = cn["credit_note_id"]
+    store = {cid: {k: v for k, v in cn.items() if k != "_storage"}}
+    store[cid]["status"] = "awaiting_vendor_doc"
+    monkeypatch.setattr(db, "_use_memory", lambda: False)
+    monkeypatch.setattr(db, "get_hq_receive_supabase_client", lambda: object())
+    monkeypatch.setattr(db, "_table", lambda *_a, **_k: _CreditNoteQuery(store))
+
+    loaded = db.get_credit_note(cid)
+    assert loaded["_storage"] == "supabase"
+    # Stale RAM must not hide the Supabase row or skip the overlay write.
+    db._MEMORY_CREDIT_NOTES[cid] = {**store[cid], "status": "canceled", "_storage": "memory"}
+    again = db.get_credit_note(cid)
+    assert again["status"] == "awaiting_vendor_doc"
+    assert again["_storage"] == "supabase"
+
+    saved = db.cancel_credit_note(cid, actor="boss", reason="ของถูกมาแล้ว")
+    assert saved["status"] == "canceled"
+    assert store[cid]["status"] == "canceled"
+    assert store[cid]["cancel_reason"] == "ของถูกมาแล้ว"
+    assert db.find_active_credit_note_for_source(BILLNO) is None
+
+
+def test_retry_after_parts9_cancel_does_not_touch_stock_or_po():
+    from src.hq_receive.writers.credit_note_pimas import cancel_return_credit_note
+
+    class _Result:
+        def __init__(self, row=None):
+            self._row = row
+            self.rowcount = 0
+
+        def mappings(self):
+            return self
+
+        def first(self):
+            return self._row
+
+        def all(self):
+            return []
+
+    class _Conn:
+        def __init__(self):
+            self.sql: list[str] = []
+
+        def execute(self, stmt, params=None):
+            sql = str(stmt)
+            self.sql.append(sql)
+            if "FROM dbo.PIMAS" in sql:
+                return _Result(
+                    {
+                        "BILLNO": "7KCCN6912-011",
+                        "ACCTNO": "7SKT",
+                        "BOOKNO": "5",
+                        "BILLTYPE": "2",
+                        "CANCELED": "Y",
+                        "PAID": "N",
+                        "NOTENO": "",
+                    }
+                )
+            raise AssertionError(f"retry must not write PARTS9: {sql}")
+
+    conn = _Conn()
+    row = cancel_return_credit_note(
+        conn,
+        cn_billno="7KCCN6912-011",
+        vendor_acctno="7SKT",
+        lines=[{"iclow_id": 77, "qty": 2, "received_qty": 2, "bill_qty": 2}],
+        source_billno="6912-082",
+        action="cancel",
+        reverse_po=True,
+        reopen_po=True,
+    )
+    assert row["already_canceled"] is True
+    assert len(conn.sql) == 1
+
+
+def test_overlay_sync_after_parts9_already_canceled(memory, monkeypatch):
+    cn = _return_cn(memory)
+    cfg = SimpleNamespace(
+        write_enabled=True,
+        hq_receive_require_supabase=False,
+        hq_receive_period_lock_through="",
+    )
+    monkeypatch.setattr(service, "get_hq_receive_settings", lambda: cfg)
+
+    def fake_cancel(**kwargs):
+        return {
+            "status": "canceled",
+            "dry_run": False,
+            "cn_billno": kwargs["cn_billno"],
+            "pimas": {"already_canceled": True, "CANCELED": "Y"},
+            "write_enabled": True,
+        }
+
+    monkeypatch.setattr(service, "cancel_posted_credit_note", fake_cancel)
+    out = service.cancel_credit_note(
+        cn["credit_note_id"],
+        {"reason": "ระบบเก่าถูกยกเลิกแล้ว ขอบันทึกสถานะ"},
+        actor="boss",
+    )
+    assert out["credit_note"]["status"] == "canceled"
+    assert out["can_amend_source"] is True
+    assert any("ไม่คืนสต็อกหรือยอดเจ้าหนี้ซ้ำ" in w for w in out["warnings"])
+    assert db.find_active_credit_note_for_source(BILLNO) is None
