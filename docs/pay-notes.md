@@ -12,7 +12,7 @@ LINE command: `ชำระเจ้าหนี้` (aliases: `โน้ตจ�
 |-----|-------------|-----------|----------------|
 | 1. สร้าง | Create note (vendor, **credit** bills, discount, **pay method โอนเงิน/เช็ค**, images) | yes (new) | `PVMAS` INSERT + `PIMAS` stamp; `pay_note.reminder` |
 | 2. รอชำระ | Pending payment board; edit note; **delete a wrong bill image**; **cancel mistaken note**; record payment | **yes** (bills, discount, due, bank, pay method, remark, bill images); cancel = soft | unvouchered `PVMAS` + reminder |
-| 3. รอแนบหลักฐาน | Vouchered, upload payment proof; **cancel payment** (failed transfer) with required reason → note returns to รอชำระ | proof upload; cancel restores unpaid note | vouchered `PVMAS`; soft-cancel `BPDET`; `pay_note.payment_cancel` history |
+| 3. รอแนบหลักฐาน | Vouchered (newest payment first), upload payment proof; **cancel payment** (failed transfer) with required reason → note returns to รอชำระ | proof upload; cancel restores unpaid note | vouchered `PVMAS`; soft-cancel `BPDET`; `pay_note.payment_cancel` history |
 | 4. ใบสำคัญจ่าย | Complete vouchers (proof attached); view / **update** bill + proof images | proof images only (must keep ≥1) | vouchered `PVMAS` with proof |
 | จ่ายบิลซื้อสด *(tools row)* | Unpaid cash / COD bills (`BOOKNO=2` / `CASHED=Y`); record **vendor bank + company bank + transfer date** in one shot; then attach slip | settle form | auto `CB-H-{YYMM}######` note + immediate voucher/`BPDET`; lands on รอแนบหลักฐาน |
 | ค้นหาตามเจ้าหนี้ *(tools row)* | Browse all notes/vouchers per AP vendor | edit button when stage = รอชำระ | `GET /api/notes?acctno=` |
