@@ -2840,3 +2840,83 @@ def test_saved_code1_sizes_are_found_by_code_size_search():
         parsed = parse_code_size_query(query)
         assert parsed.code1 == code
         assert {k: getattr(parsed, k) for k in saved} == saved, query
+
+
+@pytest.fixture
+def icmas_search(monkeypatch):
+    """Run search_products for real against an in-memory ICMAS (T-SQL → SQLite)."""
+    import re
+
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.pool import StaticPool
+
+    from src.parts9_explorer import extra_numbers, search
+
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+
+    @event.listens_for(engine, "before_cursor_execute", retval=True)
+    def _to_sqlite(conn, cursor, stmt, params, context, executemany):
+        stmt = re.sub(r"CONVERT\(n?varchar\(\d+\), ", "(", stmt)
+        stmt = re.sub(r"\bTOP \d+ ", "", stmt).replace("N'", "'").replace("dbo.", "")
+        return stmt, params
+
+    cols = sorted(set(re.findall(r"\b[A-Z][A-Z0-9]+\b", search.PRODUCT_COLS))
+                  - {"LTRIM", "RTRIM", "COALESCE", "CONVERT", "UPPER", "AS"})
+    rows = [
+        # bcode, code1, size1, size2, size3
+        ("O-SIZE2", "O", "44", "3.5", None),
+        ("O-SIZE3", "O", "44", None, "3.5"),
+        ("O-BLANK", "O", "44", "  ", "3.5 "),
+        ("O-ZERO", "O", "44", "0", "3.5"),
+        ("O-BOTH", "O", "44", "54", "3.5"),
+        ("O-OTHER", "O", "44", None, "2"),
+        ("C-SIZE2", "C", "44", "3.5", "7"),
+        ("C-SIZE3", "C", "44", None, "3.5"),
+        ("I-SIZE3", "I", "44", "", "3.5"),
+    ]
+    with engine.begin() as conn:
+        conn.exec_driver_sql(f"CREATE TABLE ICMAS ({', '.join(cols)})")
+        conn.exec_driver_sql(
+            "INSERT INTO ICMAS (BCODE, CODE1, SIZE1, SIZE2, SIZE3) VALUES (?, ?, ?, ?, ?)", rows
+        )
+    monkeypatch.setattr(search, "get_site_engine", lambda site: engine)
+    monkeypatch.setattr(search, "_enrich_with_peer_location", lambda products, **kw: products)
+    monkeypatch.setattr(extra_numbers, "search_bcodes_safe", lambda term: [])
+
+    def run(query, mode=None, site="hq"):
+        products, err = search.search_products(
+            query, site=site, mode=mode, shop_only=False, include_skip=True
+        )
+        assert err is None
+        return {p["bcode"] for p in products}
+
+    return run
+
+
+@pytest.mark.parametrize("site", ["hq", "syp"])
+@pytest.mark.parametrize(
+    ("query", "mode"),
+    [
+        ("O ใน 44 หนา 3.5", "code_size"),
+        ("O หนา 3.5", "code_size"),
+        ("โอริง 44x3.5", "code_size"),
+        ("โอริง 44 3.5", None),
+        ("O 44 3.5", None),
+    ],
+)
+def test_oring_thickness_uses_size2_then_size3(icmas_search, query, mode, site):
+    # O-BOTH: SIZE2 is filled, so its SIZE3 is not treated as the thickness.
+    assert icmas_search(query, mode, site) == {"O-SIZE2", "O-SIZE3", "O-BLANK", "O-ZERO"}
+
+
+def test_oring_other_searches_keep_literal_slots(icmas_search):
+    assert icmas_search("O ใน 44 หนา 54", "code_size") == {"O-BOTH"}
+    assert icmas_search("O 44x54x3.5", "code_size") == {"O-BOTH"}
+    assert icmas_search("โอริง 44 54 3.5") == {"O-BOTH"}
+    assert len(icmas_search("O ใน 44", "code_size")) == 6
+
+
+@pytest.mark.parametrize("mode", ["code_size", None])
+def test_size3_fallback_is_oring_only(icmas_search, mode):
+    assert icmas_search("C 44 3.5", mode) == {"C-SIZE2"}
+    assert icmas_search("I 44 3.5", mode) == set()
