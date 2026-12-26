@@ -23,6 +23,7 @@ from src.pay_notes.db import (
     insert_payment_cancel,
     insert_reminder,
     insert_vendor_bank,
+    list_board_reminders,
     list_payment_cancels,
     list_reminders,
     list_vendor_banks,
@@ -35,7 +36,9 @@ from src.pay_notes.baht_text import baht_text
 from src.pay_notes.noteno import display_noteno, noteno_meta
 from src.pay_notes.remark import resolve_remark_fields
 from src.pay_notes.parts9 import (
+    attach_voucher_payment,
     bpdet_pay_info_map,
+    filter_vouchered_rows,
     get_note_by_voucno,
     get_note_header,
     list_bills_for_edit,
@@ -53,6 +56,7 @@ from src.pay_notes.parts9 import (
 from src.pay_notes.storage import (
     bill_image_prefix,
     list_folder,
+    list_payment_proof_prefixes,
     payment_image_prefix,
     public_url,
     relocate_bill_images,
@@ -1641,41 +1645,67 @@ def api_voucher_cancel_history(
 
 
 @router.get("/api/vouchered")
-def api_vouchered(request: Request, proof: str = "all"):
-    """All vouchered notes from this service. proof=awaiting|done|all."""
-    return _api_vouchered_board(request, proof=proof)
+def api_vouchered(
+    request: Request,
+    proof: str = "all",
+    q: str = "",
+    bill_month: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    method: str = "",
+    page: int = 1,
+    page_size: int = 10,
+):
+    """One page of vouchered notes, newest payment first. proof=awaiting|done|all.
 
-
-def _api_vouchered_board(request: Request, *, proof: str = "all"):
+    ``total`` counts rows matching the filters; ``total_all`` ignores them.
+    Proof images are not listed here — the note detail returns them.
+    """
     _, err = _require_api(request)
     if err:
         return err
     settings = _settings()
     client = get_pay_notes_supabase_client()
-    reminders = list_reminders(client)
     try:
-        rows = list_vouchered_notes(settings.site, reminders)
+        rows = list_vouchered_notes(
+            settings.site, list_board_reminders(client), with_payment=False
+        )
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=502)
-    mode = (proof or "all").strip().lower()
-    if mode not in ("all", "awaiting", "done"):
-        mode = "all"
-    out = []
+    try:
+        proof_prefixes = list_payment_proof_prefixes(client)
+    except Exception as exc:
+        return JSONResponse({"error": f"proof lookup failed: {exc}"}, status_code=502)
+
     for row in rows:
-        voucno = (row.get("voucno") or "").strip()
-        proofs = list_folder(client, payment_image_prefix(voucno)) if voucno else []
-        has_proof = bool(proofs)
-        if mode == "awaiting" and has_proof:
-            continue
-        if mode == "done" and not has_proof:
-            continue
-        out.append(
-            _with_workflow(
-                {**row, "payment_images": proofs, "has_proof": has_proof},
-                has_proof=has_proof,
-            )
-        )
-    return out
+        row["has_proof"] = payment_image_prefix(str(row.get("voucno") or "")) in proof_prefixes
+    mode = (proof or "all").strip().lower()
+    if mode in ("awaiting", "done"):
+        rows = [r for r in rows if r["has_proof"] == (mode == "done")]
+
+    matched = filter_vouchered_rows(
+        rows, q=q, bill_month=bill_month, date_from=date_from, date_to=date_to
+    )
+    # BPDET is only needed for the visible page, unless the method itself is the filter.
+    wanted_method = (method or "").strip().lower()
+    if wanted_method:
+        attach_voucher_payment(settings.site, matched)
+        matched = [r for r in matched if r.get("settle_method") == wanted_method]
+
+    size = max(1, min(page_size, 100))
+    pages = max(1, -(-len(matched) // size))
+    current = max(1, min(page, pages))
+    items = matched[(current - 1) * size : current * size]
+    if not wanted_method:
+        attach_voucher_payment(settings.site, items)
+    return {
+        "items": [_with_workflow(r, has_proof=r["has_proof"]) for r in items],
+        "total": len(matched),
+        "total_all": len(rows),
+        "page": current,
+        "page_size": size,
+        "pages": pages,
+    }
 
 
 @router.post("/api/images/payment")

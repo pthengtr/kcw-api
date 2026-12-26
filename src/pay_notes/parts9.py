@@ -9,6 +9,7 @@ from sqlalchemy.engine import Engine
 
 from src.parts9_explorer.db import format_sql_error, get_site_engine
 from src.pay_notes.noteno import NOTENO_MAX_LEN, display_noteno, format_suffixed_noteno
+from src.pay_notes.remark import bill_month_to_ym, format_bill_month_display
 
 _BKK = ZoneInfo("Asia/Bangkok")
 
@@ -960,8 +961,21 @@ def get_note_by_voucno(site: str, voucno: str) -> dict[str, Any] | None:
     return out
 
 
-def list_vouchered_notes(site: str, reminders: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Notes from this service that are vouchered in KSS (for proof queue)."""
+# SQL Server allows 2100 parameters per statement; each note key uses two.
+_NOTE_KEYS_PER_QUERY = 1000
+
+
+def list_vouchered_notes(
+    site: str,
+    reminders: list[dict[str, Any]],
+    *,
+    with_payment: bool = True,
+) -> list[dict[str, Any]]:
+    """Notes from this service that are vouchered in KSS (for proof queue).
+
+    ``with_payment=False`` skips the BPDET read; call ``attach_voucher_payment``
+    on just the rows that need chkno / settle_method.
+    """
     if not reminders:
         return []
     eng = get_site_engine(_site_key(site))
@@ -972,30 +986,32 @@ def list_vouchered_notes(site: str, reminders: list[dict[str, Any]]) -> list[dic
     ]
     if not keys:
         return []
-    clauses = []
-    params: dict[str, Any] = {}
-    for i, (acct, note) in enumerate(keys):
-        clauses.append(f"(LTRIM(RTRIM(ACCTNO)) = :a{i} AND LTRIM(RTRIM(NOTENO)) = :n{i})")
-        params[f"a{i}"] = acct
-        params[f"n{i}"] = note
-    where = " OR ".join(clauses)
-    sql = text(
-        f"""
-        SELECT LTRIM(RTRIM(ACCTNO)) AS acctno,
-               LTRIM(RTRIM(ACCTNAME)) AS acctname,
-               LTRIM(RTRIM(NOTENO)) AS noteno,
-               LTRIM(RTRIM(VOUCNO)) AS voucno,
-               VOUCDATE, BILLAMT, NETAMT, PAYAMT, CHKAMT
-        FROM dbo.PVMAS
-        WHERE VOUCED = 'Y'
-          AND ISNULL(LTRIM(RTRIM(VOUCNO)), '') <> ''
-          AND ISNULL(CANCELED, 'N') <> 'Y'
-          AND ({where})
-        """
-    )
+    rows: list[Any] = []
     try:
         with eng.connect() as conn:
-            rows = conn.execute(sql, params).mappings().all()
+            for start in range(0, len(keys), _NOTE_KEYS_PER_QUERY):
+                clauses = []
+                params: dict[str, Any] = {}
+                for i, (acct, note) in enumerate(keys[start : start + _NOTE_KEYS_PER_QUERY]):
+                    clauses.append(f"(LTRIM(RTRIM(ACCTNO)) = :a{i} AND LTRIM(RTRIM(NOTENO)) = :n{i})")
+                    params[f"a{i}"] = acct
+                    params[f"n{i}"] = note
+                where = " OR ".join(clauses)
+                sql = text(
+                    f"""
+                    SELECT LTRIM(RTRIM(ACCTNO)) AS acctno,
+                           LTRIM(RTRIM(ACCTNAME)) AS acctname,
+                           LTRIM(RTRIM(NOTENO)) AS noteno,
+                           LTRIM(RTRIM(VOUCNO)) AS voucno,
+                           VOUCDATE, BILLAMT, NETAMT, PAYAMT, CHKAMT
+                    FROM dbo.PVMAS
+                    WHERE VOUCED = 'Y'
+                      AND ISNULL(LTRIM(RTRIM(VOUCNO)), '') <> ''
+                      AND ISNULL(CANCELED, 'N') <> 'Y'
+                      AND ({where})
+                    """
+                )
+                rows.extend(conn.execute(sql, params).mappings().all())
     except Exception as exc:
         raise RuntimeError(format_sql_error(exc, site=site)) from exc
     by_key = {(r["acctno"], r["noteno"]): dict(r) for r in rows}
@@ -1014,10 +1030,69 @@ def list_vouchered_notes(site: str, reminders: list[dict[str, Any]]) -> list[dic
             merged["VOUCDATE"] = vd.isoformat()
         out.append(merged)
     out.sort(key=lambda x: x.get("VOUCDATE") or "")
-    chk_map = _bpdet_chkno_map(eng, [str(r.get("voucno") or "") for r in out])
-    if chk_map is not None:
-        for row in out:
+    if with_payment:
+        attach_voucher_payment(site, out)
+    return out
+
+
+def attach_voucher_payment(site: str, rows: list[dict[str, Any]]) -> None:
+    """Add chkno / settle_method from BPDET to vouchered rows, in place."""
+    eng = get_site_engine(_site_key(site))
+    for start in range(0, len(rows), _NOTE_KEYS_PER_QUERY):
+        batch = rows[start : start + _NOTE_KEYS_PER_QUERY]
+        chk_map = _bpdet_chkno_map(eng, [str(r.get("voucno") or "") for r in batch])
+        if chk_map is None:
+            continue
+        for row in batch:
             chkno = chk_map.get(str(row.get("voucno") or "").strip(), "")
             row["chkno"] = chkno
             row["settle_method"] = infer_settle_method(chkno)
+
+
+def _vouchered_search_text(row: dict[str, Any]) -> str:
+    rem = row.get("reminder") or {}
+    month = bill_month_to_ym(rem.get("bill_month"))
+    parts = [
+        row.get("acctno"),
+        row.get("acctname"),
+        row.get("noteno"),
+        row.get("voucno"),
+        str(row.get("VOUCDATE") or "")[:10],
+        rem.get("remark"),
+        rem.get("remark_extra"),
+        month,
+        format_bill_month_display(month),
+    ]
+    return " ".join(str(p or "") for p in parts).lower()
+
+
+def filter_vouchered_rows(
+    rows: list[dict[str, Any]],
+    *,
+    q: str = "",
+    bill_month: str = "",
+    date_from: str = "",
+    date_to: str = "",
+) -> list[dict[str, Any]]:
+    """Search / filter vouchered rows, newest payment first."""
+    needle = (q or "").strip().lower()
+    month = (bill_month or "").strip()
+    d_from = (date_from or "").strip()
+    d_to = (date_to or "").strip()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        paid = str(row.get("VOUCDATE") or "")[:10]
+        if d_from and (not paid or paid < d_from):
+            continue
+        if d_to and (not paid or paid > d_to):
+            continue
+        if month and bill_month_to_ym((row.get("reminder") or {}).get("bill_month")) != month:
+            continue
+        if needle and needle not in _vouchered_search_text(row):
+            continue
+        out.append(row)
+    out.sort(
+        key=lambda r: (str(r.get("VOUCDATE") or "")[:10], str(r.get("voucno") or "")),
+        reverse=True,
+    )
     return out

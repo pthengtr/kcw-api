@@ -1606,6 +1606,10 @@ let awaitProofPage = 1;
 let voucherPage = 1;
 let byApPage = 1;
 let voucherPageSize = 10;
+let awaitProofBoard = {total: 0, pages: 1};
+let voucherBoard = {total: 0, total_all: 0, pages: 1};
+let awaitProofSeq = 0;
+let voucherSeq = 0;
 let pendingBucket = 'all';
 let pendingSort = {key: 'due', dir: 'asc'};
 const PENDING_SORT_KEYS = new Set(['acctno', 'noteno', 'amount', 'due', 'kbiz', 'method', 'remark', 'status']);
@@ -2048,6 +2052,14 @@ function renderPager(el, page, pages, onPage) {
     };
   });
 }
+function pageRangeText(board, page, size, shown) {
+  const start = (page - 1) * size;
+  return board.total ? `แสดง ${start + 1} - ${start + shown} จาก ${board.total} รายการ` : 'แสดง 0 รายการ';
+}
+function debounce(fn, ms) {
+  let timer = null;
+  return () => { clearTimeout(timer); timer = setTimeout(fn, ms); };
+}
 function slicePage(rows, page, size) {
   const pages = Math.max(1, Math.ceil(rows.length / size) || 1);
   const p = Math.min(Math.max(1, page), pages);
@@ -2467,34 +2479,29 @@ $('pendingBody').addEventListener('click', (e) => {
 });
 
 async function loadAwaitProof() {
+  const seq = ++awaitProofSeq;
+  $('awaitProofEmpty').classList.add('hidden');
   $('awaitProofBody').innerHTML = `<tr><td colspan="8" class="empty">กำลังโหลด…</td></tr>`;
+  const params = new URLSearchParams({
+    proof: 'awaiting', page: String(awaitProofPage), page_size: String(PAGE_SIZE),
+    q: ($('afQ').value || '').trim(), bill_month: ($('afBillMonth').value || '').trim(),
+  });
   try {
-    awaitProofRows = await api('/vouchered?proof=awaiting');
+    const board = await api('/vouchered?' + params.toString());
+    if (seq !== awaitProofSeq) return; // a newer search / page request is on its way
+    awaitProofBoard = board;
+    awaitProofRows = board.items;
+    awaitProofPage = board.page;
     renderAwaitProof();
   } catch (e) {
+    if (seq !== awaitProofSeq) return;
     $('awaitProofBody').innerHTML = `<tr><td colspan="8" class="err">${esc(e.message)}</td></tr>`;
   }
 }
-function filteredAwaitProof() {
-  const q = ($('afQ').value || '').trim().toLowerCase();
-  const billMonth = ($('afBillMonth').value || '').trim();
-  const rows = awaitProofRows.filter(r => {
-    if (billMonth && remBillMonth(r) !== billMonth) return false;
-    if (!q) return true;
-    const hay = [r.acctno, r.acctname, r.noteno, r.voucno, voucDate(r), remarkSearchHay(r)].map(x => String(x||'').toLowerCase()).join(' ');
-    return hay.includes(q);
-  });
-  // Newest first (same as ใบสำคัญจ่าย): a payment just recorded must not land on the last page.
-  rows.sort((a, b) => String(voucDate(b)).localeCompare(String(voucDate(a))) || String(b.voucno||'').localeCompare(String(a.voucno||'')));
-  return rows;
-}
 function renderAwaitProof() {
-  const all = filteredAwaitProof();
-  const pg = slicePage(all, awaitProofPage, PAGE_SIZE);
-  awaitProofPage = pg.page;
-  $('awaitProofEmpty').classList.toggle('hidden', pg.total !== 0);
-  $('awaitProofCount').textContent = pg.total ? `แสดง ${pg.start + 1} - ${pg.end} จาก ${pg.total} รายการ` : 'แสดง 0 รายการ';
-  $('awaitProofBody').innerHTML = pg.rows.map(r => `<tr>
+  $('awaitProofEmpty').classList.toggle('hidden', awaitProofBoard.total !== 0);
+  $('awaitProofCount').textContent = pageRangeText(awaitProofBoard, awaitProofPage, PAGE_SIZE, awaitProofRows.length);
+  $('awaitProofBody').innerHTML = awaitProofRows.map(r => `<tr>
     <td data-label="เลขใบสำคัญจ่าย"><button type="button" class="linkish" data-open="${esc(keyOf(r))}">${esc(r.voucno || '—')}</button></td>
     <td data-label="รหัสเจ้าหนี้">${esc(r.acctno)}</td>
     <td data-label="เลขใบวางบิล">${notenoCellHtml(r)}</td>
@@ -2507,59 +2514,51 @@ function renderAwaitProof() {
       ${WRITE_ENABLED ? `<button type="button" class="btn sm danger" data-cancel-pay="${esc(keyOf(r))}">ยกเลิกการชำระ</button>` : ''}
     </div></td>
   </tr>`).join('');
-  renderPager($('awaitProofPager'), pg.page, pg.pages, p => { awaitProofPage = p; renderAwaitProof(); });
+  renderPager($('awaitProofPager'), awaitProofPage, awaitProofBoard.pages, p => { awaitProofPage = p; loadAwaitProof(); });
 }
 $('btnRefreshAwaitProof').onclick = loadAwaitProof;
-$('afQ').addEventListener('input', () => { awaitProofPage = 1; renderAwaitProof(); });
-$('afBillMonth')?.addEventListener('change', () => { awaitProofPage = 1; renderAwaitProof(); });
+$('afQ').addEventListener('input', debounce(() => { awaitProofPage = 1; loadAwaitProof(); }, 280));
+$('afBillMonth')?.addEventListener('change', () => { awaitProofPage = 1; loadAwaitProof(); });
 $('awaitProofBody').addEventListener('click', (e) => {
   const cancelPay = e.target.closest('[data-cancel-pay]');
-  if (cancelPay) { openCancelPayByKey(cancelPay.dataset.cancelPay); return; }
+  if (cancelPay) {
+    openCancelPayByKey(cancelPay.dataset.cancelPay, {row: rowIn(awaitProofRows, cancelPay.dataset.cancelPay)});
+    return;
+  }
   const open = e.target.closest('[data-open]');
-  if (open) openDetailByKey(open.dataset.open, {awaitProof: true, canUpload: !!open.dataset.upload});
+  if (open) openDetailByKey(open.dataset.open, {
+    awaitProof: true, canUpload: !!open.dataset.upload, row: rowIn(awaitProofRows, open.dataset.open),
+  });
 });
 
 async function loadVouchers() {
+  const seq = ++voucherSeq;
+  $('voucherEmpty').classList.add('hidden');
   $('voucherBody').innerHTML = `<tr><td colspan="8" class="empty">กำลังโหลด…</td></tr>`;
+  const params = new URLSearchParams({
+    proof: 'done', page: String(voucherPage), page_size: String(voucherPageSize),
+    q: ($('vfQ').value || '').trim(), bill_month: ($('vfBillMonth').value || '').trim(),
+    date_from: ($('vfFrom').value || '').trim(), date_to: ($('vfTo').value || '').trim(),
+    method: $('vfMethod').value,
+  });
   try {
-    voucherRows = await api('/vouchered?proof=done');
+    const board = await api('/vouchered?' + params.toString());
+    if (seq !== voucherSeq) return; // a newer search / page request is on its way
+    voucherBoard = board;
+    voucherRows = board.items;
+    voucherPage = board.page;
     renderVouchers();
   } catch (e) {
+    if (seq !== voucherSeq) return;
     $('voucherBody').innerHTML = `<tr><td colspan="8" class="err">${esc(e.message)}</td></tr>`;
   }
 }
 function voucDate(r) { return String(r.VOUCDATE || '').slice(0, 10); }
-function filteredVouchers() {
-  const q = ($('vfQ').value || '').trim().toLowerCase();
-  const from = ($('vfFrom').value || '').trim();
-  const to = ($('vfTo').value || '').trim();
-  const method = $('vfMethod').value;
-  const billMonth = ($('vfBillMonth').value || '').trim();
-  let rows = voucherRows.filter(r => {
-    const d = voucDate(r);
-    if (from && (!d || d < from)) return false;
-    if (to && (!d || d > to)) return false;
-    if (method && (r.settle_method || '') !== method) return false;
-    if (billMonth && remBillMonth(r) !== billMonth) return false;
-    if (q) {
-      const hay = [r.acctno, r.acctname, r.noteno, r.voucno, d, remarkSearchHay(r)].map(x => String(x||'').toLowerCase()).join(' ');
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
-  rows.sort((a, b) => String(voucDate(b)).localeCompare(String(voucDate(a))) || String(b.voucno||'').localeCompare(String(a.voucno||'')));
-  return rows;
-}
 function renderVouchers() {
-  const all = filteredVouchers();
-  const pg = slicePage(all, voucherPage, voucherPageSize);
-  voucherPage = pg.page;
-  $('voucherTotal').textContent = `ทั้งหมด ${voucherRows.length} รายการ`;
-  $('voucherEmpty').classList.toggle('hidden', pg.total !== 0);
-  $('voucherCount').textContent = pg.total
-    ? `แสดง ${pg.start + 1} - ${pg.end} จาก ${pg.total} รายการ`
-    : 'แสดง 0 รายการ';
-  $('voucherBody').innerHTML = pg.rows.map(r => `<tr>
+  $('voucherTotal').textContent = `ทั้งหมด ${voucherBoard.total_all} รายการ`;
+  $('voucherEmpty').classList.toggle('hidden', voucherBoard.total !== 0);
+  $('voucherCount').textContent = pageRangeText(voucherBoard, voucherPage, voucherPageSize, voucherRows.length);
+  $('voucherBody').innerHTML = voucherRows.map(r => `<tr>
     <td data-label="เลขใบสำคัญจ่าย"><button type="button" class="linkish" data-open="${esc(keyOf(r))}">${esc(r.voucno || '—')}</button></td>
     <td data-label="รหัสเจ้าหนี้">${esc(r.acctno)}</td>
     <td data-label="เลขใบวางบิล">${notenoCellHtml(r)}</td>
@@ -2573,24 +2572,31 @@ function renderVouchers() {
       <button type="button" class="btn sm outline" data-print="${esc(keyOf(r))}">พิมพ์</button>
     </div></td>
   </tr>`).join('');
-  renderPager($('voucherPager'), pg.page, pg.pages, p => { voucherPage = p; renderVouchers(); });
+  renderPager($('voucherPager'), voucherPage, voucherBoard.pages, p => { voucherPage = p; loadVouchers(); });
 }
 function clearVoucherFilters() {
   $('vfQ').value = ''; $('vfFrom').value = ''; $('vfTo').value = '';
   $('vfMethod').value = ''; $('vfBillMonth').value = '';
-  voucherPage = 1; renderVouchers();
+  voucherPage = 1; loadVouchers();
 }
 $('btnClearVoucherFilters').onclick = clearVoucherFilters;
-$('vfSize').onchange = () => { voucherPageSize = Number($('vfSize').value || 10); voucherPage = 1; renderVouchers(); };
+$('vfSize').onchange = () => { voucherPageSize = Number($('vfSize').value || 10); voucherPage = 1; loadVouchers(); };
 ['vfQ','vfFrom','vfTo','vfMethod','vfBillMonth'].forEach(id => {
   const el = $(id);
-  el.addEventListener(el.tagName === 'SELECT' || el.type === 'date' || el.type === 'month' ? 'change' : 'input', () => { voucherPage = 1; renderVouchers(); });
+  const reload = () => { voucherPage = 1; loadVouchers(); };
+  const picks = el.tagName === 'SELECT' || el.type === 'date' || el.type === 'month';
+  el.addEventListener(picks ? 'change' : 'input', picks ? reload : debounce(reload, 280));
 });
 $('voucherBody').addEventListener('click', (e) => {
   const printBtn = e.target.closest('[data-print]');
-  if (printBtn) { openDetailByKey(printBtn.dataset.print, {voucher: true, print: true}); return; }
+  if (printBtn) {
+    openDetailByKey(printBtn.dataset.print, {voucher: true, print: true, row: rowIn(voucherRows, printBtn.dataset.print)});
+    return;
+  }
   const open = e.target.closest('[data-open]');
-  if (open) openDetailByKey(open.dataset.open, {voucher: true, canUpload: !!open.dataset.upload});
+  if (open) openDetailByKey(open.dataset.open, {
+    voucher: true, canUpload: !!open.dataset.upload, row: rowIn(voucherRows, open.dataset.open),
+  });
 });
 
 async function loadByAp() {
@@ -2679,6 +2685,7 @@ $('byApVendorQ').addEventListener('input', () => {
   byApVendorTimer = setTimeout(searchByApVendors, 280);
 });
 
+function rowIn(rows, key) { return rows.find(r => keyOf(r) === key); }
 function findRow(key) {
   const all = [...pendingRows, ...awaitProofRows, ...voucherRows, ...byApRows];
   return all.find(r => keyOf(r) === key);
@@ -3019,7 +3026,7 @@ function printDetail() {
 
 async function openDetailByKey(key, opts) {
   opts = opts || {};
-  const row = findRow(key) || pendingRows.find(r => keyOf(r) === key) || voucherRows.find(r => keyOf(r) === key);
+  const row = opts.row || findRow(key);
   if (!row) return;
   detailRow = row;
   detailPayload = null;
@@ -3062,7 +3069,10 @@ async function openDetailByKey(key, opts) {
   $('detBills').innerHTML = '<p class="muted">กำลังโหลดบิลซื้อ…</p>';
   $('detBillSum').innerHTML = '';
   $('detBillThumbs').innerHTML = 'กำลังโหลด…';
-  $('detProofThumbs').innerHTML = thumbsHtml(row.payment_images || [], {canDelete: canUpload});
+  // Board rows carry no image list; the detail request below fills it in.
+  $('detProofThumbs').innerHTML = row.payment_images || !row.voucno
+    ? thumbsHtml(row.payment_images, {canDelete: canUpload})
+    : 'กำลังโหลด…';
   if (!opts.keepVerify) {
     proofVerifyResult = null;
     proofPendingComplete = false;
@@ -3091,6 +3101,7 @@ async function openDetailByKey(key, opts) {
   } catch (e) {
     $('detBills').innerHTML = `<p class="err">${esc(e.message)}</p>`;
     $('detBillThumbs').innerHTML = `<p class="err">${esc(e.message)}</p>`;
+    if (row.voucno && !row.payment_images) $('detProofThumbs').innerHTML = `<p class="err">${esc(e.message)}</p>`;
   }
 }
 $('detPayBtn').onclick = () => {
@@ -3116,7 +3127,7 @@ $('detCancelNoteBtn')?.addEventListener('click', () => {
 });
 $('detCancelPayBtn')?.addEventListener('click', () => {
   if (!detailRow) return;
-  openCancelPayByKey(keyOf(detailRow), {closeDetail: true});
+  openCancelPayByKey(keyOf(detailRow), {closeDetail: true, row: detailRow});
 });
 
 let cancelPayTarget = null;
@@ -3124,10 +3135,7 @@ let cancelPayCloseDetail = false;
 function openCancelPayByKey(key, opts) {
   opts = opts || {};
   if (!WRITE_ENABLED) { alert('KSS write ปิดอยู่'); return; }
-  const row = findRow(key)
-    || awaitProofRows.find(r => keyOf(r) === key)
-    || pendingRows.find(r => keyOf(r) === key)
-    || (detailRow && keyOf(detailRow) === key ? detailRow : null);
+  const row = opts.row || findRow(key);
   if (!row) { alert('ไม่พบรายการ'); return; }
   const isAwait = row.stage === 'await_proof' || (!!row.voucno && !row.has_proof);
   if (!isAwait || row.has_proof) {
@@ -3234,6 +3242,16 @@ function wireDropZone(dropEl, inputEl, onFiles) {
     ev.target.value = '';
   };
 }
+function applyDetailProof(images) {
+  const hasProof = images.length > 0;
+  detailRow = {
+    ...detailRow,
+    payment_images: images,
+    has_proof: hasProof,
+    stage: hasProof ? 'voucher' : 'await_proof',
+    workflow_status: hasProof ? 'ใบสำคัญจ่าย' : 'รอแนบหลักฐาน',
+  };
+}
 async function uploadProofFiles(files) {
   if (!detailRow || !detailRow.voucno) return;
   const wasDone = !!detailRow.has_proof || detailRow.stage === 'voucher';
@@ -3248,10 +3266,14 @@ async function uploadProofFiles(files) {
     const j = await r.json().catch(() => ({}));
     if (!r.ok) { alert(j.detail || j.error); return; }
   }
-  await loadAwaitProof();
-  await loadVouchers();
-  const fresh = voucherRows.find(x => keyOf(x) === keyOf(detailRow)) || awaitProofRows.find(x => keyOf(x) === keyOf(detailRow));
-  if (fresh) detailRow = fresh;
+  // The voucher may be on any page of the boards, so read its own proof status.
+  const [images] = await Promise.all([
+    api('/images/payment?voucno=' + encodeURIComponent(detailRow.voucno)).catch(() => null),
+    loadAwaitProof(),
+    loadVouchers(),
+  ]);
+  if (images) applyDetailProof(images);
+  const fresh = detailRow;
 
   let verifyResult = null;
   if (AI_ENABLED && lastFile && !wasDone) {
@@ -3266,14 +3288,14 @@ async function uploadProofFiles(files) {
   }
 
   if (wasDone) {
-    openDetailByKey(keyOf(fresh || detailRow), {voucher: true, canUpload: true});
+    openDetailByKey(keyOf(fresh), {voucher: true, canUpload: true, row: fresh});
     return;
   }
 
-  if (fresh && fresh.has_proof) {
+  if (fresh.has_proof) {
     if (verifyResult) {
       renderProofVerify(verifyResult);
-      openDetailByKey(keyOf(fresh), {awaitProof: true, canUpload: true, keepVerify: true});
+      openDetailByKey(keyOf(fresh), {awaitProof: true, canUpload: true, keepVerify: true, row: fresh});
       if (verifyResult.match) {
         setTimeout(() => completeProofFlow(fresh), 300);
       }
@@ -3281,9 +3303,9 @@ async function uploadProofFiles(files) {
     }
     $('dlgDetail').close();
     showTab('voucher');
-    openDetailByKey(keyOf(fresh), {voucher: true});
-  } else if (fresh) {
-    openDetailByKey(keyOf(fresh), {awaitProof: true, canUpload: true});
+    openDetailByKey(keyOf(fresh), {voucher: true, row: fresh});
+  } else {
+    openDetailByKey(keyOf(fresh), {awaitProof: true, canUpload: true, row: fresh});
   }
 }
 async function deleteProofImage(path) {
@@ -3298,14 +3320,11 @@ async function deleteProofImage(path) {
       : (j.detail || j.error || 'ลบไม่สำเร็จ'));
     return;
   }
-  await loadAwaitProof();
-  await loadVouchers();
-  const fresh = voucherRows.find(x => keyOf(x) === keyOf(detailRow)) || awaitProofRows.find(x => keyOf(x) === keyOf(detailRow));
-  if (fresh) detailRow = fresh;
-  const done = !!(detailRow.has_proof) || detailRow.stage === 'voucher';
-  openDetailByKey(keyOf(detailRow), done
-    ? {voucher: true, canUpload: true}
-    : {awaitProof: true, canUpload: true});
+  applyDetailProof(j.remaining || []);
+  await Promise.all([loadAwaitProof(), loadVouchers()]);
+  openDetailByKey(keyOf(detailRow), detailRow.has_proof
+    ? {voucher: true, canUpload: true, row: detailRow}
+    : {awaitProof: true, canUpload: true, row: detailRow});
 }
 function tryCloseDetail() {
   if (proofPendingComplete && !proofCanComplete()) {
@@ -3962,16 +3981,13 @@ function completeProofFlow(fresh) {
   proofPendingComplete = false;
   $('dlgDetail').close();
   showTab('voucher');
-  if (fresh) openDetailByKey(keyOf(fresh), {voucher: true});
+  if (fresh) openDetailByKey(keyOf(fresh), {voucher: true, row: fresh});
 }
 
 $('proofMismatchAck')?.addEventListener('change', () => {
   $('btnProofDone').disabled = !proofCanComplete();
 });
-$('btnProofDone').onclick = () => {
-  const fresh = voucherRows.find(x => keyOf(x) === keyOf(detailRow)) || awaitProofRows.find(x => keyOf(x) === keyOf(detailRow));
-  completeProofFlow(fresh);
-};
+$('btnProofDone').onclick = () => completeProofFlow(detailRow);
 
 $('btnRefreshBills').onclick = () => loadBills();
 $('bankSelect').addEventListener('change', () => {

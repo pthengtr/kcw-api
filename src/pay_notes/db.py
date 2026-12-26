@@ -217,6 +217,29 @@ def list_reminders(client: Client) -> list[dict[str, Any]]:
     return list(resp.data or [])
 
 
+# Reminder fields the vouchered boards show or search; the detail view loads the rest.
+_BOARD_REMINDER_COLS = (
+    "acctno, noteno, due_date, kbiz_datetime, settle_method, bill_month, remark, remark_extra"
+)
+
+
+def list_board_reminders(client: Client, *, batch_size: int = 1000) -> list[dict[str, Any]]:
+    """Slim reminders for the vouchered boards, read past PostgREST's row cap."""
+    out: list[dict[str, Any]] = []
+    while True:
+        resp = (
+            _table(client, "reminder")
+            .select(_BOARD_REMINDER_COLS)
+            .order("acctno")
+            .order("noteno")
+            .range(len(out), len(out) + batch_size - 1)
+            .execute()
+        )
+        if not resp.data:
+            return out
+        out.extend(resp.data)
+
+
 def insert_payment_cancel(client: Client, row: dict[str, Any]) -> dict[str, Any]:
     """Record a canceled await-proof payment voucher for audit history."""
     resp = _table(client, "payment_cancel").insert(row).select("*").execute()
