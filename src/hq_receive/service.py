@@ -44,6 +44,7 @@ from src.hq_receive.writers.claim_pimas import (
     post_goods_claim,
 )
 from src.hq_receive.writers.credit_note_pimas import (
+    cancel_posted_credit_note,
     post_claim_credit_note,
     post_goods_return,
     stamp_vendor_cn_doc,
@@ -555,10 +556,9 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
     claim_open = db.claim_open_qty_by_line(rid)
     returns = []
     for cn in db.list_credit_notes(receipt_id=rid, kind="return", limit=50):
-        if str(cn.get("status") or "") == "canceled":
-            continue
         row = dict(cn)
         row["can_convert_to_claim"] = db.return_cn_can_convert_to_claim(row)
+        row["can_cancel"] = db.credit_note_can_cancel(row)
         returns.append(row)
     claims = [
         c
@@ -1930,7 +1930,7 @@ def convert_return_to_claim(
     wn_billno = result.get("wn_billno") or claim_meta.get("wn_billno")
     if claim_meta and wn_billno and not result.get("dry_run"):
         try:
-            db.cancel_credit_note(credit_note_id, actor=actor)
+            db.cancel_credit_note(credit_note_id, actor=actor, reason=reason)
         except Exception:
             logger.critical(
                 "PARTS9 return %s canceled and claim %s posted, but overlay CN was not canceled",
@@ -1996,6 +1996,80 @@ def convert_return_to_claim(
         "can_claim": detail["can_claim"],
         "write_enabled": get_hq_receive_settings().write_enabled,
         "warnings": warnings,
+    }
+
+
+def cancel_credit_note(
+    credit_note_id: str, body: dict[str, Any], *, actor: str
+) -> dict[str, Any]:
+    """Admin cancel of an unpaid HQ credit note that still has no vendor CN number.
+
+    Reuses the PARTS9 soft-cancel that restores stock via the PIDET trigger and
+    removes the AP credit. The overlay row stays, marked canceled with the reason.
+    After this, the source purchase bill can be amended.
+    """
+    cn = db.get_credit_note(credit_note_id)
+    if str(cn.get("status") or "") == "canceled":
+        raise HqReceiveError("cn_canceled", "ใบลดหนี้นี้ยกเลิกแล้ว")
+    if str(cn.get("vendor_cn_no") or "").strip():
+        raise HqReceiveError(
+            "cn_vendor_doc",
+            "กรอกเลขใบลดหนี้เจ้าหนี้แล้ว — ยกเลิกใบลดหนี้ไม่ได้",
+        )
+    if db.credit_note_settles_claim(cn):
+        raise HqReceiveError(
+            "cn_claim_settlement",
+            "ใบลดหนี้นี้ปิดเคลมโดยไม่ตัดสต็อก — ยกเลิกใบลดหนี้ไม่ได้",
+        )
+    reason = str(body.get("reason") or "").strip()
+    if not reason:
+        raise HqReceiveError("cn_cancel_reason", "กรอกเหตุผลการยกเลิกใบลดหนี้")
+    cn_billno = str(cn.get("cn_billno") or "").strip()
+    if not cn_billno:
+        raise HqReceiveError("missing_cn", "ไม่พบเลขใบลดหนี้")
+    source = str(cn.get("source_pimas_billno") or "").strip()
+    kind = str(cn.get("kind") or "shortfall").strip().lower() or "shortfall"
+    result = cancel_posted_credit_note(
+        cn_billno=cn_billno,
+        vendor_acctno=str(cn.get("vendor_acctno") or ""),
+        lines=list(cn.get("lines") or []),
+        source_billno=source,
+        reopen_po=bool(cn.get("reopen_po")),
+        reverse_po=(kind == "return"),
+    )
+    warnings: list[str] = []
+    saved = cn
+    if result.get("dry_run"):
+        warnings.append(
+            "Dry-run: จะยกเลิกใบลดหนี้ "
+            + cn_billno
+            + " คืนสต็อก/เจ้าหนี้ และเก็บประวัติไว้"
+        )
+    else:
+        try:
+            saved = db.cancel_credit_note(
+                credit_note_id, actor=actor, reason=reason
+            )
+        except Exception:
+            logger.critical(
+                "PARTS9 credit note %s canceled, but overlay CN was not canceled",
+                cn_billno,
+            )
+            raise HqReceiveError(
+                "cn_cancel_overlay_failed",
+                f"ยกเลิกใบลดหนี้ {cn_billno} ในระบบเก่าแล้ว แต่บันทึกสถานะไม่สำเร็จ — ห้ามกดซ้ำ ให้แจ้งไอที",
+            )
+        warnings.append(
+            f"ยกเลิกใบลดหนี้ {cn_billno} แล้ว — คืนสต็อกและยอดเจ้าหนี้แล้ว แก้บิลซื้อเดิมได้"
+        )
+    return {
+        "credit_note": saved,
+        "cn_billno": cn_billno,
+        "source_pimas_billno": source,
+        "write": result,
+        "write_enabled": get_hq_receive_settings().write_enabled,
+        "warnings": warnings,
+        "can_amend_source": True,
     }
 
 
@@ -2259,6 +2333,7 @@ def return_goods(receipt_id: str, body: dict[str, Any], *, actor: str) -> dict[s
                 "lines": cn_meta.get("lines") or lines,
                 "kind": "return",
                 "reason": reason,
+                "reopen_po": reopen_po,
                 "created_by": actor,
             }
         )

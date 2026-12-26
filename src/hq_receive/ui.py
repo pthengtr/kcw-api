@@ -701,6 +701,19 @@ dialog h3{margin:0 0 10px;font-size:16px}
       <button type="button" id="returnClaimSubmit">ยืนยันเปลี่ยนเป็นเคลม</button>
     </div>
   </dialog>
+  <dialog id="cnCancelDlg" class="hist-dlg">
+    <h3 id="cnCancelTitle">ยกเลิกใบลดหนี้</h3>
+    <div class="note">ยกเลิกได้เฉพาะ admin/exec · ยังไม่มีเลขใบลดหนี้จากบริษัท · ยังไม่วางบิล/ชำระ/ปิดงวด · คืนสต็อก เจ้าหนี้ และ PO · เก็บเอกสารและเหตุผลไว้ ไม่ลบทิ้ง · หลังยกเลิกแก้บิลซื้อเดิมได้</div>
+    <div id="cnCancelHead" class="meta" style="margin:8px 0"></div>
+    <label class="field" style="margin-top:10px"><span>เหตุผลการยกเลิก *</span>
+      <textarea id="cnCancelReason" maxlength="200" rows="2" placeholder="เช่น บริษัทส่งของถูกมาแล้ว ต้องแก้บิลซื้อเดิม"></textarea>
+    </label>
+    <div id="cnCancelErr" class="err" hidden></div>
+    <div class="bar" style="margin-top:12px;justify-content:flex-end">
+      <button type="button" class="ghost" id="cnCancelBack">ปิด</button>
+      <button type="button" class="danger" id="cnCancelSubmit">ยืนยันยกเลิกใบลดหนี้</button>
+    </div>
+  </dialog>
 </main>
 <script>
 const USER = __USER_JSON__;
@@ -970,9 +983,12 @@ function queueActionButtonsHtml(it){
     const convert = (it.payload||{}).can_convert_to_claim
       ? `<button type="button" class="ghost" data-cn-claim>เปลี่ยนเป็นเคลม</button>`
       : '';
+    const cancel = (CAN_UNLOCK && (it.payload||{}).can_cancel)
+      ? `<button type="button" class="danger" data-cn-cancel>ยกเลิกใบลดหนี้</button>`
+      : '';
     return open
-      ? `<button type="button" class="ghost" data-cn-view>ดูรายละเอียด</button><button type="button" data-q-manage>จัดการ</button>${convert}`
-      : `<button type="button" class="ghost" data-cn-view>ดูรายละเอียด</button>${convert}`;
+      ? `<button type="button" class="ghost" data-cn-view>ดูรายละเอียด</button><button type="button" data-q-manage>จัดการ</button>${convert}${cancel}`
+      : `<button type="button" class="ghost" data-cn-view>ดูรายละเอียด</button>${convert}${cancel}`;
   }
   if(kind === 'claim_open'){
     const openQty = Number((it.payload||{}).open_qty||0);
@@ -1120,6 +1136,8 @@ function wireQueueRowActions(tr, expandTr, it){
   if(creditBtn) creditBtn.onclick = ()=> openClaimCreditDlg(it.id).catch(fail);
   const cnClaimBtn = tr.querySelector('[data-cn-claim]');
   if(cnClaimBtn) cnClaimBtn.onclick = ()=> openReturnClaimDlg(it.id).catch(fail);
+  const cnCancelBtn = tr.querySelector('[data-cn-cancel]');
+  if(cnCancelBtn) cnCancelBtn.onclick = ()=> openCnCancelDlg(it.id).catch(fail);
   const manageBtn = tr.querySelector('[data-q-manage]');
   if(manageBtn && expandTr){
     manageBtn.onclick = ()=>{
@@ -3685,15 +3703,17 @@ function renderReturnHistory(returns, claims){
     retRows.forEach(cn => {
       const after = money(cn.aftertax);
       const reason = cn.reason ? esc(cn.reason) : '-';
-      const st = cn.status === 'awaiting_vendor_doc' ? 'รอเอกสาร' : (cn.status === 'completed' ? 'ครบแล้ว' : (cn.status||''));
+      const canceled = cn.status === 'canceled';
+      const st = canceled ? 'ยกเลิก' : (cn.status === 'awaiting_vendor_doc' ? 'รอเอกสาร' : (cn.status === 'completed' ? 'ครบแล้ว' : (cn.status||'')));
+      const cancelBit = canceled && cn.cancel_reason ? (' · เหตุผลยกเลิก: ' + esc(cn.cancel_reason)) : '';
       const row = document.createElement('div');
       row.className = 'row';
       row.style.marginTop = '4px';
       row.innerHTML = `<div style="flex:1"><strong>${esc(cn.cn_billno||'-')}</strong>
-        <div class="meta">${esc(st)} · สุทธิ ${after} · ${reason}</div>
+        <div class="meta">${esc(st)} · สุทธิ ${after} · ${reason}${cancelBit}</div>
         <div class="act"><div class="bar" style="margin-top:8px">
           <button type="button" data-cn-view>ดูรายละเอียด</button>
-          <button type="button" data-cn-print>พิมพ์เอกสาร</button>
+          ${canceled ? '' : '<button type="button" data-cn-print>พิมพ์เอกสาร</button>'}
           ${cn.can_convert_to_claim ? '<button type="button" class="ghost" data-cn-claim>เปลี่ยนเป็นเคลม</button>' : ''}
         </div></div></div>`;
       wireCnViewPrint(row, cn.credit_note_id);
@@ -4069,6 +4089,56 @@ async function submitReturnClaim(){
     el('returnClaimSubmit').disabled = false;
   }
 }
+let cnCancelState = { id: null };
+function resetCnCancelDlg(){
+  cnCancelState = { id: null };
+  el('cnCancelErr').hidden = true;
+  el('cnCancelErr').textContent = '';
+  el('cnCancelSubmit').disabled = false;
+  el('cnCancelReason').value = '';
+}
+async function openCnCancelDlg(creditNoteId){
+  if(!CAN_UNLOCK) throw new Error('ยกเลิกใบลดหนี้ได้เฉพาะ admin หรือ exec');
+  resetCnCancelDlg();
+  const data = await api('/credit-notes/' + encodeURIComponent(creditNoteId));
+  const cn = data.credit_note || {};
+  if(String(cn.status||'') === 'canceled') throw new Error('ใบลดหนี้นี้ยกเลิกแล้ว');
+  if(String(cn.vendor_cn_no||'').trim()) throw new Error('กรอกเลขใบลดหนี้เจ้าหนี้แล้ว — ยกเลิกไม่ได้');
+  cnCancelState = { id: creditNoteId };
+  el('cnCancelTitle').textContent = 'ยกเลิกใบลดหนี้ · ' + (cn.cn_billno || '');
+  el('cnCancelHead').textContent = queueBits([
+    cn.source_pimas_billno ? ('บิลซื้อ ' + cn.source_pimas_billno) : '',
+    cn.vendor_name || cn.vendor_acctno || '',
+    cn.reason || '',
+  ]);
+  el('cnCancelDlg').showModal();
+}
+async function submitCnCancel(){
+  const err = el('cnCancelErr');
+  err.hidden = true;
+  const reason = String(el('cnCancelReason').value||'').trim();
+  if(!reason){ err.textContent = 'กรอกเหตุผลการยกเลิกใบลดหนี้'; err.hidden = false; return; }
+  if(!cnCancelState.id){ err.textContent = 'ไม่พบใบลดหนี้'; err.hidden = false; return; }
+  el('cnCancelSubmit').disabled = true;
+  try{
+    const data = await api('/credit-notes/' + encodeURIComponent(cnCancelState.id) + '/cancel', {
+      method:'POST',
+      body: JSON.stringify({ reason }),
+    });
+    const warn = (data.warnings||[]).join(' · ');
+    const cn = data.cn_billno || ((data.credit_note||{}).cn_billno) || '';
+    showBanner((cn ? ('ยกเลิกใบลดหนี้ · ' + cn) : 'ยกเลิกใบลดหนี้แล้ว') + (warn ? ' · ' + warn : ''));
+    el('cnCancelDlg').close();
+    if(el('historyDlg').open) el('historyDlg').close();
+    await loadQueue().catch(()=>{});
+    await loadHistory().catch(()=>{});
+    await loadStatusBar().catch(()=>{});
+  }catch(e){
+    err.textContent = e.message || String(e);
+    err.hidden = false;
+    el('cnCancelSubmit').disabled = false;
+  }
+}
 
 async function openClaimRecvDlg(claimId){
   const data = await api('/claims/' + encodeURIComponent(claimId));
@@ -4423,6 +4493,8 @@ el('claimCreditSubmit').onclick = ()=> submitClaimCredit().catch(e=> showBanner(
 el('claimCreditDlg').addEventListener('close', ()=> resetClaimCreditDlg());
 el('returnClaimCancel').onclick = ()=> el('returnClaimDlg').close();
 el('returnClaimSubmit').onclick = ()=> submitReturnClaim().catch(e=> showBanner(e.message||String(e), true));
+el('cnCancelBack').onclick = ()=> el('cnCancelDlg').close();
+el('cnCancelSubmit').onclick = ()=> submitCnCancel().catch(e=> showBanner(e.message||String(e), true));
 el('returnClaimDlg').addEventListener('close', ()=> resetReturnClaimDlg());
 el('cnDocClose').onclick = ()=> closeCnDocModal();
 el('cnDocDlg').addEventListener('close', ()=>{ el('cnDocFrame').src = 'about:blank'; cnDocState = { id: null, kind: 'credit_note' }; });

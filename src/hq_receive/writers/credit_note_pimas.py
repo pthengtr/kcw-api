@@ -864,18 +864,25 @@ def _lock_return_credit_note(
     return dict(row)
 
 
-def assert_return_credit_note_cancelable(row: dict[str, Any], *, cn_billno: str) -> None:
+def _cn_refuse_suffix(action: str) -> str:
+    return "ยกเลิกใบลดหนี้ไม่ได้" if action == "cancel" else "เปลี่ยนเป็นเคลมไม่ได้"
+
+
+def assert_return_credit_note_cancelable(
+    row: dict[str, Any], *, cn_billno: str, action: str = "claim"
+) -> None:
     """Refuse cancel when the mistaken return is paid, noted, posted, or renamed."""
     from src.hq_receive.writers.receive_amend import assert_not_period_locked
 
+    refuse = _cn_refuse_suffix(action)
     if _cn_flag(row.get("CANCELED")) == "Y":
         raise HqReceiveError("cn_canceled", "ใบลดหนี้นี้ถูกยกเลิกในระบบเก่าแล้ว")
     if str(row.get("BOOKNO") or "").strip() != BOOKNO or str(row.get("BILLTYPE") or "").strip() != BILLTYPE:
-        raise HqReceiveError("cn_shape", "เอกสารนี้ไม่ใช่ใบลดหนี้ซื้อ — เปลี่ยนเป็นเคลมไม่ได้")
+        raise HqReceiveError("cn_shape", f"เอกสารนี้ไม่ใช่ใบลดหนี้ซื้อ — {refuse}")
     if str(row.get("BILLNO") or "").strip().upper() != str(cn_billno or "").strip().upper():
         raise HqReceiveError(
             "cn_vendor_doc",
-            "ใบลดหนี้นี้มีเลขเจ้าหนี้แล้ว — เปลี่ยนเป็นเคลมไม่ได้",
+            f"ใบลดหนี้นี้มีเลขเจ้าหนี้แล้ว — {refuse}",
         )
     if (
         _cn_flag(row.get("PAID")) == "Y"
@@ -885,17 +892,17 @@ def assert_return_credit_note_cancelable(row: dict[str, Any], *, cn_billno: str)
     ):
         raise HqReceiveError(
             "payable_paid",
-            "ใบลดหนี้นี้ชำระเจ้าหนี้แล้ว — เปลี่ยนเป็นเคลมไม่ได้",
+            f"ใบลดหนี้นี้ชำระเจ้าหนี้แล้ว — {refuse}",
         )
     if str(row.get("NOTENO") or "").strip():
         raise HqReceiveError(
             "payable_noted",
-            f"ใบลดหนี้นี้ถูกผูกกับใบวางบิล/ใบชำระ ({row.get('NOTENO')}) แล้ว — เปลี่ยนเป็นเคลมไม่ได้",
+            f"ใบลดหนี้นี้ถูกผูกกับใบวางบิล/ใบชำระ ({row.get('NOTENO')}) แล้ว — {refuse}",
         )
     if any(_cn_flag(row.get(k)) == "Y" for k in ("POSTED1", "POSTED2", "DONE")):
         raise HqReceiveError(
             "period_closed",
-            "ใบลดหนี้นี้ผ่านรายการบัญชี/ปิดงวดในระบบเก่าแล้ว — เปลี่ยนเป็นเคลมไม่ได้",
+            f"ใบลดหนี้นี้ผ่านรายการบัญชี/ปิดงวดในระบบเก่าแล้ว — {refuse}",
         )
     assert_not_period_locked(row.get("BILLDATE"))
 
@@ -907,17 +914,21 @@ def cancel_return_credit_note(
     vendor_acctno: str,
     lines: list[dict[str, Any]] | None = None,
     source_billno: str = "",
+    action: str = "claim",
+    reverse_po: bool = False,
+    reopen_po: bool = False,
 ) -> dict[str, Any]:
     """Soft-cancel a mistaken return CN so the QTYOH2 trigger restores stock.
 
     Header and PIDET lines are marked ``CANCELED='Y'``. The trigger recomputes
     ``ICMAS.QTYOH2`` from remaining active PIDET rows; this function does not
-    add the quantity back itself.
+    add the quantity back itself. Standalone cancel also undoes a return that
+    re-opened PO ค้างรับ.
     """
     row = _lock_return_credit_note(
         conn, cn_billno=cn_billno, vendor_acctno=vendor_acctno
     )
-    assert_return_credit_note_cancelable(row, cn_billno=cn_billno)
+    assert_return_credit_note_cancelable(row, cn_billno=cn_billno, action=action)
     billno = str(row.get("BILLNO") or "").strip()
     acct = str(row.get("ACCTNO") or "").strip()
     pidet = conn.execute(
@@ -944,13 +955,26 @@ def cancel_return_credit_note(
     if all(abs(float(ln.get("QTY") or 0)) <= qty_tolerance() for ln in stock_lines):
         raise HqReceiveError(
             "cn_claim_settlement",
-            "ใบลดหนี้นี้ปิดเคลมโดยไม่ตัดสต็อก — เปลี่ยนกลับเป็นเคลมไม่ได้",
+            "ใบลดหนี้นี้ปิดเคลมโดยไม่ตัดสต็อก — "
+            + (
+                "ยกเลิกใบลดหนี้ไม่ได้"
+                if action == "cancel"
+                else "เปลี่ยนกลับเป็นเคลมไม่ได้"
+            ),
         )
-    _assert_return_po_not_reopened(
-        conn,
-        lines=lines or [],
-        source_billno=source_billno,
-    )
+    if reverse_po:
+        _restore_return_po(
+            conn,
+            lines=lines or [],
+            source_billno=source_billno,
+            reopen_po=reopen_po,
+        )
+    else:
+        _assert_return_po_not_reopened(
+            conn,
+            lines=lines or [],
+            source_billno=source_billno,
+        )
     det = conn.execute(
         text(
             """
@@ -1028,3 +1052,174 @@ def _assert_return_po_not_reopened(
             "cn_po_reopened",
             "ใบคืนนี้เปิดยอดค้างรับ PO แล้ว — เปลี่ยนเป็นเคลมไม่ได้",
         )
+
+
+def return_po_restore_action(
+    line: dict[str, Any],
+    iclow_row: dict[str, Any],
+    *,
+    reopen_po: bool,
+    source_billno: str,
+) -> str | None:
+    """How cancel should undo a return's PO effect: ``reclose``, ``subtract``, or none."""
+    iclow_id = line.get("iclow_id")
+    if not iclow_id:
+        return None
+    if _cn_flag(iclow_row.get("CANCELED")) == "Y":
+        return None
+    try:
+        received = float(line.get("received_qty") or line.get("qty") or 0)
+        bill = float(line.get("bill_qty") or received or 0)
+        qty = float(line.get("qty") or 0)
+    except (TypeError, ValueError):
+        return None
+    if qty <= qty_tolerance():
+        return None
+    full_receive = not (bill > 0 and received + qty_tolerance() < bill)
+    currently_open = _cn_flag(iclow_row.get("RECEIVED")) != "Y"
+    rcvdno = str(iclow_row.get("RCVDNO") or "").strip()
+    source = str(source_billno or "").strip()
+    if rcvdno and source and rcvdno != rcvdno_for_billno(source):
+        return None
+    if reopen_po:
+        if not currently_open:
+            return None
+        return "reclose" if full_receive else "subtract"
+    # Older returns did not store reopen_po. A full receive leaves ICLOW closed
+    # unless that return re-opened ค้างรับ.
+    if full_receive and currently_open:
+        return "reclose"
+    return None
+
+
+def _restore_return_po(
+    conn,
+    *,
+    lines: list[dict[str, Any]],
+    source_billno: str,
+    reopen_po: bool,
+) -> None:
+    """Undo ICLOW changes made when the goods return re-opened ค้างรับ."""
+    source = str(source_billno or "").strip()
+    for ln in lines or []:
+        iclow_id = ln.get("iclow_id")
+        if not iclow_id:
+            continue
+        row = conn.execute(
+            text(
+                """
+                SELECT LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(RECEIVED,'')))) AS RECEIVED,
+                       LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(RCVDNO,'')))) AS RCVDNO,
+                       LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) AS CANCELED,
+                       CONVERT(float, COALESCE(QTY, 0)) AS QTY
+                FROM dbo.ICLOW WITH (UPDLOCK, HOLDLOCK)
+                WHERE CONVERT(bigint, ID) = :id
+                """
+            ),
+            {"id": int(iclow_id)},
+        ).mappings().first()
+        if not row:
+            continue
+        action = return_po_restore_action(
+            ln, dict(row), reopen_po=reopen_po, source_billno=source
+        )
+        if action == "reclose":
+            res = conn.execute(
+                text(
+                    """
+                    UPDATE dbo.ICLOW
+                    SET RECEIVED = 'Y',
+                        RCVDNO = :rcvdno,
+                        RCVDDATE = CONVERT(date, GETDATE())
+                    WHERE CONVERT(bigint, ID) = :id
+                      AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(RECEIVED,'')))) <> 'Y'
+                      AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
+                    """
+                ),
+                {"id": int(iclow_id), "rcvdno": rcvdno_for_billno(source) if source else None},
+            )
+            if int(res.rowcount or 0) != 1:
+                raise HqReceiveError(
+                    "iclow_conflict",
+                    f"ปิดยอดค้างรับ ICLOW {iclow_id} คืนไม่สำเร็จ",
+                )
+        elif action == "subtract":
+            try:
+                qty = float(ln.get("qty") or 0)
+            except (TypeError, ValueError):
+                qty = 0.0
+            open_qty = float(row.get("QTY") or 0)
+            new_qty = round(open_qty - qty, 4)
+            if new_qty < -qty_tolerance():
+                raise HqReceiveError(
+                    "iclow_conflict",
+                    f"คืนยอดค้างรับ ICLOW {iclow_id} ไม่สำเร็จ — จำนวนค้างรับน้อยกว่าจำนวนที่คืน",
+                )
+            res = conn.execute(
+                text(
+                    """
+                    UPDATE dbo.ICLOW SET QTY = :qty
+                    WHERE CONVERT(bigint, ID) = :id
+                      AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(RECEIVED,'')))) <> 'Y'
+                      AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
+                    """
+                ),
+                {"id": int(iclow_id), "qty": max(0.0, new_qty)},
+            )
+            if int(res.rowcount or 0) != 1:
+                raise HqReceiveError(
+                    "iclow_conflict",
+                    f"คืนยอดค้างรับ ICLOW {iclow_id} ไม่สำเร็จ",
+                )
+
+
+def cancel_posted_credit_note(
+    *,
+    cn_billno: str,
+    vendor_acctno: str,
+    lines: list[dict[str, Any]] | None = None,
+    source_billno: str = "",
+    reopen_po: bool = False,
+    reverse_po: bool = False,
+) -> dict[str, Any]:
+    """Cancel a posted KCCN/7KCCN in PARTS9. Overlay status is updated by the caller."""
+    settings = get_hq_receive_settings()
+    if not settings.write_enabled:
+        return {
+            "status": "dry_run",
+            "dry_run": True,
+            "cn_billno": cn_billno,
+            "write_enabled": False,
+        }
+    engine = writer_engine_for_branch("hq")
+    try:
+        with engine.begin() as conn:
+            row = cancel_return_credit_note(
+                conn,
+                cn_billno=cn_billno,
+                vendor_acctno=vendor_acctno,
+                lines=lines,
+                source_billno=source_billno,
+                action="cancel",
+                reverse_po=reverse_po,
+                reopen_po=reopen_po,
+            )
+    except HqReceiveError:
+        raise
+    except (ProgrammingError, DBAPIError) as exc:
+        from src.hq_receive.writers.receive_pimas import friendly_sql_error
+
+        hint = transfer_write_permission_hint(
+            exc, branch="hq", tables="PIMAS/PIDET/ICMAS/ICLOW"
+        )
+        if hint:
+            raise HqReceiveError("permission_denied", hint) from exc
+        logger.exception("HQ credit-note cancel PIMAS write failed (rolled back)")
+        raise HqReceiveError("sql_error", friendly_sql_error(exc)) from exc
+    return {
+        "status": "canceled",
+        "dry_run": False,
+        "cn_billno": cn_billno,
+        "pimas": row,
+        "write_enabled": True,
+    }

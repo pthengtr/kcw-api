@@ -18,11 +18,16 @@ from src.hq_receive.product_lookup import (
     search_payload,
     update_payload,
 )
-from src.hq_receive.access import can_adopt_legacy_bill, can_unlock_receipt
+from src.hq_receive.access import (
+    can_adopt_legacy_bill,
+    can_cancel_credit_note,
+    can_unlock_receipt,
+)
 from src.hq_receive.service import (
     adopt_legacy_bill,
     amend_receipt,
     calc_payload,
+    cancel_credit_note,
     cancel_receipt,
     confirm_receipt,
     create_draft,
@@ -201,6 +206,12 @@ class VendorCnBody(BaseModel):
 
 class ReturnToClaimBody(BaseModel):
     """Turn a mistaken goods return into a claim. Reason defaults to the return reason."""
+
+    reason: str = ""
+
+
+class CancelCreditNoteBody(BaseModel):
+    """Admin/exec cancel of an unpaid credit note that still has no vendor number."""
 
     reason: str = ""
 
@@ -774,6 +785,31 @@ def api_credit_note_to_claim(
         return err
     try:
         return convert_return_to_claim(
+            credit_note_id, body.model_dump(), actor=_actor(ident)
+        )
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/credit-notes/{credit_note_id}/cancel")
+def api_credit_note_cancel(
+    request: Request, credit_note_id: str, body: CancelCreditNoteBody
+):
+    """Admin/exec: soft-cancel an unpaid KCCN so the source purchase bill can be amended."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    if not can_cancel_credit_note(getattr(ident, "line_user_id", None)):
+        return JSONResponse(
+            {
+                "error": "ยกเลิกใบลดหนี้ได้เฉพาะ admin, exec หรือ Tailscale",
+                "code": "forbidden",
+                "message": "ยกเลิกใบลดหนี้ได้เฉพาะ admin, exec หรือ Tailscale",
+            },
+            status_code=403,
+        )
+    try:
+        return cancel_credit_note(
             credit_note_id, body.model_dump(), actor=_actor(ident)
         )
     except Exception as exc:

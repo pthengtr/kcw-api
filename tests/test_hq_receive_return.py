@@ -427,7 +427,9 @@ def test_return_to_claim_cancels_cn_and_opens_claim(memory, monkeypatch):
     assert out["claim"]["status"] == "open"
     assert out["claim"]["reason"] == "เคลม เนื่องจากรั่ว"
     detail = service.history_detail_payload(rid)
-    assert detail["returns"] == []
+    assert len(detail["returns"]) == 1
+    assert detail["returns"][0]["status"] == "canceled"
+    assert detail["returns"][0]["cn_billno"] == "7KCCN6912-078"
     bearing = next(ln for ln in detail["lines"] if ln["bcode"] == "6810JRLLU")
     assert bearing["returned_qty"] == 0
     assert bearing["claimed_qty"] == 1
