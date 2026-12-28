@@ -168,6 +168,15 @@ dialog h3{margin:0 0 10px;font-size:16px}
 #queueTable tr.q-expand td{background:#f8fafc;border-bottom:1px solid var(--line)}
 #queueTable tr.q-expand .q-act-panel{display:flex;flex-direction:column;gap:8px;padding:4px 0}
 #queueTable tr.q-expand .bar{margin:0}
+.tax-do{border:1px solid var(--line);border-radius:10px;background:#fff;margin-top:6px;padding:8px 10px}
+.tax-do.on{border-color:var(--bronze)}
+.tax-do-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;cursor:pointer}
+.tax-do-head .grow{flex:1;min-width:9rem}
+.tax-do-list{max-height:26rem;overflow:auto}
+.tax-check{display:grid;gap:3px;font-size:13px;max-width:30rem}
+.tax-check div{display:flex;justify-content:space-between;gap:12px}
+.tax-check .diff{font-weight:700;color:var(--green)}
+.tax-check .diff.bad{color:var(--bad)}
 @media (max-width:720px){
   #queueTable th:nth-child(4),#queueTable td.q-detail{display:none}
   #queueTable td.q-co{max-width:8rem}
@@ -1043,16 +1052,23 @@ function queueExpandPanelHtml(it){
     </div>`;
   }
   if(kind === 'pending_tax_inv'){
-    const rem = Number(p.remaining_net||0);
     return `<div class="q-act-panel">
-      <div class="meta" style="margin-bottom:6px">จับคู่ใบกำกับ → PARTS9 JOURMODE 0 (ไม่เพิ่มสต็อก) · ใส่จำนวนรายการถ้าใบกำกับไม่ครบทั้งใบส่งของ</div>
+      <div class="meta">ใบกำกับ 1 ใบเลือกได้หลายใบส่งของของ ${esc(p.vendor_acctno||'บริษัทเดียวกัน')} · กรอกยอดเต็มตามใบกำกับครั้งเดียว · ไม่เพิ่มสต็อก/เจ้าหนี้</div>
       <div class="bar">
-        <input data-tno placeholder="เลขที่ใบกำกับภาษี" style="flex:1;min-width:8rem"/>
-        <input data-tdate type="date" title="วันที่ใบกำกับ"/>
-        <input data-tnet type="number" step="0.01" value="${rem.toFixed(2)}" style="width:7rem" title="ยอดสุทธิ"/>
-        <button type="button" data-save>รับใบกำกับภาษี</button>
+        <label class="field" style="flex:1;min-width:9rem"><span>เลขที่ใบกำกับภาษี</span><input data-tno/></label>
+        <label class="field"><span>วันที่ใบกำกับ</span><input data-tdate type="date"/></label>
+        <label class="field"><span>ยอดรวมทั้งใบ (รวม VAT)</span><input data-tnet type="number" step="0.01" min="0" inputmode="decimal" style="width:9rem"/></label>
+        <label class="field"><span>ภาษี 7%</span><input data-tvat type="number" step="0.01" min="0" inputmode="decimal" style="width:7.5rem"/></label>
       </div>
-      <div data-tlines class="meta" style="margin-top:8px">กำลังโหลดรายการค้างจับคู่…</div>
+      <div class="bar">
+        <strong style="flex:1;font-size:13px">เลือกใบส่งของในใบกำกับนี้</strong>
+        <button type="button" class="ghost mini-btn" data-tall>เลือกทั้งหมด</button>
+        <button type="button" class="ghost mini-btn" data-tnone>ล้างที่เลือก</button>
+      </div>
+      <div data-tdos class="tax-do-list meta">กำลังโหลดใบส่งของที่รอใบกำกับ…</div>
+      <div data-tcheck class="tax-check" aria-live="polite"></div>
+      <label data-tackwrap hidden style="font-size:13px;color:var(--bad)"><input type="checkbox" data-tack/> ตรวจแล้ว ยืนยันบันทึกทั้งที่ยอดไม่ตรง (ระบบจะตั้งงาน “ส่วนต่างยอด” ให้ตามต่อ)</label>
+      <div class="bar"><button type="button" data-save disabled>รับใบกำกับภาษี</button><span data-thint class="meta" style="margin:0"></span></div>
     </div>`;
   }
   if(kind === 'discrepancy'){
@@ -1064,6 +1080,149 @@ function queueExpandPanelHtml(it){
   return `<div class="q-act-panel">
     <div class="bar"><button type="button" class="ghost" data-resolve>${label}</button></div>
   </div>`;
+}
+/* Bill tolerance (baht), same as rules.DEFAULT_TOTAL_TOLERANCE; the server decides. */
+const TAX_MATCH_TOLERANCE = 1;
+function round2(n){ return Math.round((Number(n)||0)*100 + 1e-6)/100; }
+/* DO value covered by the typed qty. Matching every open qty closes the whole balance. */
+function taxDoMatched(doc, qtyByLine){
+  const lines = doc.lines || [];
+  const q = ln => Number(qtyByLine[ln.line_no] || 0);
+  if(lines.every(ln => Number(ln.remaining_qty) - q(ln) <= 0.0001)) return round2(doc.remaining_net);
+  const value = lines.reduce((sum, ln) => sum + q(ln) * Number(ln.unit_net||0), 0);
+  return round2(Math.min(value, Number(doc.remaining_net||0)));
+}
+function wireTaxMatchPanel(root, it, done, fail){
+  const acct = (it.payload || {}).vendor_acctno || '';
+  const $ = sel => root.querySelector(sel);
+  const box = $('[data-tdos]'), saveBtn = $('[data-save]'), ack = $('[data-tack]');
+  let docs = [], loaded = false, saving = false, vatTyped = false;
+
+  function collect(){
+    const receipt_ids = [], line_allocations = [];
+    let matched = 0, error = '';
+    docs.forEach((d, i) => {
+      const wrap = box.querySelector(`[data-tdo="${i}"]`);
+      const on = wrap.querySelector('[data-tdo-on]').checked;
+      wrap.classList.toggle('on', on);
+      wrap.querySelector('[data-tdo-lines]').hidden = !on;
+      const valueEl = wrap.querySelector('[data-tdo-value]');
+      valueEl.textContent = '';
+      if(!on) return;
+      const qtyByLine = {};
+      wrap.querySelectorAll('[data-tline-qty]').forEach(inp => {
+        const ln = d.lines[Number(inp.dataset.tlineQty)];
+        const qty = Number(inp.value || 0);
+        const bad = !(qty >= 0) || qty > Number(ln.remaining_qty) + 0.0001;
+        inp.style.borderColor = bad ? 'var(--bad)' : '';
+        if(bad) error = error || `จำนวน ${ln.bcode||''} ใน ${d.pimas_billno||''} ต้องอยู่ระหว่าง 0–${ln.remaining_qty}`;
+        else if(qty > 0){
+          qtyByLine[ln.line_no] = qty;
+          line_allocations.push({receipt_id: d.receipt_id, line_no: ln.line_no, qty});
+        }
+      });
+      if(!Object.keys(qtyByLine).length) error = error || `ใบส่งของ ${d.pimas_billno||''} ยังไม่ได้ระบุจำนวน`;
+      const value = taxDoMatched(d, qtyByLine);
+      valueEl.textContent = '· จับคู่ ' + money(value);
+      matched += value;
+      receipt_ids.push(d.receipt_id);
+    });
+    return {receipt_ids, line_allocations, matched: round2(matched), error};
+  }
+  function refresh(){
+    if(!loaded) return null;
+    const c = collect();
+    const net = round2($('[data-tnet]').value);
+    if(!vatTyped) $('[data-tvat]').value = net > 0 ? round2(net - net/1.07).toFixed(2) : '';
+    const vat = round2($('[data-tvat]').value);
+    const diff = round2(net - c.matched);
+    const ready = net > 0 && c.receipt_ids.length > 0;
+    const off = ready && Math.abs(diff) > TAX_MATCH_TOLERANCE;
+    $('[data-tcheck]').innerHTML = `
+      <div><span>ใบส่งของที่เลือก ${c.receipt_ids.length} ใบ</span><span>${money(c.matched)}</span></div>
+      <div><span>ยอดใบกำกับ (ก่อนภาษี ${money(net - vat)} + ภาษี ${money(vat)})</span><span>${money(net)}</span></div>`
+      + (ready ? `<div class="diff${off ? ' bad' : ''}"><span>${off ? 'ยอดไม่ตรง — ต่าง' : 'ยอดตรงกัน — ต่าง'}</span><span>${diff > 0 ? '+' : ''}${money(diff)}</span></div>` : '');
+    $('[data-tackwrap]').hidden = !off;
+    if(!off) ack.checked = false;
+    const hint = c.error
+      || (!c.receipt_ids.length ? 'เลือกใบส่งของอย่างน้อย 1 ใบ' : '')
+      || (!$('[data-tno]').value.trim() ? 'กรอกเลขที่ใบกำกับภาษี' : '')
+      || (!$('[data-tdate]').value ? 'เลือกวันที่ใบกำกับ' : '')
+      || (!(net > 0) ? 'กรอกยอดรวมตามใบกำกับ' : '')
+      || (vat < 0 || vat >= net ? 'ตรวจยอดภาษี' : '')
+      || (off && !ack.checked ? 'ยอดไม่ตรง — ตรวจจำนวน/ใบส่งของ หรือติ๊กยืนยันส่วนต่าง' : '');
+    $('[data-thint]').textContent = saving ? 'กำลังบันทึก…' : hint;
+    saveBtn.disabled = saving || !!hint;
+    return {...c, net, vat, off};
+  }
+  root.addEventListener('input', e => {
+    if(e.target === ack){ refresh(); return; }
+    if(e.target.matches('[data-tnet]')) vatTyped = false;
+    if(e.target.matches('[data-tvat]')) vatTyped = e.target.value !== '';
+    /* Changing any figure voids an earlier "amount differs" confirmation. */
+    if(!e.target.matches('[data-tno],[data-tdate]')) ack.checked = false;
+    refresh();
+  });
+  const setAll = on => {
+    box.querySelectorAll('[data-tdo-on]').forEach(c => { c.checked = on; });
+    ack.checked = false;
+    refresh();
+  };
+  $('[data-tall]').onclick = ()=> setAll(true);
+  $('[data-tnone]').onclick = ()=> setAll(false);
+
+  saveBtn.onclick = async ()=>{
+    const c = refresh();
+    if(!c || saveBtn.disabled) return;
+    const no = $('[data-tno]').value.trim();
+    saving = true; refresh();
+    try{
+      await api('/tax-invoices', {method:'POST', body: JSON.stringify({
+        vendor_acctno: acct, tax_inv_no: no,
+        tax_inv_date: $('[data-tdate]').value,
+        received_date: new Date().toISOString().slice(0,10),
+        doc_base: round2(c.net - c.vat), doc_vat: c.vat, doc_net: c.net,
+        receipt_ids: c.receipt_ids, line_allocations: c.line_allocations,
+        accept_variance: c.off && ack.checked})});
+      showBanner(`รับใบกำกับภาษีแล้ว · ${no} · จับคู่ ${c.receipt_ids.length} ใบส่งของ (JOURMODE 0)`);
+      done();
+    }catch(e){ saving = false; refresh(); fail(e); }
+  };
+
+  return async function load(){
+    if(loaded) return;
+    try{
+      const open = await api('/docs/open-do?vendor_acctno=' + encodeURIComponent(acct));
+      docs = (open.do_receipts || [])
+        .map(d => ({...d, lines: (d.lines||[]).filter(ln => Number(ln.remaining_qty) > 0)}))
+        .filter(d => d.lines.length);
+    }catch(e){
+      box.textContent = 'โหลดใบส่งของไม่สำเร็จ — กดปิดแล้วเปิดใหม่อีกครั้ง';
+      return;
+    }
+    if(!docs.length){ box.textContent = 'ไม่มีใบส่งของค้างจับคู่ (หรือจับคู่ครบแล้ว)'; return; }
+    /* The row the operator opened comes first; the rest run oldest to newest. */
+    const isOwn = d => String(d.receipt_id) === String(it.id);
+    docs.sort((a, b) => (isOwn(b) - isOwn(a)) || String(a.receive_date||'').localeCompare(String(b.receive_date||'')));
+    box.innerHTML = docs.map((d, i) => `<div class="tax-do" data-tdo="${i}">
+      <label class="tax-do-head">
+        <input type="checkbox" data-tdo-on${isOwn(d) ? ' checked' : ''}/>
+        <span class="grow"><strong>${esc(d.pimas_billno || d.vendor_billno || d.short_id || '')}</strong> · ${esc(isoToDmy(d.receive_date))}</span>
+        <span>ค้าง ${money(d.remaining_net)}</span>
+        <span data-tdo-value></span>
+      </label>
+      <div data-tdo-lines hidden><table class="mini"><thead><tr>
+        <th>รหัส</th><th class="num">ค้าง</th><th class="num">จำนวนในใบกำกับ</th></tr></thead><tbody>
+        ${d.lines.map((ln, j) => `<tr>
+          <td>${esc(ln.bcode||'')} <span class="meta">${esc(ln.descr||'')}</span></td>
+          <td class="num">${Number(ln.remaining_qty).toLocaleString('th-TH')} ${esc(ln.ui||'')}</td>
+          <td class="num"><input type="number" step="any" min="0" max="${Number(ln.remaining_qty)}" data-tline-qty="${j}"
+            value="${Number(ln.remaining_qty)}" style="width:5.5rem;text-align:right"/></td>
+        </tr>`).join('')}</tbody></table></div>
+    </div>`).join('');
+    loaded = true;
+    refresh();
+  };
 }
 async function openClaimReceiveStickers(receiptId, billno, lines, claimId, dnBillno){
   let rid = String(receiptId || '').trim();
@@ -1138,6 +1297,7 @@ function wireQueueRowActions(tr, expandTr, it){
   if(cnClaimBtn) cnClaimBtn.onclick = ()=> openReturnClaimDlg(it.id).catch(fail);
   const cnCancelBtn = tr.querySelector('[data-cn-cancel]');
   if(cnCancelBtn) cnCancelBtn.onclick = ()=> openCnCancelDlg(it.id).catch(fail);
+  const loadTax = (kind === 'pending_tax_inv' && expandTr) ? wireTaxMatchPanel(expandTr, it, done, fail) : null;
   const manageBtn = tr.querySelector('[data-q-manage]');
   if(manageBtn && expandTr){
     manageBtn.onclick = ()=>{
@@ -1145,6 +1305,7 @@ function wireQueueRowActions(tr, expandTr, it){
       manageBtn.textContent = expandTr.hidden
         ? (kind === 'discrepancy' ? 'ตรวจสอบ' : (kind === 'claim_dn' ? 'กรอกเลข DN' : 'จัดการ'))
         : 'ปิด';
+      if(loadTax && !expandTr.hidden) loadTax();
     };
   }
   if(!expandTr) return;
@@ -1171,63 +1332,6 @@ function wireQueueRowActions(tr, expandTr, it){
         await api('/claims/' + encodeURIComponent(claimId) + '/vendor-dn', {
           method:'POST', body: JSON.stringify({dn_billno: dn, vendor_dn_no: no, vendor_dn_date: dt})});
         showBanner('บันทึกเลข DN เจ้าหนี้แล้ว · ' + no);
-        done();
-      }catch(e){ fail(e); }
-    };
-  }
-  if(kind === 'pending_tax_inv' && saveBtn){
-    const linesBox = expandTr.querySelector('[data-tlines]');
-    const rid = String(it.id || '');
-    const acct = p.vendor_acctno || '';
-    (async ()=>{
-      try{
-        const open = await api('/docs/open-do?vendor_acctno=' + encodeURIComponent(acct));
-        const row = (open.do_receipts || []).find(d => String(d.receipt_id) === rid) || {};
-        const lines = (row.lines || []).filter(ln => Number(ln.remaining_qty) > 0);
-        if(!lines.length){
-          if(linesBox) linesBox.textContent = 'ไม่มีจำนวนค้างจับคู่ (หรือจับคู่ครบแล้ว)';
-          return;
-        }
-        if(linesBox){
-          linesBox.innerHTML = `<table class="mini"><thead><tr>
-            <th></th><th>รหัส</th><th>ค้าง</th><th>จำนวนในใบกำกับ</th></tr></thead><tbody>
-            ${lines.map(ln => `<tr>
-              <td><input type="checkbox" data-tline-on data-line-no="${esc(String(ln.line_no))}" checked/></td>
-              <td>${esc(ln.bcode||'')} <span class="meta">${esc(ln.descr||'')}</span></td>
-              <td class="num">${Number(ln.remaining_qty).toLocaleString('th-TH')}</td>
-              <td><input type="number" step="any" min="0" max="${Number(ln.remaining_qty)}"
-                data-tline-qty data-line-no="${esc(String(ln.line_no))}"
-                value="${Number(ln.remaining_qty)}" style="width:5.5rem"/></td>
-            </tr>`).join('')}
-            </tbody></table>`;
-        }
-      }catch(e){
-        if(linesBox) linesBox.textContent = 'โหลดรายการไม่สำเร็จ — จะจับคู่แบบสัดส่วนยอดสุทธิ';
-      }
-    })();
-    saveBtn.onclick = async ()=>{
-      const no = expandTr.querySelector('[data-tno]').value.trim();
-      const net = Number(expandTr.querySelector('[data-tnet]').value||0);
-      const vat = Math.round((net - net/1.07)*100)/100;
-      const line_allocations = [];
-      expandTr.querySelectorAll('[data-tline-on]').forEach(chk => {
-        if(!chk.checked) return;
-        const lineNo = Number(chk.getAttribute('data-line-no')||0);
-        const qtyInp = expandTr.querySelector(`[data-tline-qty][data-line-no="${lineNo}"]`);
-        const qty = Number(qtyInp && qtyInp.value || 0);
-        if(lineNo > 0 && qty > 0){
-          line_allocations.push({ receipt_id: rid, line_no: lineNo, qty });
-        }
-      });
-      try{
-        await api('/tax-invoices', {method:'POST', body: JSON.stringify({
-          vendor_acctno: acct, tax_inv_no: no,
-          tax_inv_date: expandTr.querySelector('[data-tdate]').value || null,
-          received_date: new Date().toISOString().slice(0,10),
-          doc_base: Math.round((net-vat)*100)/100, doc_vat: vat, doc_net: net,
-          receipt_ids: [rid],
-          line_allocations})});
-        showBanner('รับใบกำกับภาษีแล้ว · ' + no + ' (JOURMODE 0)');
         done();
       }catch(e){ fail(e); }
     };

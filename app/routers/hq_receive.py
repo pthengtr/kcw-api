@@ -1240,6 +1240,8 @@ class TaxDocBody(BaseModel):
     tax_month: str | None = None
     # Optional per-line qty (partial invoice). When empty, qty is scaled from DO lines by net.
     line_allocations: list[TaxDocLineAlloc] = Field(default_factory=list)
+    # Operator confirmed that the invoice total differs from the matched DO value.
+    accept_variance: bool = False
 
 
 class StickerPrefBody(BaseModel):

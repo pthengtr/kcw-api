@@ -129,6 +129,7 @@ def tax_doc_create_payload(payload: dict[str, Any], *, actor: str) -> dict[str, 
         actor=actor,
         tax_month=payload.get("tax_month"),
         line_allocations=list(payload.get("line_allocations") or []) or None,
+        accept_variance=bool(payload.get("accept_variance")),
     )
 
 
