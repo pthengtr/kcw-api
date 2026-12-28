@@ -300,6 +300,55 @@ def vendor_bill_dates(
     return out
 
 
+def matched_delivery_note_vat(
+    client: Client, keys: list[tuple[str, str]]
+) -> dict[tuple[str, str], float]:
+    """Map ``(ACCTNO, PIMAS.BILLNO)`` to its VAT, for fully invoiced delivery notes.
+
+    A delivery note with any balance still waiting for a tax invoice is absent.
+    """
+    wanted = {(str(a or "").strip(), str(b or "").strip()) for a, b in keys}
+    wanted = {(a, b) for a, b in wanted if a and b}
+    nums = sorted({b for _, b in wanted})
+    receipts: dict[str, dict[str, Any]] = {}
+    for start in range(0, len(nums), _BILLNOS_PER_QUERY):
+        resp = (
+            client.schema("hq_receive")
+            .from_("receipts")
+            .select("receipt_id,vendor_acctno,pimas_billno,vat,net")
+            .eq("doc_type", "delivery_note")
+            .in_("pimas_billno", nums[start : start + _BILLNOS_PER_QUERY])
+            .in_("status", _LIVE_RECEIPT_STATUSES)
+            .execute()
+        )
+        for row in resp.data or []:
+            receipts[str(row["receipt_id"])] = row
+
+    invoiced: dict[str, float] = {}
+    ids = sorted(receipts)
+    for start in range(0, len(ids), _BILLNOS_PER_QUERY):
+        resp = (
+            client.schema("hq_receive")
+            .from_("tax_invoice_allocations")
+            .select("receipt_id,allocated_net")
+            .in_("receipt_id", ids[start : start + _BILLNOS_PER_QUERY])
+            .execute()
+        )
+        for row in resp.data or []:
+            rid = str(row["receipt_id"])
+            invoiced[rid] = invoiced.get(rid, 0.0) + float(row.get("allocated_net") or 0)
+
+    out: dict[tuple[str, str], float] = {}
+    for rid, total in invoiced.items():
+        row = receipts[rid]
+        key = (str(row["vendor_acctno"] or "").strip(), str(row["pimas_billno"] or "").strip())
+        vat = round(float(row.get("vat") or 0), 2)
+        # Same "nothing left to invoice" cut-off as HQ receive's รอใบกำกับ list.
+        if key in wanted and vat > 0 and float(row.get("net") or 0) - total <= 0.005:
+            out[key] = vat
+    return out
+
+
 def cash_bill_date_shifts(
     client: Client, date_from: date | None, date_to: date | None, *, batch_size: int = 1000
 ) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:

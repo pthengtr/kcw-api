@@ -35,6 +35,7 @@ from src.pay_notes.db import (
     vendor_bank_payload,
     vendor_bill_dates,
 )
+from src.pay_notes.matched_vat import MatchedVatError, note_bills_as_billed, with_matched_vat
 from src.pay_notes.net import is_tailscale_cg_nat
 from src.pay_notes.baht_text import baht_text
 from src.pay_notes.noteno import display_noteno, noteno_meta
@@ -520,6 +521,7 @@ def api_bills(request: Request, acctno: str = "", noteno: str = ""):
             rows = list_bills_for_edit(settings.site, acct, note)
         else:
             rows = list_pickable_bills(settings.site, acct)
+        rows = with_matched_vat(rows, acct)
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=502)
     rows = _with_vendor_bill_dates(acct, rows, newest_first=True)
@@ -554,7 +556,7 @@ def api_cash_buy_bills(request: Request, acctno: str = ""):
     settings = _settings()
     acct = (acctno or "").strip() or None
     try:
-        rows = list_cash_buy_bills(settings.site, acctno=acct)
+        rows = with_matched_vat(list_cash_buy_bills(settings.site, acctno=acct))
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=502)
     out = _show_vendor_bill_dates(rows)
@@ -1469,6 +1471,11 @@ def _note_detail_response(settings, acctno: str, noteno: str):
         payments = list_voucher_payments(settings.site, voucno) if voucno else []
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=502)
+    try:
+        bills = note_bills_as_billed(bills, acctno, float(header.get("BILLAMT") or 0))
+    except MatchedVatError:
+        # The note total is already stored; only the per-bill amounts lack VAT.
+        logger.exception("matched VAT unavailable for note %s/%s", acctno, noteno)
     bills = _with_vendor_bill_dates(acctno, bills)
     totals = _note_totals(header, rem)
     return {
@@ -1888,7 +1895,7 @@ async def api_ai_scan_bills(
         image_data.append((data, file.content_type))
 
     try:
-        pickable = list_pickable_bills(settings.site, acct)
+        pickable = with_matched_vat(list_pickable_bills(settings.site, acct), acct)
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=502)
 

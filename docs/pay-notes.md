@@ -76,6 +76,8 @@ Requires `OPENAI_API_KEY` and `PAY_NOTES_AI_ENABLED=true` (default on when key i
 - `POST /api/images/payment` — upload/replace payment proof for a `voucno` (also allowed on completed vouchers)
 - `DELETE /api/images/payment?voucno=&path=` — remove one proof image; **400** if it would leave zero images (`code: last_image`)
 
+**Delivery notes with a matched tax invoice:** PARTS9 holds the GR ex-VAT, so `PIMAS.AFTERTAX` is less than the supplier is owed. Bill lists and note totals add the VAT once the invoice is fully matched, and the note becomes `JOURMODE=1`. `PVMAS.BILLAMT` is then higher than the sum of `PIMAS.AFTERTAX` by that VAT. If the match cannot be read, bill lists return **502** and saving a note returns **400** `tax_match_unavailable`. A note made before the match keeps its old total until it is edited and saved. See [hq-receive-gr-jm0.md](hq-receive-gr-jm0.md) §4.
+
 Write rules: [kcw-docs PVMAS/RVMAS dictionary §9](https://github.com/pthengtr/kcw-docs/blob/main/dictionaries/kcw-pvmas-rvmas-notes-vouchers-data-dictionary.md). Voucher `VOUCNO`: `JOURMODE=1` (VAT / vendor `7*`) → `P{YYMM}-###`; `JOURMODE=2` → `KCPN{YYMM}-###` (Buddhist YY).
 
 ## Enable (HQ Linux)

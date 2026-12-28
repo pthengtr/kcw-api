@@ -72,6 +72,7 @@ PARTS9 keeps the first GR in `PO` and only a count (`+N`) in `REMARKS`, so the o
 - Purchase VAT / claimable stream: prefer `ISVAT=Y` on JM0 lines (and normal `JOURMODE=1` PIs).
 - Stock on-hand still ignores `JOURMODE=0` (existing trigger).
 - Pay-notes: GR (`JOURMODE=2`) carries goods AP; JM0 is paid/documentary so it is not a second payable.
+- The supplier is still owed the VAT. Once a GR is **fully** matched, pay-notes adds `receipts.vat` to its amount and counts it as a VAT bill (`JOURMODE=1` on the note, `P…` voucher). This happens when pay-notes reads the bill (`src/pay_notes/matched_vat.py`); `PIMAS` keeps the ex-VAT GR so VAT is claimed only on JM0. An unmatched or partly matched GR stays ex-VAT.
 
 ## 5. Same-day tax invoice / Non-VAT
 
