@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from src.pay_notes.config import PayNotesSettings
+from src.pay_notes.matched_vat import MatchedVatError, with_matched_vat
 from src.stock_check.parts9 import get_parts9_engine
 
 _BKK = ZoneInfo("Asia/Bangkok")
@@ -38,6 +39,13 @@ def _map_write_exc(exc: Exception) -> PayNoteWriteError:
             code="permission_denied",
         )
     return PayNoteWriteError(str(exc), code="write_failed")
+
+
+def _payable_bills(bills: list[dict[str, Any]], acctno: str) -> list[dict[str, Any]]:
+    try:
+        return with_matched_vat(bills, acctno)
+    except MatchedVatError as exc:
+        raise PayNoteWriteError(str(exc), code="tax_match_unavailable") from exc
 
 
 def cash_buy_noteno_stem(when: datetime | None = None) -> str:
@@ -146,6 +154,7 @@ def create_pay_note(
         if len(bills) != len(set(b.strip() for b in billnos if b.strip())):
             raise PayNoteWriteError("one or more bills unavailable for note", code="bill_invalid")
 
+        bills = _payable_bills(bills, acct)
         jourmodes = {str(b.get("JOURMODE") or "1").strip() or "1" for b in bills}
         if len(jourmodes) > 1:
             raise PayNoteWriteError(
@@ -301,12 +310,15 @@ def update_pay_note(
             if len(all_bills) != len(requested):
                 raise PayNoteWriteError("one or more bills unavailable for note", code="bill_invalid")
 
+            all_bills = _payable_bills(all_bills, acct)
             jourmodes = {str(b.get("JOURMODE") or "1").strip() or "1" for b in all_bills}
             if len(jourmodes) > 1:
                 raise PayNoteWriteError(
                     "mixed VAT/non-VAT bills — split note per JOURMODE",
                     code="mixed_jourmode",
                 )
+            # A bill matched since the note was made turns it into a VAT note.
+            jourmode = jourmodes.pop()
 
             notedate = header.get("NOTEDATE")
             if isinstance(notedate, datetime):
@@ -362,12 +374,17 @@ def update_pay_note(
                 text(
                     """
                     UPDATE dbo.PVMAS
-                    SET BILLCNT = :billcnt, BILLAMT = :billamt
+                    SET BILLCNT = :billcnt, BILLAMT = :billamt, JOURMODE = :jourmode
                     WHERE ID = :id
                       AND ISNULL(VOUCED, 'N') <> 'Y'
                     """
                 ),
-                {"billcnt": billcnt, "billamt": billamt, "id": header["ID"]},
+                {
+                    "billcnt": billcnt,
+                    "billamt": billamt,
+                    "jourmode": jourmode,
+                    "id": header["ID"],
+                },
             )
     except PayNoteWriteError:
         raise

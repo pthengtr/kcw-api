@@ -15,7 +15,7 @@ _BKK = ZoneInfo("Asia/Bangkok")
 
 _BILL_COLS = (
     "BILLNO, BILLDATE, ACCTNO, ACCTNAME, AFTERTAX, PAID, NOTENO, VOUCNO2, "
-    "BILLTYPE, BOOKNO, CASHED, CANCELED, REMARKS"
+    "BILLTYPE, BOOKNO, CASHED, CANCELED, REMARKS, JOURMODE, TAX"
 )
 
 
@@ -472,7 +472,7 @@ def fetch_bills_for_note(
         kind_clause = ""
     sql = text(
         f"""
-        SELECT {_BILL_COLS}, JOURMODE
+        SELECT {_BILL_COLS}
         FROM dbo.PIMAS i
         WHERE LTRIM(RTRIM(i.ACCTNO)) = :acctno
           AND LTRIM(RTRIM(i.BILLNO)) IN ({placeholders})
@@ -543,7 +543,7 @@ def _list_pimas_for_note(
         )
     sql = text(
         f"""
-        SELECT {_BILL_COLS}, JOURMODE
+        SELECT {_BILL_COLS}
         FROM dbo.PIMAS
         WHERE LTRIM(RTRIM(ACCTNO)) = :acctno
           AND LTRIM(RTRIM(NOTENO)) = :noteno
