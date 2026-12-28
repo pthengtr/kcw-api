@@ -226,7 +226,7 @@ def test_queue_payload_dedupes_and_ui_has_four_tabs():
     ]), patch.object(doctax.db, "list_credit_notes", return_value=[cn, cn]), \
             patch.object(doctax.db, "list_claims", return_value=[]), \
             patch.object(doctax.db, "list_discrepancies", return_value=[]), \
-            patch.object(doctax.db, "list_history", return_value=[]):
+            patch.object(doctax.db, "list_confirmed_delivery_notes", return_value=[]):
         out = doctax.queue_payload()
     assert [(i["kind"], i["id"]) for i in out["queue"]] == [
         ("amount_variance", "f2"), ("credit_note", "cn1")]
@@ -264,7 +264,7 @@ def test_queue_pending_tax_batches_allocations_without_per_bill_get():
          patch.object(doctax.db, "list_credit_notes", return_value=[]), \
          patch.object(doctax.db, "list_claims", return_value=[]), \
          patch.object(doctax.db, "list_discrepancies", return_value=[]), \
-         patch.object(doctax.db, "list_history", return_value=hist), \
+         patch.object(doctax.db, "list_confirmed_delivery_notes", return_value=hist), \
          patch.object(doctax.db_v2, "list_tax_allocations_for_receipts", return_value=[
              {"receipt_id": "d1", "allocated_net": 40},
          ]) as alloc, \
@@ -322,7 +322,7 @@ def test_queue_payload_filters_search_status_and_pages():
          patch.object(doctax.db, "list_credit_notes", side_effect=list_cn), \
          patch.object(doctax.db, "list_claims", side_effect=list_claims), \
          patch.object(doctax.db, "list_discrepancies", return_value=[]), \
-         patch.object(doctax.db, "list_history", return_value=[]), \
+         patch.object(doctax.db, "list_confirmed_delivery_notes", return_value=[]), \
          patch.object(doctax.db_v2, "list_tax_invoice_docs", return_value=[]):
         open_only = doctax.queue_payload(status="open")
         done_only = doctax.queue_payload(status="done", kind="credit_note")

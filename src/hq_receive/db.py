@@ -760,6 +760,63 @@ def list_history_page(
     }
 
 
+_DO_LIST_PAGE = 1000
+
+
+def list_confirmed_delivery_notes(
+    *, vendor_acctno: str = "", q: str = ""
+) -> list[dict[str, Any]]:
+    """Every confirmed ใบส่งของ, newest first. Pages past PostgREST max-rows.
+
+    Queue / tax matching must not use the recent-history window: old DOs can
+    still be waiting for a tax invoice after hundreds of newer receipts.
+    """
+    vendor = str(vendor_acctno or "").strip()
+    needle = _history_search_needle(q)
+
+    def _keep(row: dict[str, Any]) -> bool:
+        if str(row.get("status") or "") != "confirmed":
+            return False
+        if str(row.get("doc_type") or "tax_invoice") != "delivery_note":
+            return False
+        if vendor and str(row.get("vendor_acctno") or "") != vendor:
+            return False
+        if needle and not _history_row_matches(row, needle):
+            return False
+        return True
+
+    if _use_memory():
+        rows = [
+            {**r, "_storage": "memory"}
+            for r in _MEMORY.values()
+            if _keep(r)
+        ]
+        rows.sort(key=lambda r: r.get("updated_at") or "", reverse=True)
+        return rows
+
+    client = get_hq_receive_supabase_client()
+    out: list[dict[str, Any]] = []
+    start = 0
+    while True:
+        query = (
+            _table(client, "receipts")
+            .select(_HISTORY_LIST_COLS)
+            .eq("status", "confirmed")
+            .eq("doc_type", "delivery_note")
+            .order("updated_at", desc=True)
+        )
+        if vendor:
+            query = query.eq("vendor_acctno", vendor)
+        if needle:
+            query = query.or_(",".join(_history_filter_parts(needle)))
+        page = _rows(query.range(start, start + _DO_LIST_PAGE - 1).execute())
+        out.extend(page)
+        if len(page) < _DO_LIST_PAGE:
+            break
+        start += _DO_LIST_PAGE
+    return out
+
+
 def _chunked(values: list[str], size: int = 80) -> list[list[str]]:
     return [values[i : i + size] for i in range(0, len(values), size)] if values else []
 
