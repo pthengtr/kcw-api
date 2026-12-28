@@ -351,6 +351,60 @@ def _describe_parts9_invoice(doc: dict[str, Any]) -> str:
     )
 
 
+def _overlay_matches(
+    vendor: str, billnos: set[str]
+) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """Overlay invoices of the vendor, and the allocations of ``billnos``, by invoice number."""
+    docs = {
+        clean_vendor_billno(d.get("tax_inv_no")): d
+        for d in db_v2.list_vendor_tax_docs(vendor)
+    }
+    by_id = {str(docs[bn]["tax_doc_id"]): bn for bn in billnos if bn in docs}
+    saved: dict[str, list[dict[str, Any]]] = {}
+    for a in db_v2.list_tax_allocations_checked("tax_doc_id", list(by_id)):
+        saved.setdefault(by_id[str(a.get("tax_doc_id") or "")], []).append(a)
+    return docs, saved
+
+
+def _receipt_bcodes(receipts: list[dict[str, Any]]) -> list[str]:
+    return [str(ln.get("bcode") or "").strip() for r in receipts for ln in r.get("lines") or []]
+
+
+def assert_purchase_vat_unclaimed(receipt: dict[str, Any]) -> list[str]:
+    """Refuse to make this bill a VAT bill while a tax invoice in PARTS9 may cover it.
+
+    An invoice whose match never reached the overlay leaves the delivery note looking
+    open, but its VAT is already claimed. Returns the PARTS9 invoices checked and found
+    to belong to other delivery notes.
+    """
+    from src.hq_receive.writers.tax_invoice_pimas import find_vendor_jm0
+
+    vendor = str(receipt.get("vendor_acctno") or "").strip()
+    posted = find_vendor_jm0(
+        vendor_acctno=vendor,
+        tax_inv_no="",
+        gr_billnos=_gr_billnos([receipt]),
+        bcodes=_receipt_bcodes([receipt]),
+    )
+    if not posted:
+        return []
+    _docs, saved = _overlay_matches(vendor, {d["billno"] for d in posted})
+    rid = str(receipt.get("receipt_id") or "")
+    for doc in posted:
+        linked = saved.get(doc["billno"], [])
+        if not _invoice_fully_linked(doc, linked) or any(
+            str(a.get("receipt_id") or "") == rid for a in linked
+        ):
+            raise HqReceiveError(
+                "amend_tax_unlinked",
+                f"เปลี่ยนเป็นบิล VAT ไม่ได้ — ใบกำกับ {doc['billno']} "
+                f"({_describe_parts9_invoice(doc)}) ลงภาษีซื้อในระบบเก่าแล้วแต่ยังจับคู่ใบส่งของไม่เสร็จ "
+                "ภาษีซื้อจะซ้ำ กรุณากดยกเลิกการแก้ไข แล้วจับคู่ใบกำกับเลขเดิมที่หน้ารอจัดการให้เสร็จก่อน",
+                extra={"tax_inv_no": doc["billno"]},
+            )
+    return [d["billno"] for d in posted]
+
+
 def _tax_invoice_state(
     *, vendor: str, no: str, receipts: list[dict[str, Any]]
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[dict[str, Any]], list[str]]:
@@ -369,27 +423,12 @@ def _tax_invoice_state(
             vendor_acctno=vendor,
             tax_inv_no=billno,
             gr_billnos=_gr_billnos(receipts),
-            bcodes=[
-                str(ln.get("bcode") or "").strip()
-                for r in receipts
-                for ln in r.get("lines") or []
-            ],
+            bcodes=_receipt_bcodes(receipts),
         )
     }
-    docs = {
-        clean_vendor_billno(d.get("tax_inv_no")): d
-        for d in db_v2.list_vendor_tax_docs(vendor)
-    }
-    allocations: dict[str, list[dict[str, Any]]] = {}
-    doc_ids = [str(docs[bn]["tax_doc_id"]) for bn in {billno, *posted} if bn in docs]
-    for a in db_v2.list_tax_allocations_checked("tax_doc_id", doc_ids):
-        allocations.setdefault(str(a.get("tax_doc_id") or ""), []).append(a)
-
-    def saved_for(bn: str) -> list[dict[str, Any]]:
-        return allocations.get(str((docs.get(bn) or {}).get("tax_doc_id") or ""), [])
-
+    docs, saved = _overlay_matches(vendor, {billno, *posted})
     for bn, parts9_doc in posted.items():
-        if bn != billno and not _invoice_fully_linked(parts9_doc, saved_for(bn)):
+        if bn != billno and not _invoice_fully_linked(parts9_doc, saved.get(bn, [])):
             raise HqReceiveError(
                 "tax_inv_unlinked",
                 f"ใบกำกับ {bn} ({_describe_parts9_invoice(parts9_doc)}) ลงภาษีซื้อในระบบเก่าแล้ว "
@@ -402,7 +441,7 @@ def _tax_invoice_state(
                     "doc_vat": parts9_doc["tax"],
                 },
             )
-    return posted.get(billno), docs.get(billno), saved_for(billno), list(posted)
+    return posted.get(billno), docs.get(billno), saved.get(billno, []), list(posted)
 
 
 def _is_repeat_save(

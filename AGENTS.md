@@ -32,6 +32,8 @@ For Cursor Cloud setup commands, Supabase CLI migration commands, and the full l
 
 `pytest` lives in `requirements.txt`. Tests are under `tests/` (Tiger Pay, stock-check, companion, worker preference). Not every route is covered.
 
+`tests/conftest.py` drops production config (shell and `.env`) and refuses every real connection, so a test run cannot write to PARTS9 or Supabase. Mock the call; do not weaken the block.
+
 ### Python version
 
 The project targets Python 3.11 (`runtime.txt`). The venv at `/workspace/.venv` should be built with Python 3.11 (installed from `ppa:deadsnakes/ppa` when the base image does not include it).

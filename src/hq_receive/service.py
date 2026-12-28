@@ -52,6 +52,7 @@ from src.hq_receive.writers.credit_note_pimas import (
 )
 from src.hq_receive.writers.receive_amend import (
     amend_vendor_receive,
+    becomes_vat_bill,
     plan_amend,
     resolve_apmas_vendor,
 )
@@ -1252,6 +1253,11 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
     changes = amendment_changes(old, new_receipt)
     if not changes:
         raise HqReceiveError("no_changes", "ไม่มีการเปลี่ยนแปลงจากบิลเดิม")
+    known_jm0: list[str] = []
+    if becomes_vat_bill(old, new_receipt):
+        from src.hq_receive.doctax import assert_purchase_vat_unclaimed
+
+        known_jm0 = assert_purchase_vat_unclaimed(old)
 
     new_vendor_billno = clean_vendor_billno(new_receipt.get("vendor_billno"))
     old_vendor_billno = clean_vendor_billno(old.get("vendor_billno"))
@@ -1273,7 +1279,7 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
         db_v2.claim_amend(rid, actor=actor)
         claimed = True
     try:
-        result = amend_vendor_receive(old, new_receipt, operator=actor)
+        result = amend_vendor_receive(old, new_receipt, operator=actor, known_jm0=known_jm0)
     except Exception:
         if claimed:
             db_v2.release_amend_claim(rid, actor=actor)

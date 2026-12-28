@@ -55,6 +55,7 @@ from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.legacy_text import (
     ACCTNAME_LEN,
     NOTENO_COL_LEN,
+    PO_LEN,
     clean_text,
     clean_vendor_billno,
     format_pimas_remarks,
@@ -87,6 +88,7 @@ from src.hq_receive.writers.receive_pimas import (
     stamp_icmas_isvat_for_bill,
     write_icmas_isvat,
 )
+from src.hq_receive.writers.tax_invoice_pimas import _vendor_jm0
 from src.transfer.writers._engine import (
     _fetch_icmas_row,
     transfer_write_permission_hint,
@@ -310,6 +312,13 @@ def assert_pimas_amendable(row: dict[str, Any], *, old_noteno: str, acctno: str)
             "period_closed",
             "บิลนี้ผ่านรายการบัญชี/ปิดงวดในระบบเก่าแล้ว — แก้ไขไม่ได้",
         )
+
+
+def becomes_vat_bill(old_receipt: dict[str, Any], new_receipt: dict[str, Any]) -> bool:
+    """The edit makes a bill that claimed no purchase VAT (ใบส่งของ / ไม่มี VAT) claim it."""
+    return _is_vat(_num(new_receipt.get("vat")), new_receipt) and not _is_vat(
+        _num(old_receipt.get("vat")), old_receipt
+    )
 
 
 # --------------------------------------------------------------------------
@@ -667,8 +676,13 @@ def amend_vendor_receive(
     new_receipt: dict[str, Any],
     *,
     operator: str,
+    known_jm0: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Rewrite the posted PIMAS/PIDET of ``old_receipt`` to ``new_receipt`` (one transaction)."""
+    """Rewrite the posted PIMAS/PIDET of ``old_receipt`` to ``new_receipt`` (one transaction).
+
+    ``known_jm0``: tax invoices the caller checked and found to cover other bills. Any
+    other invoice that may cover this bill stops it from becoming a VAT bill.
+    """
     plan = plan_amend(old_receipt, new_receipt)
     settings = get_hq_receive_settings()
     overlay_billno = str(old_receipt.get("pimas_billno") or "").strip()
@@ -778,6 +792,23 @@ def amend_vendor_receive(
             assert_not_period_locked(
                 head_day.date() if isinstance(head_day, datetime) else head_day
             )
+            if becomes_vat_bill(old_receipt, new_receipt):
+                # The bill row is locked, so an invoice posted since the caller's check
+                # is visible here; one posted later is refused by ``source_has_vat``.
+                for doc in _vendor_jm0(
+                    conn,
+                    vendor_acctno=old_acctno,
+                    tax_inv_no="",
+                    gr_billnos=[clean_text(bn, PO_LEN) for bn in (overlay_billno, billno)],
+                    bcodes=[str(ln.get("bcode") or "") for ln in old_lines],
+                ):
+                    if doc["billno"] not in (known_jm0 or []):
+                        raise HqReceiveError(
+                            "amend_tax_concurrent",
+                            f"มีใบกำกับ {doc['billno']} ของใบส่งของนี้ลงภาษีซื้อในระบบเก่าแล้ว — "
+                            "เปลี่ยนเป็นบิล VAT ไม่ได้ ภาษีซื้อจะซ้ำ กรุณากดยกเลิกการแก้ไข "
+                            "แล้วตรวจที่หน้ารอจัดการอีกครั้ง",
+                        )
 
             rows = [
                 dict(r)
