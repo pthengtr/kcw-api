@@ -274,7 +274,15 @@ def kcy(monkeypatch):
         doctax.db, "get_receipts_batch",
         lambda ids, **kw: {i: receipts[i] for i in ids if i in receipts},
     )
-    monkeypatch.setattr(doctax.db, "list_history", lambda **kw: list(receipts.values()))
+    monkeypatch.setattr(
+        doctax.db,
+        "list_confirmed_delivery_notes",
+        lambda **kw: [
+            r for r in receipts.values()
+            if not kw.get("vendor_acctno")
+            or str(r.get("vendor_acctno") or "") == str(kw.get("vendor_acctno") or "")
+        ],
+    )
     monkeypatch.setattr(tax_invoice_pimas, "post_tax_invoice_jm0", fake_post)
 
     def create(allocs, net, **kw):

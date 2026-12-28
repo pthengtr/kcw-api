@@ -453,8 +453,9 @@ def open_do_payload(*, vendor_acctno: str = "") -> dict[str, Any]:
     """Confirmed DO receipts with remaining uninvoiced balance + open lines."""
     candidates: list[dict[str, Any]] = []
     nets: dict[str, float] = {}
-    # Search by vendor: a month-end invoice covers DOs older than the newest receipts.
-    for r in db.list_history(limit=_QUEUE_FETCH_LIMIT, q=vendor_acctno):
+    # All open DOs for this vendor — a month-end invoice covers notes older than
+    # the newest receipts, and matching must offer every unmatched delivery note.
+    for r in db.list_confirmed_delivery_notes(vendor_acctno=vendor_acctno):
         if str(r.get("status") or "") != "confirmed":
             continue
         if vendor_acctno and str(r.get("vendor_acctno") or "") != vendor_acctno:
@@ -467,9 +468,10 @@ def open_do_payload(*, vendor_acctno: str = "") -> dict[str, Any]:
         candidates.append(r)
         nets[rid] = float(r.get("net") or 0)
     remaining_map = _remaining_balances(nets)
-    # Load lines for open qty (batch).
-    full = db.get_receipts_batch(list(nets.keys()), with_lines=True) if nets else {}
-    used_map = _allocated_qty_by_receipt(list(nets.keys())) if nets else {}
+    open_ids = [rid for rid, rem in remaining_map.items() if rem > 0.005]
+    # Load lines only for DOs that still have an uninvoiced balance.
+    full = db.get_receipts_batch(open_ids, with_lines=True) if open_ids else {}
+    used_map = _allocated_qty_by_receipt(open_ids) if open_ids else {}
     out = []
     for r in candidates:
         rid = str(r.get("receipt_id") or "")
@@ -709,6 +711,7 @@ def _queue_search_haystack(it: dict[str, Any]) -> str:
         p.get("source_pimas_billno"),
         p.get("short_id"),
         p.get("pimas_billno"),
+        p.get("vendor_billno"),
         p.get("vendor"),
         p.get("vendor_name"),
         p.get("vendor_acctno"),
@@ -879,7 +882,9 @@ def _append_discrepancies(
 def _append_pending_tax_open(items: list[dict[str, Any]]) -> None:
     do_rows: list[dict[str, Any]] = []
     nets: dict[str, float] = {}
-    for r in db.list_history(limit=_QUEUE_FETCH_LIMIT):
+    # Every confirmed DO, not the latest 400 receipts — old notes still waiting
+    # for a tax invoice must stay on รอจัดการ.
+    for r in db.list_confirmed_delivery_notes():
         if str(r.get("status") or "") != "confirmed":
             continue
         if str(r.get("doc_type") or "tax_invoice") != "delivery_note":
@@ -905,6 +910,7 @@ def _append_pending_tax_open(items: list[dict[str, Any]]) -> None:
                         "vendor_acctno": r.get("vendor_acctno"),
                         "vendor_name": r.get("vendor_name"),
                         "pimas_billno": r.get("pimas_billno"),
+                        "vendor_billno": r.get("vendor_billno"),
                     },
                     "created_at": r.get("updated_at") or r.get("created_at"),
                 }
