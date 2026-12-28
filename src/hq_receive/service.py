@@ -873,6 +873,7 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
             "doc_no": clean_vendor_billno(receipt.get("doc_no")) or vendor_billno,
         }
         result = post_vendor_receive(receipt, operator=actor)
+        warnings.extend(result.get("warnings") or [])
     except Exception:
         if claimed:
             try:

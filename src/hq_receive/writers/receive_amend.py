@@ -25,9 +25,9 @@ PO consumption are untouched when only the vendor bill number changes:
   ``QTY``) and the new one applied with the confirm rule, so a PO line is never
   consumed twice. Refused when another bill / manual close took the line since.
 - ``ICMAS.COSTLAST`` / ``COSTNET`` / ``COSTSET1`` / ``DATELAST`` follow the new
-  cost only while this bill is still the one that set ``COSTLAST``. When cost
-  moves, ``ICMAS.VENDOR`` is set to this bill's account (same last-purchase
-  rule as confirm).
+  cost only while this bill is still the one that set ``COSTLAST``. A product
+  added by the edit takes this bill's account under the confirm rule
+  (``kept_product_vendor``); a cost edit alone never touches ``ICMAS.VENDOR``.
 - When the creditor changes, ``ICMAS.VENDOR`` and the product's รอสั่งซื้อ rows move
   from the old account to the new one, only while this bill is the latest stock
   purchase and the product still points at the old account. Ordered POs stay put.
@@ -84,6 +84,8 @@ from src.hq_receive.writers.receive_pimas import (
     cost_line_by_bcode,
     gr_bill_tax_matched,
     is_delivery_note,
+    kept_product_vendor,
+    kept_vendor_warning,
     latest_stock_purchase,
     plan_receive,
     product_isvat_for_receipt,
@@ -963,6 +965,11 @@ def amend_vendor_receive(
             qty_before = {
                 b: _locked_qtyoh2(conn, b) for b in sorted(set(old_stock) | set(new_stock))
             }
+            # Same reason: "the purchase before this bill" is only visible before the write.
+            kept_vendors = {
+                b: kept_product_vendor(conn, b, billdate=billdate)
+                for b in sorted(set(new_stock) - set(old_stock))
+            }
 
             # ---- Rename PARTS9 identity when trunc vendor invoice changes (new-shape) ----
             # Rename while the row still has the old ACCTNO (PIDET filter uses old).
@@ -1195,10 +1202,15 @@ def amend_vendor_receive(
                         if costs.get("datelast") is not None:
                             sets.append("DATELAST = :datelast")
                             params["datelast"] = costs["datelast"]
-                        # A changed creditor is settled below, with its own guards.
-                        if vendor_acct and not (vendor_changed and bcode in old_stock):
-                            sets.append("VENDOR = :vendor")
-                            params["vendor"] = vendor_acct
+                        # Lines already on the bill set their creditor at confirm; a changed
+                        # creditor is settled below, with its own guards.
+                        if vendor_acct and bcode not in old_stock:
+                            kept = kept_vendors[bcode]
+                            if kept is None:
+                                sets.append("VENDOR = :vendor")
+                                params["vendor"] = vendor_acct
+                            elif kept.upper() != vendor_acct.upper():
+                                warnings.append(kept_vendor_warning(bcode, kept))
                         applied_cost.append({"bcode": bcode, "old_cost": last, "new_cost": new_c})
                     else:
                         warnings.append(
