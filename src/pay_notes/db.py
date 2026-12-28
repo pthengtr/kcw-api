@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from functools import lru_cache
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -264,36 +264,88 @@ def list_pending_reminders(client: Client) -> list[dict[str, Any]]:
 
 # Keep the PostgREST ``in`` filter well inside URL length limits.
 _BILLNOS_PER_QUERY = 100
+_LIVE_RECEIPT_STATUSES = ["confirmed", "confirming", "editing"]
 
 
-def vendor_bill_dates(client: Client, acctno: str, billnos: list[str]) -> dict[str, str]:
-    """Map ``PIMAS.BILLNO`` to the supplier's bill date keyed in HQ receive.
+def vendor_bill_dates(
+    client: Client, keys: list[tuple[str, str]]
+) -> dict[tuple[str, str], str]:
+    """Map ``(ACCTNO, PIMAS.BILLNO)`` to the supplier's bill date keyed in HQ receive.
 
     HQ receive posts ``PIMAS.BILLDATE`` from the goods receive date; the date on
     the supplier's own bill lives only in ``hq_receive.receipts.vendor_bill_date``.
     Bills not received through HQ receive are absent from the result.
     """
-    acct = (acctno or "").strip()
-    nums = sorted({str(b or "").strip() for b in billnos} - {""})
-    out: dict[str, str] = {}
-    if not acct:
-        return out
+    wanted = {(str(a or "").strip(), str(b or "").strip()) for a, b in keys}
+    wanted = {(a, b) for a, b in wanted if a and b}
+    nums = sorted({b for _, b in wanted})
+    out: dict[tuple[str, str], str] = {}
     for start in range(0, len(nums), _BILLNOS_PER_QUERY):
         resp = (
             client.schema("hq_receive")
             .from_("receipts")
-            .select("pimas_billno,vendor_bill_date")
-            .eq("vendor_acctno", acct)
+            .select("vendor_acctno,pimas_billno,vendor_bill_date")
             .in_("pimas_billno", nums[start : start + _BILLNOS_PER_QUERY])
-            .in_("status", ["confirmed", "confirming", "editing"])
+            .in_("status", _LIVE_RECEIPT_STATUSES)
             .execute()
         )
         for row in resp.data or []:
-            billno = str(row.get("pimas_billno") or "").strip()
+            key = (
+                str(row.get("vendor_acctno") or "").strip(),
+                str(row.get("pimas_billno") or "").strip(),
+            )
             day = str(row.get("vendor_bill_date") or "").strip()[:10]
-            if billno and day:
-                out[billno] = day
+            if day and key in wanted:
+                out[key] = day
     return out
+
+
+def cash_bill_date_shifts(
+    client: Client, date_from: date | None, date_to: date | None, *, batch_size: int = 1000
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Cash bills a ``PIMAS.BILLDATE`` range filter gets wrong: ``(missed, extra)``.
+
+    ``PIMAS.BILLDATE`` is the goods receive date, so the two dates of a bill can
+    fall on opposite sides of the range. *missed* are in range by supplier bill
+    date only, *extra* by receive date only. Keys are ``(ACCTNO, BILLNO)``.
+    """
+    lo = date_from.isoformat() if date_from else ""
+    hi = date_to.isoformat() if date_to else ""
+
+    def in_range(day: str) -> bool:
+        return (not lo or day >= lo) and (not hi or day <= hi)
+
+    missed: list[tuple[str, str]] = []
+    extra: list[tuple[str, str]] = []
+    offset = 0
+    while True:
+        resp = (
+            client.schema("hq_receive")
+            .from_("receipts")
+            .select("vendor_acctno,pimas_billno,vendor_bill_date,receive_date")
+            .eq("pay_method", "cash")
+            .in_("status", _LIVE_RECEIPT_STATUSES)
+            .order("receipt_id")
+            .range(offset, offset + batch_size - 1)
+            .execute()
+        )
+        # Stop on empty, not on a short batch: the server may cap below batch_size.
+        if not resp.data:
+            return missed, extra
+        offset += len(resp.data)
+        for row in resp.data:
+            key = (
+                str(row.get("vendor_acctno") or "").strip(),
+                str(row.get("pimas_billno") or "").strip(),
+            )
+            billed = str(row.get("vendor_bill_date") or "").strip()[:10]
+            received = str(row.get("receive_date") or "").strip()[:10]
+            if not (all(key) and billed and received):
+                continue
+            if in_range(billed) and not in_range(received):
+                missed.append(key)
+            elif in_range(received) and not in_range(billed):
+                extra.append(key)
 
 
 def insert_payment_cancel(client: Client, row: dict[str, Any]) -> dict[str, Any]:
