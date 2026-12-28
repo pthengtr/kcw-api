@@ -363,6 +363,43 @@ def test_bad_multi_match_refused(kcy, change, allocs, kw, code):
     assert kcy.posted == []
 
 
+def test_buddhist_year_invoice_date_is_saved_as_ce(kcy):
+    """7KCY KF26110029: a 2569 date overflowed PARTS9 smalldatetime and rolled back the post."""
+    out = kcy.create(ALL_KCY, 16160.0, tax_inv_date="2569-11-30")
+    assert kcy.posted[0]["tax_inv_date"] == "2026-11-30"
+    assert out["tax_inv_date"] == "2026-11-30"
+
+
+@pytest.mark.parametrize("bad", ["0069-11-30", "2026-13-01", "2079-12-31", "30/11/2569"])
+def test_impossible_invoice_date_is_refused_before_any_write(kcy, bad):
+    with pytest.raises(HqReceiveError) as ei:
+        kcy.create(ALL_KCY, 16160.0, tax_inv_date=bad)
+    assert ei.value.code == "bad_tax_inv_date"
+    assert kcy.posted == [] and kcy.doctax.db_v2.list_tax_invoice_docs() == []
+
+
+def test_retry_after_failed_parts9_post_saves_tax_once(kcy, monkeypatch):
+    from src.hq_receive.writers import tax_invoice_pimas
+
+    ok_post = tax_invoice_pimas.post_tax_invoice_jm0
+
+    def failing_post(plan, *, operator):
+        raise HqReceiveError("parts9_write_failed", "x")
+
+    monkeypatch.setattr(tax_invoice_pimas, "post_tax_invoice_jm0", failing_post)
+    with pytest.raises(HqReceiveError):
+        kcy.create(ALL_KCY, 16160.0)
+    assert kcy.doctax.db_v2.list_tax_invoice_docs() == []
+    assert kcy.doctax.db_v2.list_tax_allocations() == []
+
+    monkeypatch.setattr(tax_invoice_pimas, "post_tax_invoice_jm0", ok_post)
+    kcy.create(ALL_KCY, 16160.0)
+    with pytest.raises(HqReceiveError) as ei:
+        kcy.create(ALL_KCY, 16160.0)
+    assert ei.value.code == "nothing_to_allocate"
+    assert len(kcy.posted) == 1 and len(kcy.doctax.db_v2.list_tax_invoice_docs()) == 1
+
+
 def test_held_line_is_not_matchable(kcy):
     kcy.receipts["r2"]["lines"][0]["status"] = "hold"
     with pytest.raises(HqReceiveError) as ei:

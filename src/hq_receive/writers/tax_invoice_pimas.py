@@ -299,6 +299,8 @@ def post_tax_invoice_jm0(
     except HqReceiveError:
         raise
     except (ProgrammingError, DBAPIError) as exc:
+        # Staff see a short Thai message; keep the SQL Server cause for support.
+        logger.error("JM0 post failed billno=%s billdate=%s: %s", billno, billdate, exc.orig)
         hint = transfer_write_permission_hint(exc, branch="hq", tables="PIMAS/PIDET/ICMAS")
         if hint:
             raise HqReceiveError("permission_denied", hint) from exc

@@ -276,6 +276,29 @@ def _jm0_lines_proportional(
     return jm0, by_receipt
 
 
+def _tax_invoice_date(value: str | None) -> str | None:
+    """Keyed invoice date as a CE ISO date.
+
+    Staff type พ.ศ. years (2569) into the date box. PARTS9 ``smalldatetime`` ends in
+    2079, so such a year fails the whole JOURMODE=0 post.
+    """
+    raw = str(value or "").strip()[:10]
+    if not raw:
+        return None
+    try:
+        year, month, day = (int(x) for x in raw.split("-"))
+        if year > 2400:
+            year -= 543
+        parsed = date(year, month, day)
+    except ValueError:
+        parsed = None
+    if parsed is None or not 2000 <= parsed.year <= date.today().year + 1:
+        raise HqReceiveError(
+            "bad_tax_inv_date", f"วันที่ใบกำกับ {raw} ไม่ถูกต้อง — ตรวจวัน/เดือน/ปีอีกครั้ง"
+        )
+    return parsed.isoformat()
+
+
 def create_tax_invoice(
     *,
     vendor_acctno: str,
@@ -302,6 +325,7 @@ def create_tax_invoice(
         raise HqReceiveError("missing_tax_inv", "กรอกเลขที่ใบกำกับภาษี")
     if not receipt_ids:
         raise HqReceiveError("missing_receipts", "เลือกใบส่งของที่จะจับคู่ อย่างน้อย 1 ใบ")
+    tax_inv_date = _tax_invoice_date(tax_inv_date)
     ids, full = _load_matchable_receipts(receipt_ids, str(vendor_acctno or "").strip())
     nets = {rid: float(full[rid].get("net") or 0) for rid in ids}
     remaining_map = _remaining_balances(nets)
