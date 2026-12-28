@@ -9,7 +9,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.exc import DBAPIError, ProgrammingError
 
 from src.hq_receive.config import get_hq_receive_settings
@@ -79,6 +79,35 @@ def plan_tax_invoice_jm0(
         ],
         "lines": lines,
     }
+
+
+def _assert_sources_carry_no_vat(conn, gr_billnos: list[str]) -> None:
+    """Refuse when a source bill already claims VAT — JM0 would claim it again."""
+    if not gr_billnos:
+        return
+    rows = conn.execute(
+        text(
+            """
+            SELECT LTRIM(RTRIM(BILLNO)) AS BILLNO
+            FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
+            WHERE LTRIM(RTRIM(BILLNO)) IN :bns
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
+              AND (
+                    LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(JOURMODE,'')))) = '1'
+                 OR CONVERT(float, COALESCE(TAX, 0)) > 0
+              )
+            """
+        ).bindparams(bindparam("bns", expanding=True)),
+        {"bns": gr_billnos, "bt": BILLTYPE},
+    ).mappings().all()
+    if rows:
+        names = ", ".join(str(r["BILLNO"]) for r in rows)
+        raise HqReceiveError(
+            "source_has_vat",
+            f"บิล {names} ลงภาษีซื้อในระบบเก่าแล้ว — จับคู่ซ้ำจะทำให้ภาษีซื้อซ้ำ "
+            "(ปลดล็อกแก้เป็นบิลรอใบกำกับภาษีก่อน)",
+        )
 
 
 def post_tax_invoice_jm0(
@@ -153,12 +182,17 @@ def post_tax_invoice_jm0(
                     f"เลขที่ใบกำกับ {billno} มีในระบบเก่าแล้ว — ไม่บันทึกซ้ำ",
                 )
 
+            _assert_sources_carry_no_vat(conn, list(plan.get("source_gr_billnos") or []))
+
             for ln in lines:
                 bcode = str(ln.get("bcode") or "").strip()
                 if not bcode or not _fetch_icmas_row(conn, bcode):
                     raise HqReceiveError("missing_icmas", f"ไม่พบรหัส {bcode} ใน ICMAS")
 
-            remarks = clean_text(f"JM0 GR {po_field or ''}".strip(), 30)
+            more = len(plan.get("source_gr_billnos") or []) - 1
+            remarks = clean_text(
+                f"JM0 GR {po_field or ''}".strip() + (f" +{more}" if more > 0 else ""), 30
+            )
             conn.execute(
                 text(
                     """

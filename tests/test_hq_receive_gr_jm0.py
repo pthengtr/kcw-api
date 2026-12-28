@@ -1,6 +1,8 @@
 """Delivery-note GR (JOURMODE=2) + tax invoice JOURMODE=0 match."""
 from __future__ import annotations
 
+import contextlib
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -167,6 +169,7 @@ def test_create_tax_invoice_posts_jm0_and_stores_line_allocations():
             receipt_ids=[rid],
             actor="tester",
             line_allocations=[{"receipt_id": rid, "line_no": 10, "qty": 4}],
+            accept_variance=True,
         )
 
     assert out["parts9"]["jourmode"] == "0"
@@ -218,6 +221,202 @@ def test_tax_qty_overflow_refused():
                 line_allocations=[{"receipt_id": rid, "line_no": 10, "qty": 9}],
             )
     assert ei.value.code == "tax_qty_overflow"
+
+
+def _kcy_receipt(rid, billno, net, lines):
+    return {
+        "receipt_id": rid,
+        "status": "confirmed",
+        "doc_type": "delivery_note",
+        "vendor_acctno": "7KCY",
+        "vendor_name": "KCY",
+        "pimas_billno": billno,
+        "vendor_billno": billno,
+        "receive_date": "2026-10-26",
+        "net": net,
+        "lines": [
+            {
+                "line_no": (i + 1) * 10,
+                "bcode": bcode,
+                "received_qty": qty,
+                "qty": qty,
+                "cost": round(amount / qty, 4),
+                "unit_cost_4dp": round(amount / qty, 4),
+                "amount": amount,
+                "status": "ok",
+            }
+            for i, (bcode, qty, amount) in enumerate(lines)
+        ],
+    }
+
+
+@pytest.fixture
+def kcy(monkeypatch):
+    """Two open 7KCY delivery notes on in-memory overlay; the PARTS9 post is only recorded."""
+    from src.hq_receive import doctax
+    from src.hq_receive.writers import tax_invoice_pimas
+
+    receipts = {
+        "r1": _kcy_receipt("r1", "GR26100351", 3060.0, [("A1", 2, 1859.81), ("A2", 1, 1000.0)]),
+        "r2": _kcy_receipt("r2", "GR26100429", 13100.0, [("B1", 4, 12243.0)]),
+    }
+    posted: list[dict] = []
+
+    def fake_post(plan, *, operator):
+        posted.append(plan)
+        return {"status": "posted", "pimas_billno": plan["tax_inv_no"], "jourmode": "0"}
+
+    monkeypatch.setattr(doctax.db_v2, "_use_memory", lambda: True)
+    monkeypatch.setattr(doctax.db_v2, "_MEMORY_TAX_DOCS", {})
+    monkeypatch.setattr(doctax.db_v2, "_MEMORY_TAX_ALLOC", [])
+    monkeypatch.setattr(doctax.db_v2, "_MEMORY_FOLLOWUPS", {})
+    monkeypatch.setattr(
+        doctax.db, "get_receipts_batch",
+        lambda ids, **kw: {i: receipts[i] for i in ids if i in receipts},
+    )
+    monkeypatch.setattr(doctax.db, "list_history", lambda **kw: list(receipts.values()))
+    monkeypatch.setattr(tax_invoice_pimas, "post_tax_invoice_jm0", fake_post)
+
+    def create(allocs, net, **kw):
+        vat = round(net - net / 1.07, 2)
+        return doctax.create_tax_invoice(**{
+            "vendor_acctno": "7KCY",
+            "tax_inv_no": "KF26110029",
+            "tax_inv_date": "2026-11-30",
+            "received_date": "2026-12-28",
+            "doc_base": round(net - vat, 2),
+            "doc_vat": vat,
+            "doc_net": net,
+            "receipt_ids": list(dict.fromkeys(a[0] for a in allocs)),
+            "line_allocations": [{"receipt_id": r, "line_no": n, "qty": q} for r, n, q in allocs],
+            **kw,
+        })
+
+    return SimpleNamespace(doctax=doctax, receipts=receipts, posted=posted, create=create)
+
+
+ALL_KCY = [("r1", 10, 2), ("r1", 20, 1), ("r2", 10, 4)]
+
+
+def test_one_tax_invoice_closes_many_delivery_notes(kcy):
+    out = kcy.create(ALL_KCY, 16160.0)
+
+    assert len(kcy.posted) == 1  # one invoice = one PARTS9 document
+    plan = kcy.posted[0]
+    assert plan["source_gr_billnos"] == ["GR26100351", "GR26100429"]
+    assert [ln["bcode"] for ln in plan["lines"]] == ["A1", "A2", "B1"]
+    assert (plan["beforetax"], plan["tax"], plan["aftertax"]) == (15102.8, 1057.2, 16160.0)
+    assert out["variance"] is False and out["matched_net"] == 16160.0
+    assert {a["receipt_id"]: a["allocated_net"] for a in out["allocations"]} == {"r1": 3060.0, "r2": 13100.0}
+    # Balances are inc-VAT, so fully matched DOs leave the queue (no 7% left over).
+    assert kcy.doctax.open_do_payload(vendor_acctno="7KCY")["do_receipts"] == []
+    assert kcy.doctax.db_v2.list_follow_ups() == []
+
+
+def test_partial_qty_then_rest_closes_exactly(kcy):
+    first = kcy.create([("r2", 10, 3)], 9825.0)
+    assert first["variance"] is False and first["matched_net"] == 9825.0
+    row = next(d for d in kcy.doctax.open_do_payload(vendor_acctno="7KCY")["do_receipts"]
+               if d["receipt_id"] == "r2")
+    assert row["remaining_net"] == 3275.0 and row["lines"][0]["remaining_qty"] == 1
+    kcy.create([("r2", 10, 1)], 3275.0, tax_inv_no="KF2")
+    assert [d["receipt_id"] for d in kcy.doctax.open_do_payload(vendor_acctno="7KCY")["do_receipts"]] == ["r1"]
+
+
+def test_amount_mismatch_is_refused_before_any_write(kcy):
+    with pytest.raises(HqReceiveError) as ei:
+        kcy.create(ALL_KCY, 151020.28)
+    assert ei.value.code == "tax_amount_mismatch"
+    assert ei.value.extra["matched_net"] == 16160.0
+    assert kcy.posted == [] and kcy.doctax.db_v2.list_tax_invoice_docs() == []
+
+    out = kcy.create(ALL_KCY, 151020.28, accept_variance=True)
+    assert out["variance"] is True
+    assert kcy.posted[0]["aftertax"] == 151020.28
+    assert [f["kind"] for f in kcy.doctax.db_v2.list_follow_ups()] == ["amount_variance"]
+
+
+@pytest.mark.parametrize(
+    "change, allocs, kw, code",
+    [
+        ({}, [("r2", 10, 3), ("r2", 10, 3)], {}, "tax_qty_overflow"),
+        ({}, [("r2", 10, 4)], {"receipt_ids": ["r1", "r2"]}, "tax_receipt_no_qty"),
+        ({}, ALL_KCY, {"doc_vat": 1.0}, "tax_doc_total"),
+        ({"vendor_acctno": "7SKW"}, ALL_KCY, {}, "tax_vendor_mismatch"),
+        ({"doc_type": "tax_invoice"}, ALL_KCY, {}, "not_open_delivery_note"),
+        ({"status": "editing"}, ALL_KCY, {}, "not_open_delivery_note"),
+    ],
+)
+def test_bad_multi_match_refused(kcy, change, allocs, kw, code):
+    kcy.receipts["r2"].update(change)
+    with pytest.raises(HqReceiveError) as ei:
+        kcy.create(allocs, 16160.0, **kw)
+    assert ei.value.code == code
+    assert kcy.posted == []
+
+
+def test_held_line_is_not_matchable(kcy):
+    kcy.receipts["r2"]["lines"][0]["status"] = "hold"
+    with pytest.raises(HqReceiveError) as ei:
+        kcy.create(ALL_KCY, 16160.0)
+    assert ei.value.code == "tax_line"
+
+
+def _post_with_fake_parts9(monkeypatch, vat_sources):
+    from src.hq_receive.writers import tax_invoice_pimas as w
+
+    sql_log: list[tuple[str, dict]] = []
+
+    class Conn:
+        def execute(self, stmt, params=None):
+            sql = str(stmt)
+            sql_log.append((sql, params or {}))
+            rows = [{"BILLNO": b} for b in vat_sources] if "BILLNO)) IN" in sql else []
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows, first=lambda: None))
+
+    class Engine:
+        def begin(self):
+            return contextlib.nullcontext(Conn())
+
+    monkeypatch.setattr(w, "get_hq_receive_settings", lambda: SimpleNamespace(write_enabled=True))
+    monkeypatch.setattr(w, "writer_engine_for_branch", lambda _b: Engine())
+    monkeypatch.setattr(w, "_fetch_icmas_row", lambda _c, bcode: {"BCODE": bcode, "UI1": "ชิ้น"})
+    monkeypatch.setattr(w, "stamp_icmas_isvat_after_tax_match", lambda *a, **k: True)
+    plan = w.plan_tax_invoice_jm0(
+        vendor_acctno="7KCY", vendor_name="KCY", tax_inv_no="KF26110029", tax_inv_date="2026-11-30",
+        doc_base=15102.8, doc_vat=1057.2, doc_net=16160.0, source_gr_billno="GR26100351",
+        source_gr_billnos=["GR26100351", "GR26100429"],
+        lines=[{"bcode": "A1", "qty": 2, "price": 10, "amount": 20}],
+    )
+    return sql_log, lambda: w.post_tax_invoice_jm0(plan, operator="tester")
+
+
+def test_writer_refuses_source_bill_that_already_claims_vat(monkeypatch):
+    sql_log, post = _post_with_fake_parts9(monkeypatch, ["GR26100429"])
+    with pytest.raises(HqReceiveError) as ei:
+        post()
+    assert ei.value.code == "source_has_vat" and "GR26100429" in ei.value.message
+    assert not any("INSERT" in sql for sql, _ in sql_log)
+
+
+def test_writer_posts_multi_gr_without_stock_or_ap(monkeypatch):
+    sql_log, post = _post_with_fake_parts9(monkeypatch, [])
+    assert post()["status"] == "posted"
+    checked = next(p for sql, p in sql_log if "BILLNO)) IN" in sql)
+    assert checked["bns"] == ["GR26100351", "GR26100429"]
+    header_sql, header = next((s, p) for s, p in sql_log if "INSERT INTO dbo.PIMAS" in s)
+    assert header["jourmode"] == "0" and header["aftertax"] == 16160.0
+    assert header["remarks"] == "JM0 GR GR26100351 +1"
+    assert "'Y', 'N', 0, 0, 0," in header_sql  # PAID=Y, DUEAMT=0
+    assert not any("QTYOH2" in sql or "ICLOW" in sql for sql, _ in sql_log)
+
+
+def test_ui_matches_many_delivery_notes():
+    from src.hq_receive.ui import _HTML
+
+    assert "wireTaxMatchPanel" in _HTML
+    assert "accept_variance" in _HTML
+    assert "receipt_ids: [rid]" not in _HTML
 
 
 def test_docs_mention_gr_jm0_contract():

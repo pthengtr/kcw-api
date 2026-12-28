@@ -44,7 +44,11 @@ and VAT doc `IN6911046` (JOURMODE=0). Working bug case: 7SKW `GRDS6912/149` / KB
 
 - Open qty (per line) = GR received − Σ JM0 allocated qty − Non-VAT settled.
 - One GR → many JM0 over time; many GR → one JM0.
-- Cap: allocate ≤ remaining; over-invoice → `amount_variance` follow-up.
+- UI: รอจัดการ → ใบกำกับภาษี → จัดการ lists every open DO of the same vendor; tick many, edit qty per line, key the invoice total once.
+- Cap: allocate ≤ remaining (per line, summed over the request). All DOs must be confirmed `delivery_note` of one vendor.
+- `allocated_net` is the DO balance covered (inc-VAT), not the invoice total. Matching every open qty closes the DO.
+- Amount check: invoice total vs matched DO value. More than 1 baht apart → refused (`tax_amount_mismatch`) unless `accept_variance`; an accepted difference opens an `amount_variance` follow-up.
+- Refused (`source_has_vat`) when a source bill is still `JOURMODE=1` or carries `TAX` — JM0 would claim VAT twice.
 
 ## 4. VAT BI / pay-notes
 
