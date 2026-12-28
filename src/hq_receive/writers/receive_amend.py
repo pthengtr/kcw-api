@@ -28,6 +28,9 @@ PO consumption are untouched when only the vendor bill number changes:
   cost only while this bill is still the one that set ``COSTLAST``. When cost
   moves, ``ICMAS.VENDOR`` is set to this bill's account (same last-purchase
   rule as confirm).
+- When the creditor changes, ``ICMAS.VENDOR`` and the product's รอสั่งซื้อ rows move
+  from the old account to the new one, only while this bill is the latest stock
+  purchase and the product still points at the old account. Ordered POs stay put.
 - ``ICMAS.ISVAT`` follows the amended bill only while this bill is still the
   latest stock purchase. A delivery-note GR leaves the product flag until the
   tax invoice match.
@@ -666,6 +669,54 @@ def _reverse_iclow(conn, *, iclow_id: int, consumed: float, billno: str) -> None
         raise HqReceiveError("iclow_conflict", f"คืนยอดค้างรับ ICLOW {iclow_id} ไม่สำเร็จ")
 
 
+def _move_product_vendor(
+    conn, *, bcode: str, billno: str, old_acct: str, new_acct: str
+) -> dict[str, Any]:
+    """Follow a corrected creditor into ``ICMAS.VENDOR`` and unordered ICLOW rows.
+
+    A later purchase, or a product already pointed at a third account, is left alone.
+    """
+    row = conn.execute(
+        text(
+            """
+            SELECT LTRIM(RTRIM(COALESCE(VENDOR,''))) AS VENDOR
+            FROM dbo.ICMAS WITH (UPDLOCK, ROWLOCK)
+            WHERE LTRIM(RTRIM(BCODE)) = :bcode
+            """
+        ),
+        {"bcode": bcode},
+    ).mappings().first()
+    current = str((row or {}).get("VENDOR") or "").strip()
+    out = {"bcode": bcode, "old_vendor": current, "new_vendor": current, "waiting_rows": 0}
+    if current.upper() not in {old_acct.upper(), new_acct.upper()}:
+        return out
+    latest = latest_stock_purchase(conn, bcode) or {}
+    if str(latest.get("latest_billno") or "").strip().upper() != billno.upper():
+        return out
+    if current.upper() != new_acct.upper():
+        conn.execute(
+            text("UPDATE dbo.ICMAS SET VENDOR = :vendor WHERE LTRIM(RTRIM(BCODE)) = :bcode"),
+            {"vendor": new_acct, "bcode": bcode},
+        )
+        out["new_vendor"] = new_acct
+    waiting = conn.execute(
+        text(
+            """
+            UPDATE dbo.ICLOW
+            SET VENDOR = :vendor
+            WHERE LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) = :bcode
+              AND LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(VENDOR,'')))) = :old_vendor
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(ORDERED,'')))) <> 'Y'
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(RECEIVED,'')))) <> 'Y'
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
+            """
+        ),
+        {"vendor": new_acct, "old_vendor": old_acct, "bcode": bcode},
+    )
+    out["waiting_rows"] = max(0, int(waiting.rowcount or 0))
+    return out
+
+
 # --------------------------------------------------------------------------
 # Live write
 # --------------------------------------------------------------------------
@@ -753,6 +804,7 @@ def amend_vendor_receive(
     warnings: list[str] = []
     applied_stock: list[dict[str, Any]] = []
     applied_cost: list[dict[str, Any]] = []
+    vendor_changes: list[dict[str, Any]] = []
     healed_pimas = False
     engine = writer_engine_for_branch("hq")
     try:
@@ -1143,7 +1195,8 @@ def amend_vendor_receive(
                         if costs.get("datelast") is not None:
                             sets.append("DATELAST = :datelast")
                             params["datelast"] = costs["datelast"]
-                        if vendor_acct:
+                        # A changed creditor is settled below, with its own guards.
+                        if vendor_acct and not (vendor_changed and bcode in old_stock):
                             sets.append("VENDOR = :vendor")
                             params["vendor"] = vendor_acct
                         applied_cost.append({"bcode": bcode, "old_cost": last, "new_cost": new_c})
@@ -1164,6 +1217,23 @@ def amend_vendor_receive(
                          "new_qty": new_stock.get(bcode, 0.0), "delta": delta,
                          "qtyoh2_before": qty_now, "qtyoh2_after": qty_new}
                     )
+
+            if vendor_changed:
+                for bcode in sorted(set(old_stock) & set(new_stock)):
+                    moved = _move_product_vendor(
+                        conn,
+                        bcode=bcode,
+                        billno=effective_billno,
+                        old_acct=old_acctno[:10],
+                        new_acct=new_acctno[:10],
+                    )
+                    if moved["new_vendor"] != moved["old_vendor"] or moved["waiting_rows"]:
+                        vendor_changes.append(moved)
+                    elif moved["new_vendor"].upper() != new_acctno[:10].upper():
+                        warnings.append(
+                            f"เจ้าหนี้ในแฟ้มสินค้า {bcode} คงเป็น {moved['old_vendor'] or '(ว่าง)'} "
+                            "— มีบิลซื้อใหม่กว่า หรือไม่ได้อ้างอิงเจ้าหนี้เดิมของบิลนี้"
+                        )
 
             # Product มีภาษี follows this bill only while it is still the latest stock purchase.
             # A delivery-note GR leaves the flag until a tax invoice has matched that GR.
@@ -1263,6 +1333,7 @@ def amend_vendor_receive(
         "stock_changes": applied_stock,
         "cost_changes": applied_cost or plan["cost_changes"],
         "po_changes": plan["po_changes"],
+        "vendor_changes": vendor_changes,
         "warnings": warnings,
         "lines": new_lines,
     }
