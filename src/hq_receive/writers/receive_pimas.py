@@ -204,7 +204,9 @@ def latest_stock_purchase(conn, bcode: str) -> dict[str, Any] | None:
             """
             SELECT TOP 1
                    LTRIM(RTRIM(m.BILLNO)) AS latest_billno,
-                   LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(m.JOURMODE, '')))) AS jourmode
+                   LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(m.JOURMODE, '')))) AS jourmode,
+                   LTRIM(RTRIM(COALESCE(m.ACCTNO, ''))) AS acctno,
+                   m.BILLDATE AS billdate
             FROM dbo.PIDET d
             INNER JOIN dbo.PIMAS m
               ON LTRIM(RTRIM(m.BILLNO)) = LTRIM(RTRIM(d.BILLNO))
@@ -223,6 +225,43 @@ def latest_stock_purchase(conn, bcode: str) -> dict[str, Any] | None:
         {"bcode": bcode, "bt": BILLTYPE},
     ).mappings().first()
     return dict(row) if row else None
+
+
+def kept_product_vendor(conn, bcode: str, *, billdate: datetime) -> str | None:
+    """Creditor this bill must leave on the product, or ``None`` when it may set its own.
+
+    Call before the bill's own PIDET rows are written. The product keeps its creditor when:
+    - a purchase dated after this bill exists, or
+    - this bill is keyed after its date and the product is not on the creditor of the
+      purchase before it. PARTS9 logs no creditor edits, so that is read as a deliberate one.
+    """
+    prior = latest_stock_purchase(conn, bcode)
+    if not prior:
+        return None
+    row = conn.execute(
+        text(
+            """
+            SELECT LTRIM(RTRIM(COALESCE(VENDOR,''))) AS VENDOR
+            FROM dbo.ICMAS WITH (UPDLOCK, ROWLOCK)
+            WHERE LTRIM(RTRIM(BCODE)) = :bcode
+            """
+        ),
+        {"bcode": bcode},
+    ).mappings().first()
+    current = str((row or {}).get("VENDOR") or "").strip()
+    prior_date = prior.get("billdate")
+    if prior_date and prior_date.date() > billdate.date():
+        return current
+    prior_acct = str(prior.get("acctno") or "").strip()[:10]
+    changed = bool(current) and current.upper() != prior_acct.upper()
+    return current if changed and billdate.date() < datetime.now().date() else None
+
+
+def kept_vendor_warning(bcode: str, vendor: str) -> str:
+    return (
+        f"เจ้าหนี้ในแฟ้มสินค้า {bcode} คงเป็น {vendor or '(ว่าง)'} "
+        "— มีบิลซื้อใหม่กว่า หรือแฟ้มถูกเปลี่ยนเจ้าหนี้ไว้แล้ว"
+    )
 
 
 def gr_bill_tax_matched(conn, gr_billno: str, bcode: str) -> bool:
@@ -785,7 +824,8 @@ def post_vendor_receive(
                 """
             )
             # COSTLAST / COSTNET / COSTSET1 / DATELAST = last-purchase cost stamp
-            # (native Kacc9 parity); VENDOR = last purchase creditor (AP acctno).
+            # (native Kacc9 parity); VENDOR = last purchase creditor (AP acctno), NULL
+            # keeps the product's own when ``kept_product_vendor`` says so.
             qtyoh2_update = text(
                 """
                 UPDATE dbo.ICMAS
@@ -794,14 +834,14 @@ def post_vendor_receive(
                     COSTNET = :costnet,
                     COSTSET1 = :costset1,
                     DATELAST = :datelast,
-                    VENDOR = :vendor
+                    VENDOR = COALESCE(:vendor, VENDOR)
                 WHERE LTRIM(RTRIM(BCODE)) = :bcode
                 """
             )
             qtyoh2_update_costlast_only = text(
                 """
                 UPDATE dbo.ICMAS
-                SET QTYOH2 = :qty, COSTLAST = :cost, VENDOR = :vendor
+                SET QTYOH2 = :qty, COSTLAST = :cost, VENDOR = COALESCE(:vendor, VENDOR)
                 WHERE LTRIM(RTRIM(BCODE)) = :bcode
                 """
             )
@@ -812,6 +852,15 @@ def post_vendor_receive(
                 or ("non_vat" if not is_vat_bill else "inclusive")
             ).lower()
             cost_lines = cost_line_by_bcode(plan["lines"])
+            kept_vendors = {
+                b: kept_product_vendor(conn, b, billdate=billdate)
+                for b in dict.fromkeys(str(ln.get("bcode") or "").strip() for ln in plan["lines"])
+            }
+            warnings = [
+                kept_vendor_warning(b, v)
+                for b, v in kept_vendors.items()
+                if v is not None and v.upper() != str(vendor_acct or "").upper()
+            ]
             for i, line in enumerate(plan["lines"], start=1):
                 bcode = str(line.get("bcode") or "").strip()
                 qty, cost, amount = _money(line)
@@ -848,8 +897,9 @@ def post_vendor_receive(
                     },
                 )
                 new_qty = float(product.get("QTYOH2") or 0) + stock_qty
+                product_vendor = vendor_acct if kept_vendors[bcode] is None else None
                 # Cost stamp: COSTLAST + COSTNET + COSTSET1 + DATELAST (never 0).
-                # VENDOR tracks the same last-purchase bill's creditor.
+                # VENDOR tracks the last-purchase bill's creditor.
                 # Free / promo line of an item also bought at full price: stock only.
                 bill_unit = resolve_bill_unit_price(working)
                 costs = (
@@ -874,7 +924,7 @@ def post_vendor_receive(
                                 "costnet": costs["costnet"],
                                 "costset1": costs["costset1"],
                                 "datelast": costs["datelast"],
-                                "vendor": vendor_acct,
+                                "vendor": product_vendor,
                             },
                         )
                     else:
@@ -882,11 +932,11 @@ def post_vendor_receive(
                             text(
                                 """
                                 UPDATE dbo.ICMAS
-                                SET QTYOH2 = :qty, VENDOR = :vendor
+                                SET QTYOH2 = :qty, VENDOR = COALESCE(:vendor, VENDOR)
                                 WHERE LTRIM(RTRIM(BCODE)) = :bcode
                                 """
                             ),
-                            {"qty": new_qty, "bcode": bcode, "vendor": vendor_acct},
+                            {"qty": new_qty, "bcode": bcode, "vendor": product_vendor},
                         )
                 except Exception:
                     # Older KSS builds may lack COSTNET/COSTSET1/DATELAST grants;
@@ -899,7 +949,7 @@ def post_vendor_receive(
                                     "qty": new_qty,
                                     "bcode": bcode,
                                     "cost": costs["costlast"],
-                                    "vendor": vendor_acct,
+                                    "vendor": product_vendor,
                                 },
                             )
                         else:
@@ -909,13 +959,13 @@ def post_vendor_receive(
                             fallback = text(
                                 """
                                 UPDATE dbo.ICMAS
-                                SET QTYOH2 = :qty, VENDOR = :vendor
+                                SET QTYOH2 = :qty, VENDOR = COALESCE(:vendor, VENDOR)
                                 WHERE LTRIM(RTRIM(BCODE)) = :bcode
                                 """
                             )
                             conn.execute(
                                 fallback,
-                                {"qty": new_qty, "bcode": bcode, "vendor": vendor_acct},
+                                {"qty": new_qty, "bcode": bcode, "vendor": product_vendor},
                             )
                         except Exception:
                             try:
@@ -975,4 +1025,5 @@ def post_vendor_receive(
         "beforetax": before,
         "tax": tax,
         "aftertax": after,
+        "warnings": warnings,
     }

@@ -1083,6 +1083,42 @@ def test_amend_stamps_product_isvat_when_this_bill_is_latest(memory, monkeypatch
     assert conn.icmas["B2"]["ISVAT"] == "Y"
 
 
+def test_amend_cost_edit_never_restamps_the_product_creditor(memory, monkeypatch):
+    """A price edit on an old bill used to pull the product back to that bill's creditor."""
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    conn = _conn_for(old)
+    conn.icmas["A1"]["VENDOR"] = "OTHER"
+    _wire_writer(monkeypatch, conn)
+    receive_amend.amend_vendor_receive(old, _new_receipt(old, line_total=250.0), operator="tester")
+    cost_updates = conn.sql("COSTLAST = :cost")
+    assert cost_updates and not any("VENDOR" in sql for sql, _ in cost_updates)
+    assert conn.icmas["A1"]["VENDOR"] == "OTHER"
+
+
+@pytest.mark.parametrize("kept, vendor", [(None, "V1"), ("LATER", "LATER")])
+def test_amend_added_product_follows_the_confirm_creditor_rule(memory, monkeypatch, kept, vendor):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    conn = _conn_for(old)
+    conn.icmas["C3"]["VENDOR"] = "LATER"
+    _wire_writer(monkeypatch, conn)
+    asked = []
+
+    def keep(_conn, bcode, *, billdate):
+        assert not conn.sql("UPDATE dbo.PIDET")  # read before this bill's own rows change
+        asked.append((bcode, f"{billdate:%Y-%m-%d}"))
+        return kept
+
+    monkeypatch.setattr(receive_amend, "kept_product_vendor", keep)
+    added = {"bcode": "C3", "descr": "gamma", "ui": "pc", "bill_qty": 1, "received_qty": 1,
+             "entry_mode": "total", "line_total": 107.0}
+    out = receive_amend.amend_vendor_receive(old, _new_receipt(old, lines_patch=[added]), operator="t")
+    assert asked == [("C3", "2026-12-01")]
+    assert conn.icmas["C3"]["VENDOR"] == vendor
+    assert any("เจ้าหนี้ในแฟ้มสินค้า C3 คงเป็น LATER" in w for w in out["warnings"]) is (kept is not None)
+
+
 def test_amend_cost_only_follows_when_bill_set_costlast(memory, monkeypatch):
     _enabled(monkeypatch)
     old = _confirmed(memory)
@@ -1095,16 +1131,6 @@ def test_amend_cost_only_follows_when_bill_set_costlast(memory, monkeypatch):
     assert not [x for x in conn.sql("UPDATE dbo.ICMAS SET") if "COSTLAST" in x[0]]
     assert not [x for x in conn.sql("UPDATE dbo.ICMAS SET") if "VENDOR" in x[0]]
     assert conn.icmas["A1"]["VENDOR"] == "OTHER"
-
-    conn2 = _conn_for(old)
-    conn2.icmas["A1"]["VENDOR"] = "OTHER"
-    _wire_writer(monkeypatch, conn2)
-    receive_amend.amend_vendor_receive(old, _new_receipt(old, line_total=250.0), operator="tester")
-    cost_updates = [x for x in conn2.sql("UPDATE dbo.ICMAS SET") if "COSTLAST" in x[0]]
-    assert cost_updates
-    assert all("VENDOR" in sql for sql, _ in cost_updates)
-    assert all(p.get("vendor") == "V1" for _, p in cost_updates)
-    assert conn2.icmas["A1"]["VENDOR"] == "V1"
 
 
 def test_amend_replaces_line_without_delete(memory, monkeypatch):
