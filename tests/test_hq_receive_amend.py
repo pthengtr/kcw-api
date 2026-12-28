@@ -292,6 +292,64 @@ def test_amend_vendor_only_updates_pimas_acctno(memory, monkeypatch):
     assert all(params.get("acctno") == "7TYI2" for _, params in pidet_updates)
 
 
+def _waiting(iclow_id, bcode, vendor, **over):
+    return {"ID": iclow_id, "BCODE": bcode, "VENDOR": vendor, "QTY": 1.0, "ORDERED": "N",
+            "RECEIVED": "N", "CANCELED": "N", "RCVDNO": "", **over}
+
+
+def _amend_creditor(memory, monkeypatch, *, vendor="V1", newer=None, rows=(), **line_over):
+    """Move the bill V1→V2 with A1's product file on ``vendor``."""
+    _enabled(monkeypatch)
+    old = _confirmed(memory)
+    conn = _conn_for(old)
+    conn.icmas["A1"]["VENDOR"] = vendor
+    conn.icmas["B2"]["VENDOR"] = "V1"
+    conn.newer_bill = newer or {}
+    conn.iclow.update({r["ID"]: r for r in rows})
+    _wire_writer(monkeypatch, conn)
+    new = {**_new_receipt(old, **line_over), "vendor_acctno": "V2", "vendor_name": "Vendor V2"}
+    return conn, receive_amend.amend_vendor_receive(old, new, operator="t")
+
+
+def test_creditor_change_moves_product_file_and_waiting_rows_only(memory, monkeypatch):
+    conn, out = _amend_creditor(memory, monkeypatch, rows=[
+        _waiting(90, "A1", "V1"),
+        _waiting(91, "A1", "V1", ORDERED="Y"),
+        _waiting(92, "A1", "V3"),
+        _waiting(93, "C3", "V1"),
+    ])
+    assert [conn.icmas[b]["VENDOR"] for b in ("A1", "B2")] == ["V2", "V2"]
+    assert {i: conn.iclow[i]["VENDOR"] for i in (90, 91, 92, 93)} == {
+        90: "V2", 91: "V1", 92: "V3", 93: "V1"
+    }
+    assert out["vendor_changes"] == [
+        {"bcode": "A1", "old_vendor": "V1", "new_vendor": "V2", "waiting_rows": 1},
+        {"bcode": "B2", "old_vendor": "V1", "new_vendor": "V2", "waiting_rows": 0},
+    ]
+    assert out["stock_changes"] == [] and out["po_changes"] == [] and out["warnings"] == []
+
+
+@pytest.mark.parametrize("line_over", [{}, {"line_total": 250.0}])
+@pytest.mark.parametrize("case", [{"vendor": "V9"}, {"newer": {"A1": "INV-LATER"}}])
+def test_creditor_change_keeps_later_or_deliberate_vendor(memory, monkeypatch, case, line_over):
+    """Also when the same edit moves the cost, which used to stamp VENDOR by itself."""
+    conn, out = _amend_creditor(
+        memory, monkeypatch, rows=[_waiting(90, "A1", "V1")], **case, **line_over
+    )
+    assert conn.icmas["A1"]["VENDOR"] == case.get("vendor", "V1")
+    assert conn.iclow[90]["VENDOR"] == "V1"
+    assert conn.icmas["B2"]["VENDOR"] == "V2"
+    assert [c["bcode"] for c in out["vendor_changes"]] == ["B2"]
+    assert any("เจ้าหนี้ในแฟ้มสินค้า A1" in w for w in out["warnings"])
+
+
+def test_creditor_change_fixes_waiting_row_when_product_already_corrected(memory, monkeypatch):
+    conn, out = _amend_creditor(memory, monkeypatch, vendor="V2", rows=[_waiting(90, "A1", "V1")])
+    assert conn.icmas["A1"]["VENDOR"] == "V2"
+    assert conn.iclow[90]["VENDOR"] == "V2"
+    assert out["vendor_changes"][0]["waiting_rows"] == 1
+
+
 def test_amend_heals_stale_bn_after_parts9_vendor_rename(memory, monkeypatch):
     """Ticket 7SRI / KBN691200310: overlay pimas_billno still BN* after PARTS9 → vendor.
 
@@ -687,6 +745,16 @@ class FakeConn:
         self.log.append((sql, params))
         if "dbo.ICLOW" in sql and "iclow_id" in params:
             return self._iclow(sql, params)
+        if "UPDATE dbo.ICLOW" in sql and "SET VENDOR" in sql:
+            assert all(f"COALESCE({c},'')))) <> 'Y'" in sql for c in ("ORDERED", "RECEIVED", "CANCELED"))
+            hit = [
+                r for r in self.iclow.values()
+                if r.get("BCODE") == params["bcode"] and r.get("VENDOR") == params["old_vendor"]
+                and "Y" not in (r.get("ORDERED"), r["RECEIVED"], r["CANCELED"])
+            ]
+            for row in hit:
+                row["VENDOR"] = params["vendor"]
+            return _Res([], rowcount=len(hit))
         if "UPDATE dbo.ICLOW" in sql and "SET RCVDNO" in sql:
             old_rcvd = params.get("old_rcvd")
             new_rcvd = params.get("new_rcvd")
@@ -714,7 +782,7 @@ class FakeConn:
             if params.get("a") and str(self.pimas.get("ACCTNO") or "").strip() != params["a"]:
                 return _Res([])
             return _Res([self.pimas])
-        if "FROM dbo.PIDET" in sql:
+        if "FROM dbo.PIDET" in sql and "latest_billno" not in sql:
             want = str(params.get("bn") or "").strip()
             if want and want != str(self.pimas.get("BILLNO") or "").strip():
                 return _Res([])
@@ -743,7 +811,8 @@ class FakeConn:
             if not active:
                 return _Res([])
             return _Res([{
-                "latest_billno": str(self.pimas.get("BILLNO") or "").strip(),
+                "latest_billno": getattr(self, "newer_bill", {}).get(bcode)
+                or str(self.pimas.get("BILLNO") or "").strip(),
                 "jourmode": str(self.pimas.get("JOURMODE") or "1"),
             }])
         if "jm0_billno" in sql:

@@ -1321,6 +1321,7 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
             "stock_changes": result.get("stock_changes"),
             "cost_changes": result.get("cost_changes"),
             "po_changes": result.get("po_changes"),
+            "vendor_changes": result.get("vendor_changes"),
             "sticker_changes": sticker_changes,
             "warnings": result.get("warnings"),
             "old_pimas_billno": old_pimas if identity_changed else None,
@@ -1378,6 +1379,12 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
         warnings.append(
             f"PO {c.get('po_docno') or ''} {c.get('bcode')}: ตัดค้างรับ "
             f"{float(c.get('old_qty') or 0):,.2f} → {float(c.get('new_qty') or 0):,.2f}"
+        )
+    for c in result.get("vendor_changes") or []:
+        waiting = int(c.get("waiting_rows") or 0)
+        warnings.append(
+            f"เจ้าหนี้ในแฟ้มสินค้า {c.get('bcode')} เป็น {c.get('new_vendor')}"
+            + (f" (รวมรายการรอสั่งซื้อ {waiting} แถว)" if waiting else "")
         )
     if audit["sticker_increase"]:
         warnings.append("จำนวนรับเพิ่มขึ้น — พิมพ์บาร์โค้ดเพิ่มสำหรับส่วนที่เพิ่ม")
