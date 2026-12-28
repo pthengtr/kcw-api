@@ -212,7 +212,7 @@ def list_cash_buy_bills(
 _CASH_BUY_HISTORY_PAGE_SIZES = (25, 50, 100)
 
 
-def _parse_iso_date(raw: str | None) -> date | None:
+def parse_iso_date(raw: str | None) -> date | None:
     text = (raw or "").strip()[:10]
     if not text:
         return None
@@ -220,6 +220,20 @@ def _parse_iso_date(raw: str | None) -> date | None:
         return date.fromisoformat(text)
     except ValueError:
         return None
+
+
+def _bill_keys_sql(
+    keys: list[tuple[str, str]], prefix: str, params: dict[str, Any]
+) -> str:
+    """Predicate matching ``(ACCTNO, BILLNO)`` keys; adds its values to ``params``."""
+    parts = []
+    for n, (acct, billno) in enumerate(keys):
+        parts.append(
+            f"(LTRIM(RTRIM(i.ACCTNO)) = :{prefix}a{n} AND LTRIM(RTRIM(i.BILLNO)) = :{prefix}b{n})"
+        )
+        params[f"{prefix}a{n}"] = acct
+        params[f"{prefix}b{n}"] = billno
+    return f"({' OR '.join(parts)})"
 
 
 def list_cash_buy_history(
@@ -230,15 +244,20 @@ def list_cash_buy_history(
     date_to: str | None = None,
     page: int = 1,
     page_size: int = 25,
+    missed: list[tuple[str, str]] | None = None,
+    extra: list[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Paid cash / COD purchase bills (PARTS9 + new-system), paginated.
 
     Includes bills with PAID='Y' and/or VOUCNO2 set — even when there is no
     payment voucher — so staff can find PARTS9-settled COD history.
+
+    The date range reads ``PIMAS.BILLDATE``; ``missed`` / ``extra`` bill keys from
+    ``db.cash_bill_date_shifts`` correct it to the supplier's bill date.
     """
     needle = (q or "").strip()
-    d_from = _parse_iso_date(date_from)
-    d_to = _parse_iso_date(date_to)
+    d_from = parse_iso_date(date_from)
+    d_to = parse_iso_date(date_to)
     size = int(page_size or 25)
     if size not in _CASH_BUY_HISTORY_PAGE_SIZES:
         size = 25
@@ -267,12 +286,20 @@ def list_cash_buy_history(
             """
         )
         params["pat"] = f"%{needle}%"
+    in_range: list[str] = []
     if d_from is not None:
-        clauses.append("AND CAST(i.BILLDATE AS date) >= :d_from")
+        in_range.append("CAST(i.BILLDATE AS date) >= :d_from")
         params["d_from"] = d_from
     if d_to is not None:
-        clauses.append("AND CAST(i.BILLDATE AS date) <= :d_to")
+        in_range.append("CAST(i.BILLDATE AS date) <= :d_to")
         params["d_to"] = d_to
+    if in_range:
+        date_clause = " AND ".join(in_range)
+        if extra:
+            date_clause += f" AND NOT {_bill_keys_sql(extra, 'x', params)}"
+        if missed:
+            date_clause = f"({date_clause}) OR {_bill_keys_sql(missed, 'm', params)}"
+        clauses.append(f"AND ({date_clause})")
     where = "\n          ".join(clauses)
     count_sql = text(
         f"""

@@ -163,7 +163,7 @@ Blocked once proof is attached, or if the voucher is `DONE`/`POSTED`.
 
 HQ goods receive posts like native Kacc9: **`PIMAS.BILLNO` = truncated supplier invoice**, `PIMAS.NOTENO` / `NOTEDATE` left null for pay-notes. Supabase keeps the KCW `BN…` id (`kcw_billno`) and the full invoice text (`vendor_billno`). Older BN* `BILLNO` rows may still exist from before that change.
 
-HQ receive writes the **goods receive date** to `PIMAS.BILLDATE`. The bill lists, note detail and printed note show the **supplier's bill date** instead, read from `hq_receive.receipts.vendor_bill_date` by vendor + `BILLNO` (display only; PARTS9 is not changed). Bills not received through HQ receive, or a failed lookup (logged), show `PIMAS.BILLDATE`. The จ่ายบิลซื้อสด lists still show and filter by `PIMAS.BILLDATE`.
+HQ receive writes the **goods receive date** to `PIMAS.BILLDATE`. The bill lists, note detail and printed note show the **supplier's bill date** instead, read from `hq_receive.receipts.vendor_bill_date` by vendor + `BILLNO` (display only; PARTS9 is not changed). Bills not received through HQ receive, or a failed lookup (logged), show `PIMAS.BILLDATE`. จ่ายบิลซื้อสด (รอจ่าย and ประวัติซื้อสด) follows the same rule, and the ประวัติซื้อสด date range filters by the date shown. History order stays by payment date.
 
 Pickable / stampable bills are therefore **not** limited to empty `NOTENO`. A bill is free when `PAID=N`, `VOUCNO2` empty, not canceled, and its current `NOTENO` is either blank **or** does not match a live (non-canceled) `PVMAS` row for that vendor. Creating a note stamps the pay-note label into `NOTENO` (and overwrites any leftover vendor-invoice value on legacy rows).
 

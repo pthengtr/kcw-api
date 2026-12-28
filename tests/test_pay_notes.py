@@ -2733,6 +2733,13 @@ class _ReceiptsClient:
         self._hit = [r for r in self._hit if r[col] in vals]
         return self
 
+    def order(self, _col):
+        return self
+
+    def range(self, start, end):
+        self._hit = self._hit[start : end + 1]
+        return self
+
     def execute(self):
         from types import SimpleNamespace
 
@@ -2740,8 +2747,10 @@ class _ReceiptsClient:
         return SimpleNamespace(data=self._hit)
 
 
-def _receipt(billno, day, *, acct="7CNH", status="confirmed"):
+def _receipt(billno, day, *, acct="7CNH", status="confirmed", received=None, pay="credit"):
     return {
+        "receive_date": received or day,
+        "pay_method": pay,
         "vendor_acctno": acct,
         "pimas_billno": billno,
         "vendor_bill_date": day,
@@ -2766,12 +2775,15 @@ def test_vendor_bill_dates_scopes_to_vendor_and_live_receipts():
             _receipt("CANCELED", "2026-12-01", status="canceled"),
         ]
     )
-    got = vendor_bill_dates(client, "7CNH", ["T-20261200014 ", "OTHER", "CANCELED", ""])
-    assert got == {"T-20261200014": "2026-12-04"}
+    wanted = ["T-20261200014 ", "OTHER", "CANCELED", ""]
+    got = vendor_bill_dates(client, [("7CNH", b) for b in wanted])
+    assert got == {("7CNH", "T-20261200014"): "2026-12-04"}
 
     client.queries = 0
     many = [f"X{i}" for i in range(250)] + ["T-20261200119"]
-    assert vendor_bill_dates(client, "7CNH", many) == {"T-20261200119": "2026-12-25"}
+    assert vendor_bill_dates(client, [("7CNH", b) for b in many]) == {
+        ("7CNH", "T-20261200119"): "2026-12-25"
+    }
     assert client.queries == 3
 
 
@@ -2855,3 +2867,141 @@ def test_api_bills_vendor_dates_keep_attached_first():
     # Lookup failure must not block the page.
     assert fallback.status_code == 200
     assert fallback.json() == rows
+
+
+_CASH_RECEIPTS = [
+    _receipt("D-1009", "2026-12-26", acct="7SSY", received="2026-12-28", pay="cash"),
+    _receipt("IV-309", "2026-12-03", acct="7NSTG", received="2026-12-04", pay="cash"),
+    _receipt("DO-465", "2026-12-12", acct="7WMW", pay="cash"),
+    _receipt("SAME", "2026-12-01", acct="7AAA", received="2026-12-04", pay="cash"),
+]
+
+
+def test_api_cash_buy_bills_show_vendor_bill_date():
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+
+    rows = [
+        {"BILLNO": "D-1009", "ACCTNO": "7SSY ", "BILLDATE": "2026-12-28", "AFTERTAX": 10.0},
+        {"BILLNO": "OLD", "ACCTNO": "7KT", "BILLDATE": "2026-12-27", "AFTERTAX": 20.0},
+        # Same bill number as 7AAA's receipt, other vendor: keeps PARTS9's date.
+        {"BILLNO": "SAME", "ACCTNO": "7KT", "BILLDATE": "2026-12-05", "AFTERTAX": 30.0},
+    ]
+    with (
+        patch("app.routers.pay_notes._require_api", return_value=(_pay_notes_ident(), None)),
+        patch("app.routers.pay_notes._settings", return_value=PayNotesSettings()),
+        patch("app.routers.pay_notes.list_cash_buy_bills", return_value=rows),
+        patch("app.routers.pay_notes.get_pay_notes_supabase_client") as get_client,
+    ):
+        from app.pay_notes_app import app
+
+        client = TestClient(app)
+        get_client.return_value = _ReceiptsClient(_CASH_RECEIPTS)
+        res = client.get("/pay-notes/api/cash-buy/bills")
+        get_client.side_effect = RuntimeError("supabase down")
+        fallback = client.get("/pay-notes/api/cash-buy/bills")
+    assert [(b["BILLNO"], b["BILLDATE"], b["AFTERTAX"]) for b in res.json()] == [
+        ("OLD", "2026-12-27", 20.0),
+        ("D-1009", "2026-12-26", 10.0),
+        ("SAME", "2026-12-05", 30.0),
+    ]
+    assert fallback.json() == rows
+
+
+def test_cash_bill_date_shifts_only_bills_crossing_the_range():
+    from datetime import date
+
+    from src.pay_notes.db import cash_bill_date_shifts
+
+    client = _ReceiptsClient(
+        [
+            *_CASH_RECEIPTS,
+            _receipt("CREDIT", "2026-12-26", received="2026-12-28"),
+            _receipt("CANCELED", "2026-12-26", received="2026-12-28", pay="cash", status="canceled"),
+        ]
+    )
+    day = date(2026, 12, 4)
+    assert cash_bill_date_shifts(client, day, day) == (
+        [],
+        [("7NSTG", "IV-309"), ("7AAA", "SAME")],
+    )
+    assert cash_bill_date_shifts(client, None, date(2026, 12, 27)) == ([("7SSY", "D-1009")], [])
+    # Both dates inside the range: nothing to correct. Reads past one batch.
+    assert cash_bill_date_shifts(client, date(2026, 12, 1), None, batch_size=2) == ([], [])
+
+
+def test_cash_buy_history_filters_by_the_bill_date_shown(monkeypatch):
+    """Runs the real history SQL on SQLite, which only lacks the paging syntax."""
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.pool import StaticPool
+
+    eng = create_engine(
+        "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
+    )
+
+    @event.listens_for(eng, "before_cursor_execute", retval=True)
+    def _to_sqlite(_conn, _cur, sql, params, _ctx, _many):
+        # The paging binds are positional (offset, limit), so keep their order.
+        sql = sql.replace("dbo.PIMAS", "PIMAS").replace("ISNULL(", "IFNULL(")
+        sql = sql.replace("CAST(i.BILLDATE AS date)", "i.BILLDATE")
+        sql = sql.replace("OFFSET ? ROWS FETCH NEXT ? ROWS ONLY", "LIMIT ?, ?")
+        return sql, params
+
+    with eng.begin() as conn:
+        conn.exec_driver_sql(
+            "CREATE TABLE PIMAS (BILLNO, BILLDATE, ACCTNO, ACCTNAME, AFTERTAX, PAID, NOTENO,"
+            " VOUCNO2, VOUCDATE2, BOOKNO, CASHED, CANCELED)"
+        )
+        for billno, acct, received, paid_on in [
+            ("D-1009", "7SSY", "2026-12-28", "2026-12-28"),
+            ("IV-309", "7NSTG", "2026-12-04", "2026-12-05"),
+            ("DO-465", "7WMW", "2026-12-12", "2026-12-12"),
+            ("LEGACY", "7KT", "2026-12-04", "2026-12-04"),
+        ]:
+            conn.exec_driver_sql(
+                "INSERT INTO PIMAS VALUES (?, ?, ?, 'V', 100, 'Y', '', '', ?, '2', 'N', 'N')",
+                (billno, received, acct, paid_on),
+            )
+    monkeypatch.setattr("src.pay_notes.parts9.get_site_engine", lambda *_a, **_k: eng)
+
+    with (
+        patch("app.routers.pay_notes._require_api", return_value=(_pay_notes_ident(), None)),
+        patch("app.routers.pay_notes._settings", return_value=PayNotesSettings()),
+        patch(
+            "app.routers.pay_notes.get_pay_notes_supabase_client",
+            return_value=_ReceiptsClient(_CASH_RECEIPTS),
+        ),
+        patch("app.routers.pay_notes.list_reminders", return_value=[]),
+        patch("app.routers.pay_notes.bpdet_pay_info_map", return_value={}),
+    ):
+        from app.pay_notes_app import app
+
+        client = TestClient(app)
+
+        def search(**params):
+            body = client.get("/pay-notes/api/cash-buy/history", params=params).json()
+            assert body["total"] == len(body["items"])
+            return [(b["BILLNO"], b["BILLDATE"], b["pay_date"]) for b in body["items"]]
+
+        ssy = ("D-1009", "2026-12-26", "2026-12-28")
+        nstg = ("IV-309", "2026-12-03", "2026-12-05")
+        wmw = ("DO-465", "2026-12-12", "2026-12-12")
+        legacy = ("LEGACY", "2026-12-04", "2026-12-04")
+        # Order stays by payment date, which is never changed.
+        assert search() == [ssy, wmw, nstg, legacy]
+        assert search(date_from="2026-12-26", date_to="2026-12-26") == [ssy]
+        assert search(date_from="2026-12-28") == []
+        assert search(date_from="2026-12-04", date_to="2026-12-04") == [legacy]
+        assert search(date_to="2026-12-03") == [nstg]
+        # The text search still applies to bills added by supplier date.
+        assert search(q="7KT", date_to="2026-12-26") == [legacy]
+
+        # Lookup down: filter and column both use PIMAS.BILLDATE.
+        with patch(
+            "app.routers.pay_notes.cash_bill_date_shifts", side_effect=RuntimeError("down")
+        ):
+            assert search(date_from="2026-12-28") == [("D-1009", "2026-12-28", "2026-12-28")]

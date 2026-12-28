@@ -16,6 +16,7 @@ from src.pay_notes.ai_vision import (
 )
 from src.pay_notes.config import get_pay_notes_settings
 from src.pay_notes.db import (
+    cash_bill_date_shifts,
     clear_other_default_banks,
     delete_reminder,
     get_pay_notes_supabase_client,
@@ -51,6 +52,7 @@ from src.pay_notes.parts9 import (
     list_pending_notes,
     list_pickable_bills,
     list_voucher_payments,
+    parse_iso_date,
     list_vouchered_notes,
     note_exists,
     open_unvouchered_note_exists,
@@ -463,30 +465,39 @@ def api_vendors(request: Request, q: str = ""):
     return rows
 
 
-def _with_vendor_bill_dates(
-    acctno: str, bills: list[dict[str, Any]], *, newest_first: bool = False
+def _show_vendor_bill_dates(
+    bills: list[dict[str, Any]], acctno: str = ""
 ) -> list[dict[str, Any]]:
-    """Show the supplier's bill date as BILLDATE, re-sorted by it. Display only.
+    """Show the supplier's bill date as BILLDATE, order unchanged. Display only.
 
+    ``acctno`` is the vendor of every bill; omit it to use each row's ACCTNO.
     Bills without a keyed supplier date keep ``PIMAS.BILLDATE``.
     """
     if not bills:
         return bills
+    keys = [
+        (str(acctno or b.get("ACCTNO") or "").strip(), str(b.get("BILLNO") or "").strip())
+        for b in bills
+    ]
     try:
-        dates = vendor_bill_dates(
-            get_pay_notes_supabase_client(),
-            acctno,
-            [str(b.get("BILLNO") or "") for b in bills],
-        )
+        dates = vendor_bill_dates(get_pay_notes_supabase_client(), keys)
     except Exception:
-        logger.exception("vendor bill dates unavailable for %s; showing PIMAS.BILLDATE", acctno)
+        logger.exception(
+            "vendor bill dates unavailable for %s; showing PIMAS.BILLDATE", acctno or "cash bills"
+        )
         return bills
     if not dates:
         return bills
-    out = [
-        {**b, "BILLDATE": dates.get(str(b.get("BILLNO") or "").strip()) or b.get("BILLDATE")}
-        for b in bills
-    ]
+    return [{**b, "BILLDATE": dates.get(k) or b.get("BILLDATE")} for k, b in zip(keys, bills)]
+
+
+def _with_vendor_bill_dates(
+    acctno: str, bills: list[dict[str, Any]], *, newest_first: bool = False
+) -> list[dict[str, Any]]:
+    """One vendor's bills with the supplier's bill date, re-sorted by it."""
+    out = _show_vendor_bill_dates(bills, acctno)
+    if out is bills:
+        return bills
     out.sort(
         key=lambda b: (str(b.get("BILLDATE") or ""), str(b.get("BILLNO") or "")),
         reverse=newest_first,
@@ -543,9 +554,16 @@ def api_cash_buy_bills(request: Request, acctno: str = ""):
     settings = _settings()
     acct = (acctno or "").strip() or None
     try:
-        return list_cash_buy_bills(settings.site, acctno=acct)
+        rows = list_cash_buy_bills(settings.site, acctno=acct)
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=502)
+    out = _show_vendor_bill_dates(rows)
+    if out is not rows:
+        # Same order as the SQL (date desc, vendor, bill desc), by the date shown.
+        out.sort(key=lambda b: str(b.get("BILLNO") or ""), reverse=True)
+        out.sort(key=lambda b: str(b.get("ACCTNO") or ""))
+        out.sort(key=lambda b: str(b.get("BILLDATE") or ""), reverse=True)
+    return out
 
 
 def _cash_buy_history_status(*, voucno: str, has_proof: bool) -> str:
@@ -571,6 +589,19 @@ def api_cash_buy_history(
     if err:
         return err
     settings = _settings()
+    client = get_pay_notes_supabase_client()
+    # Filter by the bill date shown. If that lookup fails, filter and show
+    # PIMAS.BILLDATE so the two still agree.
+    missed: list[tuple[str, str]] = []
+    extra: list[tuple[str, str]] = []
+    show_vendor_dates = True
+    d_from, d_to = parse_iso_date(date_from), parse_iso_date(date_to)
+    if d_from or d_to:
+        try:
+            missed, extra = cash_bill_date_shifts(client, d_from, d_to)
+        except Exception:
+            logger.exception("cash bill date shifts unavailable; filtering by PIMAS.BILLDATE")
+            show_vendor_dates = False
     try:
         board = list_cash_buy_history(
             settings.site,
@@ -579,12 +610,15 @@ def api_cash_buy_history(
             date_to=date_to or None,
             page=page,
             page_size=page_size,
+            missed=missed,
+            extra=extra,
         )
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=502)
 
     items = list(board.get("items") or [])
-    client = get_pay_notes_supabase_client()
+    if show_vendor_dates:
+        items = _show_vendor_bill_dates(items)
     reminders = list_reminders(client, acctnos=[str(r.get("ACCTNO") or "") for r in items])
     rem_by_key = {
         (str(r.get("acctno") or "").strip(), str(r.get("noteno") or "").strip()): r
