@@ -262,6 +262,40 @@ def list_pending_reminders(client: Client) -> list[dict[str, Any]]:
     return _read_reminders(client, _PENDING_REMINDER_COLS)
 
 
+# Keep the PostgREST ``in`` filter well inside URL length limits.
+_BILLNOS_PER_QUERY = 100
+
+
+def vendor_bill_dates(client: Client, acctno: str, billnos: list[str]) -> dict[str, str]:
+    """Map ``PIMAS.BILLNO`` to the supplier's bill date keyed in HQ receive.
+
+    HQ receive posts ``PIMAS.BILLDATE`` from the goods receive date; the date on
+    the supplier's own bill lives only in ``hq_receive.receipts.vendor_bill_date``.
+    Bills not received through HQ receive are absent from the result.
+    """
+    acct = (acctno or "").strip()
+    nums = sorted({str(b or "").strip() for b in billnos} - {""})
+    out: dict[str, str] = {}
+    if not acct:
+        return out
+    for start in range(0, len(nums), _BILLNOS_PER_QUERY):
+        resp = (
+            client.schema("hq_receive")
+            .from_("receipts")
+            .select("pimas_billno,vendor_bill_date")
+            .eq("vendor_acctno", acct)
+            .in_("pimas_billno", nums[start : start + _BILLNOS_PER_QUERY])
+            .in_("status", ["confirmed", "confirming", "editing"])
+            .execute()
+        )
+        for row in resp.data or []:
+            billno = str(row.get("pimas_billno") or "").strip()
+            day = str(row.get("vendor_bill_date") or "").strip()[:10]
+            if billno and day:
+                out[billno] = day
+    return out
+
+
 def insert_payment_cancel(client: Client, row: dict[str, Any]) -> dict[str, Any]:
     """Record a canceled await-proof payment voucher for audit history."""
     resp = _table(client, "payment_cancel").insert(row).select("*").execute()

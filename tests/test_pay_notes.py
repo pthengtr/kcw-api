@@ -2704,3 +2704,154 @@ def test_api_cash_buy_history_enriches_no_voucher():
     assert row["has_proof"] is False
     assert row["pay_status_code"] == "paid_no_voucher"
     assert "ไม่มีใบสำคัญจ่าย" in row["pay_status"]
+
+
+class _ReceiptsClient:
+    """Minimal Supabase client serving hq_receive.receipts with real filtering."""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.queries = 0
+
+    def schema(self, name):
+        assert name == "hq_receive"
+        return self
+
+    def from_(self, name):
+        assert name == "receipts"
+        self._hit = list(self.rows)
+        return self
+
+    def select(self, _cols):
+        return self
+
+    def eq(self, col, val):
+        self._hit = [r for r in self._hit if r[col] == val]
+        return self
+
+    def in_(self, col, vals):
+        self._hit = [r for r in self._hit if r[col] in vals]
+        return self
+
+    def execute(self):
+        from types import SimpleNamespace
+
+        self.queries += 1
+        return SimpleNamespace(data=self._hit)
+
+
+def _receipt(billno, day, *, acct="7CNH", status="confirmed"):
+    return {
+        "vendor_acctno": acct,
+        "pimas_billno": billno,
+        "vendor_bill_date": day,
+        "status": status,
+    }
+
+
+_CNH_RECEIPTS = [
+    _receipt("T-20261200014", "2026-12-04"),
+    _receipt("T-20261200098", "2026-12-23"),
+    _receipt("T-20261200119", "2026-12-25"),
+]
+
+
+def test_vendor_bill_dates_scopes_to_vendor_and_live_receipts():
+    from src.pay_notes.db import vendor_bill_dates
+
+    client = _ReceiptsClient(
+        [
+            *_CNH_RECEIPTS,
+            _receipt("OTHER", "2026-12-01", acct="7XX"),
+            _receipt("CANCELED", "2026-12-01", status="canceled"),
+        ]
+    )
+    got = vendor_bill_dates(client, "7CNH", ["T-20261200014 ", "OTHER", "CANCELED", ""])
+    assert got == {"T-20261200014": "2026-12-04"}
+
+    client.queries = 0
+    many = [f"X{i}" for i in range(250)] + ["T-20261200119"]
+    assert vendor_bill_dates(client, "7CNH", many) == {"T-20261200119": "2026-12-25"}
+    assert client.queries == 3
+
+
+def test_note_detail_shows_vendor_bill_date_not_receive_date():
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+
+    header = {
+        "acctno": "7CNH",
+        "noteno": "BN-20261200013",
+        "voucno": "",
+        "VOUCED": "N",
+        "BILLCNT": 4,
+        "BILLAMT": 400.0,
+    }
+    # PIMAS.BILLDATE = goods receive date; LEGACY was never received via HQ receive.
+    bills = [
+        {"BILLNO": "LEGACY", "BILLDATE": "2026-12-07", "AFTERTAX": 100.0},
+        {"BILLNO": "T-20261200014", "BILLDATE": "2026-12-08", "AFTERTAX": 100.0},
+        {"BILLNO": "T-20261200098", "BILLDATE": "2026-12-25", "AFTERTAX": 100.0},
+        {"BILLNO": "T-20261200119", "BILLDATE": "2026-12-26", "AFTERTAX": 100.0},
+    ]
+    with (
+        patch("app.routers.pay_notes._require_api", return_value=(_pay_notes_ident(), None)),
+        patch("app.routers.pay_notes._settings", return_value=PayNotesSettings()),
+        patch("app.routers.pay_notes.get_note_header", return_value=header),
+        patch(
+            "app.routers.pay_notes.get_pay_notes_supabase_client",
+            return_value=_ReceiptsClient(_CNH_RECEIPTS),
+        ),
+        patch("app.routers.pay_notes.list_folder", return_value=[]),
+        patch("app.routers.pay_notes.list_vendor_banks", return_value=[]),
+        patch("app.routers.pay_notes.get_reminder", return_value={"due_date": "2027-01-31"}),
+        patch("app.routers.pay_notes.list_note_bills_with_lines", return_value=bills),
+    ):
+        from app.pay_notes_app import app
+
+        res = TestClient(app).get("/pay-notes/api/notes?acctno=7CNH&noteno=BN-20261200013")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert [(b["BILLNO"], b["BILLDATE"]) for b in body["bills"]] == [
+        ("T-20261200014", "2026-12-04"),
+        ("LEGACY", "2026-12-07"),
+        ("T-20261200098", "2026-12-23"),
+        ("T-20261200119", "2026-12-25"),
+    ]
+    assert body["totals"]["billamt"] == 400.0
+    assert body["reminder"]["due_date"] == "2027-01-31"
+
+
+def test_api_bills_vendor_dates_keep_attached_first():
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+
+    rows = [
+        {"BILLNO": "T-20261200014", "BILLDATE": "2026-12-08", "attached": True},
+        {"BILLNO": "T-20261200119", "BILLDATE": "2026-12-26", "attached": False},
+        {"BILLNO": "T-20261200098", "BILLDATE": "2026-12-25", "attached": False},
+    ]
+    with (
+        patch("app.routers.pay_notes._require_api", return_value=(_pay_notes_ident(), None)),
+        patch("app.routers.pay_notes._settings", return_value=PayNotesSettings()),
+        patch("app.routers.pay_notes.list_bills_for_edit", return_value=rows),
+        patch("app.routers.pay_notes.get_pay_notes_supabase_client") as get_client,
+    ):
+        from app.pay_notes_app import app
+
+        client = TestClient(app)
+        url = "/pay-notes/api/bills?acctno=7CNH&noteno=BN-20261200013"
+        get_client.return_value = _ReceiptsClient(_CNH_RECEIPTS)
+        res = client.get(url)
+        get_client.side_effect = RuntimeError("supabase down")
+        fallback = client.get(url)
+    assert [(b["BILLNO"], b["BILLDATE"]) for b in res.json()] == [
+        ("T-20261200014", "2026-12-04"),
+        ("T-20261200119", "2026-12-25"),
+        ("T-20261200098", "2026-12-23"),
+    ]
+    # Lookup failure must not block the page.
+    assert fallback.status_code == 200
+    assert fallback.json() == rows
