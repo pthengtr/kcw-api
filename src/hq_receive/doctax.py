@@ -6,12 +6,17 @@ plus overlay tax_invoice_docs / allocations. See docs/hq-receive-gr-jm0.md.
 """
 from __future__ import annotations
 
+import logging
+import uuid
 from datetime import date, datetime, timezone
 from typing import Any
 
 from src.hq_receive import db, db_v2
 from src.hq_receive.guards import HqReceiveError
+from src.hq_receive.legacy_text import PO_LEN, clean_text, clean_vendor_billno
 from src.hq_receive.rules import line_received_qty, qty_tolerance, total_tolerance
+
+logger = logging.getLogger(__name__)
 
 _ANOMALY_KINDS = frozenset({"discrepancy", "amount_variance", "other"})
 _QUEUE_FETCH_LIMIT = 400
@@ -34,12 +39,16 @@ def _remaining_for_receipt(receipt_id: str, *, net: float | None = None) -> floa
     return round(max(0.0, net_val - allocated), 2)
 
 
-def _remaining_balances(receipt_nets: dict[str, float]) -> dict[str, float]:
+def _remaining_balances(
+    receipt_nets: dict[str, float], allocations: list[dict[str, Any]] | None = None
+) -> dict[str, float]:
     """receipt_id → remaining uninvoiced net, from one batched allocation query."""
     if not receipt_nets:
         return {}
+    if allocations is None:
+        allocations = db_v2.list_tax_allocations_for_receipts(list(receipt_nets.keys()))
     allocated: dict[str, float] = {rid: 0.0 for rid in receipt_nets}
-    for a in db_v2.list_tax_allocations_for_receipts(list(receipt_nets.keys())):
+    for a in allocations:
         rid = str(a.get("receipt_id") or "")
         if rid in allocated:
             allocated[rid] += float(a.get("allocated_net") or 0)
@@ -49,10 +58,14 @@ def _remaining_balances(receipt_nets: dict[str, float]) -> dict[str, float]:
     }
 
 
-def _allocated_qty_by_receipt(receipt_ids: list[str]) -> dict[str, dict[int, float]]:
+def _allocated_qty_by_receipt(
+    receipt_ids: list[str], allocations: list[dict[str, Any]] | None = None
+) -> dict[str, dict[int, float]]:
     """receipt_id → line_no → qty already on tax invoices, from one batched query."""
     out: dict[str, dict[int, float]] = {str(rid): {} for rid in receipt_ids}
-    for a in db_v2.list_tax_allocations_for_receipts(list(out.keys())):
+    if allocations is None:
+        allocations = db_v2.list_tax_allocations_for_receipts(list(out.keys()))
+    for a in allocations:
         used = out.get(str(a.get("receipt_id") or ""))
         if used is None:
             continue
@@ -299,6 +312,155 @@ def _tax_invoice_date(value: str | None) -> str | None:
     return parsed.isoformat()
 
 
+def _gr_billnos(receipts: list[dict[str, Any]]) -> list[str]:
+    """PARTS9 bill numbers of the delivery notes, as ``PIMAS.PO`` stores them."""
+    names = [clean_text(r.get("pimas_billno"), PO_LEN) for r in receipts]
+    return list(dict.fromkeys(n for n in names if n))
+
+
+def _qty_by_bcode(lines: list[dict[str, Any]]) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for ln in lines:
+        bcode = str(ln.get("bcode") or "").strip()
+        out[bcode] = out.get(bcode, 0.0) + float(ln.get("qty") or 0)
+    return out
+
+
+def _alloc_lines(allocations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {**ln, "receipt_id": str(a.get("receipt_id") or "")}
+        for a in allocations
+        for ln in a.get("line_allocations") or []
+    ]
+
+
+def _same_qty(a: dict[Any, float], b: dict[Any, float]) -> bool:
+    return all(abs(a.get(k, 0.0) - b.get(k, 0.0)) <= 0.01 for k in a.keys() | b.keys())
+
+
+def _invoice_fully_linked(parts9_doc: dict[str, Any], allocations: list[dict[str, Any]]) -> bool:
+    """Every delivery note the PARTS9 invoice counts has its overlay allocation."""
+    return len({str(a.get("receipt_id") or "") for a in allocations}) > parts9_doc["more_grs"]
+
+
+def _describe_parts9_invoice(doc: dict[str, Any]) -> str:
+    return (
+        f"วันที่ {doc.get('tax_inv_date') or '-'} ยอดรวม {doc['aftertax']:,.2f} "
+        f"ภาษี {doc['tax']:,.2f} ใบส่งของ {doc.get('po') or '-'}"
+        + (f" และอีก {doc['more_grs']} ใบ" if doc.get("more_grs") else "")
+    )
+
+
+def _tax_invoice_state(
+    *, vendor: str, no: str, receipts: list[dict[str, Any]]
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[dict[str, Any]], list[str]]:
+    """What both systems already hold for this invoice number.
+
+    Returns (PARTS9 invoice, overlay doc, its allocations, PARTS9 invoices checked).
+    Refuses when another invoice in PARTS9 covers these delivery notes but its match
+    never reached the overlay — a second invoice number would claim the VAT twice.
+    """
+    from src.hq_receive.writers.tax_invoice_pimas import find_vendor_jm0
+
+    billno = clean_vendor_billno(no)
+    posted = {
+        d["billno"]: d
+        for d in find_vendor_jm0(
+            vendor_acctno=vendor,
+            tax_inv_no=billno,
+            gr_billnos=_gr_billnos(receipts),
+            bcodes=[
+                str(ln.get("bcode") or "").strip()
+                for r in receipts
+                for ln in r.get("lines") or []
+            ],
+        )
+    }
+    docs = {
+        clean_vendor_billno(d.get("tax_inv_no")): d
+        for d in db_v2.list_vendor_tax_docs(vendor)
+    }
+    allocations: dict[str, list[dict[str, Any]]] = {}
+    doc_ids = [str(docs[bn]["tax_doc_id"]) for bn in {billno, *posted} if bn in docs]
+    for a in db_v2.list_tax_allocations_checked("tax_doc_id", doc_ids):
+        allocations.setdefault(str(a.get("tax_doc_id") or ""), []).append(a)
+
+    def saved_for(bn: str) -> list[dict[str, Any]]:
+        return allocations.get(str((docs.get(bn) or {}).get("tax_doc_id") or ""), [])
+
+    for bn, parts9_doc in posted.items():
+        if bn != billno and not _invoice_fully_linked(parts9_doc, saved_for(bn)):
+            raise HqReceiveError(
+                "tax_inv_unlinked",
+                f"ใบกำกับ {bn} ({_describe_parts9_invoice(parts9_doc)}) ลงภาษีซื้อในระบบเก่าแล้ว "
+                "แต่ยังจับคู่ใบส่งของไม่เสร็จ — ยังไม่บันทึกใบนี้ "
+                f"กรุณากรอกเลข {bn} ตามยอดเดิมแล้วกดบันทึกเพื่อกู้สถานะก่อน",
+                extra={
+                    "tax_inv_no": bn,
+                    "tax_inv_date": parts9_doc.get("tax_inv_date"),
+                    "doc_net": parts9_doc["aftertax"],
+                    "doc_vat": parts9_doc["tax"],
+                },
+            )
+    return posted.get(billno), docs.get(billno), saved_for(billno), list(posted)
+
+
+def _is_repeat_save(
+    doc: dict[str, Any],
+    saved: list[dict[str, Any]],
+    *,
+    doc_net: float,
+    line_allocations: list[dict[str, Any]] | None,
+) -> bool:
+    """The request asks for exactly what this saved invoice already holds."""
+    if doc_net and abs(float(doc.get("doc_net") or 0) - float(doc_net)) > 0.011:
+        return False
+    stored = _alloc_lines(saved)
+    if not line_allocations or not stored:
+        return True
+
+    def by_line(lines: list[dict[str, Any]]) -> dict[tuple[str, int], float]:
+        out: dict[tuple[str, int], float] = {}
+        for ln in lines:
+            key = (str(ln.get("receipt_id") or "").strip(), int(ln.get("line_no") or 0))
+            out[key] = out.get(key, 0.0) + float(ln.get("qty") or 0)
+        return out
+
+    return _same_qty(by_line(line_allocations), by_line(stored))
+
+
+def _assert_same_parts9_invoice(
+    parts9_doc: dict[str, Any],
+    *,
+    tax_inv_date: str | None,
+    doc_base: float,
+    doc_vat: float,
+    doc_net: float,
+    gr_billnos: list[str],
+    lines: list[dict[str, Any]],
+) -> None:
+    """Link an already posted invoice only when the request describes that invoice."""
+    wrong = []
+    if tax_inv_date and parts9_doc.get("tax_inv_date") != tax_inv_date:
+        wrong.append("วันที่")
+    if any(
+        abs(float(parts9_doc[key]) - float(value or 0)) > 0.011
+        for key, value in (("beforetax", doc_base), ("tax", doc_vat), ("aftertax", doc_net))
+    ):
+        wrong.append("ยอดเงิน")
+    if parts9_doc["po"] not in gr_billnos or parts9_doc["more_grs"] != len(gr_billnos) - 1:
+        wrong.append("ใบส่งของที่เลือก")
+    if not _same_qty(parts9_doc["qty_by_bcode"], _qty_by_bcode(lines)):
+        wrong.append("จำนวนสินค้า")
+    if wrong:
+        raise HqReceiveError(
+            "tax_recover_mismatch",
+            f"ใบกำกับ {parts9_doc['billno']} มีในระบบเก่าแล้ว "
+            f"({_describe_parts9_invoice(parts9_doc)}) แต่{' / '.join(wrong)}ไม่ตรงกับที่กรอก — "
+            "ยังไม่บันทึกอะไร กรุณาแก้ให้ตรงแล้วกดบันทึกอีกครั้ง",
+        )
+
+
 def create_tax_invoice(
     *,
     vendor_acctno: str,
@@ -319,6 +481,10 @@ def create_tax_invoice(
 
     Refuses before any write when the invoice total differs from the matched DO
     value by more than the bill tolerance, unless ``accept_variance`` is set.
+
+    PARTS9 is written first, then the overlay. Saving the same invoice again is safe:
+    it links an invoice PARTS9 already holds (``result=recovered``) or returns the
+    finished one (``already_saved``), and never posts twice.
     """
     no = (tax_inv_no or "").strip()
     if not no:
@@ -326,9 +492,29 @@ def create_tax_invoice(
     if not receipt_ids:
         raise HqReceiveError("missing_receipts", "เลือกใบส่งของที่จะจับคู่ อย่างน้อย 1 ใบ")
     tax_inv_date = _tax_invoice_date(tax_inv_date)
+    db_v2.tax_overlay_in_memory()  # refuses here, before PARTS9, when Supabase is down
     ids, full = _load_matchable_receipts(receipt_ids, str(vendor_acctno or "").strip())
+    vendor_acctno = str(vendor_acctno or full[ids[0]].get("vendor_acctno") or "").strip()
+    posted, saved_doc, saved, known_jm0 = _tax_invoice_state(
+        vendor=vendor_acctno, no=no, receipts=[full[rid] for rid in ids]
+    )
+    saved_ids = list(dict.fromkeys(str(a.get("receipt_id") or "") for a in saved))
+    all_ids = list(dict.fromkeys([*ids, *saved_ids]))
+    ids = [rid for rid in ids if rid not in saved_ids]
+    if saved_doc and not ids and _is_repeat_save(
+        saved_doc, saved, doc_net=doc_net, line_allocations=line_allocations
+    ):
+        return {**saved_doc, "allocations": saved, "result": "already_saved"}
+    if saved_doc and (not ids or not posted):
+        raise HqReceiveError("tax_doc_duplicate", f"ใบกำกับภาษี {no} มีในระบบแล้ว — ไม่บันทึกซ้ำ")
+    if saved_ids and line_allocations:
+        line_allocations = [
+            x for x in line_allocations if str(x.get("receipt_id") or "").strip() in ids
+        ]
+
+    allocations = db_v2.list_tax_allocations_checked("receipt_id", ids)
     nets = {rid: float(full[rid].get("net") or 0) for rid in ids}
-    remaining_map = _remaining_balances(nets)
+    remaining_map = _remaining_balances(nets, allocations)
     total_remaining = sum(remaining_map.values())
     if total_remaining <= 0:
         raise HqReceiveError("nothing_to_allocate", "ใบส่งของที่เลือกไม่มียอดค้างให้จับคู่")
@@ -339,7 +525,7 @@ def create_tax_invoice(
             raise HqReceiveError(
                 "tax_doc_total", "ยอดก่อนภาษี + ภาษี ไม่เท่ากับยอดรวมใบกำกับภาษี — ตรวจยอดอีกครั้ง"
             )
-    used_map = _allocated_qty_by_receipt(ids)
+    used_map = _allocated_qty_by_receipt(ids, allocations)
     open_lines = {rid: _open_lines_for_receipt(full[rid], used_map.get(rid, {})) for rid in ids}
     if line_allocations:
         jm0_lines, by_receipt = _jm0_lines_from_explicit(list(line_allocations), open_lines)
@@ -370,6 +556,7 @@ def create_tax_invoice(
         }
         matched_net = round(total_remaining, 2)
 
+    matched_net = round(matched_net + sum(float(a.get("allocated_net") or 0) for a in saved), 2)
     difference = round(alloc_net - matched_net, 2)
     variance = abs(difference) > total_tolerance()
     if variance and not accept_variance:
@@ -407,10 +594,24 @@ def create_tax_invoice(
         source_gr_billnos=gr_billnos or [gr_billno],
         lines=jm0_lines,
     )
-    parts9 = post_tax_invoice_jm0(jm0_plan, operator=actor or "hq-receive")
+    if posted:
+        linked = {**full, **db.get_receipts_batch(saved_ids, with_lines=False)} if saved_ids else full
+        _assert_same_parts9_invoice(
+            posted,
+            tax_inv_date=tax_inv_date,
+            doc_base=doc_base,
+            doc_vat=doc_vat,
+            doc_net=alloc_net,
+            gr_billnos=_gr_billnos([linked.get(rid) or {} for rid in all_ids]),
+            lines=[*jm0_lines, *_alloc_lines(saved)],
+        )
+        parts9 = {"status": "recovered", "pimas_billno": posted["billno"], "jourmode": "0"}
+    else:
+        jm0_plan["known_jm0"] = known_jm0
+        parts9 = post_tax_invoice_jm0(jm0_plan, operator=actor or "hq-receive")
 
-    doc = db_v2.save_tax_invoice_doc({
-        "vendor_acctno": vendor_acctno or first.get("vendor_acctno") or "",
+    doc_payload = {
+        "vendor_acctno": vendor_acctno,
         "tax_inv_no": no,
         "tax_inv_date": tax_inv_date,
         "received_date": received_date,
@@ -421,45 +622,70 @@ def create_tax_invoice(
         "proof_paths": proof_paths or [],
         "status": "matched",
         "created_by": actor,
-    })
-    if variance:
-        db_v2.save_follow_up({
-            "kind": "amount_variance",
-            "receipt_id": ids[0],
-            "status": "open",
-            "payload": {
-                "tax_inv_no": no,
-                "tax_net": alloc_net,
-                "do_remaining": total_remaining,
-                "matched_net": matched_net,
-                "difference": difference,
-                "receipt_ids": ids,
-            },
-            "created_by": actor,
-        })
-    for rid, rows in by_receipt.items():
-        share = shares.get(rid, round(sum(float(x.get("amount") or 0) for x in rows), 2))
-        db_v2.save_tax_allocation({
-            "tax_doc_id": doc["tax_doc_id"],
-            "receipt_id": rid,
-            "allocated_base": round(sum(float(x.get("amount") or 0) for x in rows), 2),
-            "allocated_vat": 0.0,
-            "allocated_net": share,
-            "line_allocations": [
-                {
-                    "line_no": x.get("line_no"),
-                    "bcode": x.get("bcode"),
-                    "qty": x.get("qty"),
-                    "amount": x.get("amount"),
-                }
-                for x in rows
-            ],
-            "created_by": actor,
-        })
+    }
+    try:
+        doc = dict(saved_doc or db_v2.save_tax_invoice_doc(doc_payload))
+        # Fixed ids: two people recovering the same invoice cannot store it twice.
+        key = f"hq-receive-tax:{doc['tax_doc_id']}"
+        if variance:
+            db_v2.save_follow_up({
+                "id": str(uuid.uuid5(uuid.NAMESPACE_URL, key)),
+                "kind": "amount_variance",
+                "receipt_id": ids[0],
+                "status": "open",
+                "payload": {
+                    "tax_inv_no": no,
+                    "tax_net": alloc_net,
+                    "do_remaining": total_remaining,
+                    "matched_net": matched_net,
+                    "difference": difference,
+                    "receipt_ids": all_ids,
+                },
+                "created_by": actor,
+            }, strict=True)
+        # Last: the allocations are what takes the delivery notes off รอจัดการ.
+        new_allocations = db_v2.save_tax_allocations([
+            {
+                "alloc_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{key}:{rid}")),
+                "tax_doc_id": doc["tax_doc_id"],
+                "receipt_id": rid,
+                "allocated_base": round(sum(float(x.get("amount") or 0) for x in rows), 2),
+                "allocated_vat": 0.0,
+                "allocated_net": shares.get(
+                    rid, round(sum(float(x.get("amount") or 0) for x in rows), 2)
+                ),
+                "line_allocations": [
+                    {
+                        "line_no": x.get("line_no"),
+                        "bcode": x.get("bcode"),
+                        "qty": x.get("qty"),
+                        "amount": x.get("amount"),
+                    }
+                    for x in rows
+                ],
+                "created_by": actor,
+            }
+            for rid, rows in by_receipt.items()
+        ])
+    except Exception as exc:
+        if parts9.get("status") not in ("posted", "recovered"):
+            raise
+        logger.error(
+            "tax invoice %s is in PARTS9 but not linked: vendor=%s receipts=%s: %s",
+            no, vendor_acctno, all_ids, exc,
+        )
+        raise HqReceiveError(
+            "tax_overlay_pending",
+            f"ใบกำกับ {no} ลงภาษีซื้อในระบบเก่าแล้ว แต่ระบบใหม่ยังจับคู่ใบส่งของไม่สำเร็จ "
+            "ใบส่งของจึงยังแสดงว่าค้าง — กดบันทึกซ้ำด้วยเลขและยอดเดิมเพื่อจับคู่ให้เสร็จ "
+            "(ไม่ลงภาษีซ้ำ) ห้ามใช้เลขอื่น",
+            extra={"tax_inv_no": no},
+        ) from exc
     doc["variance"] = variance
     doc["matched_net"] = matched_net
     doc["difference"] = difference
-    doc["allocations"] = db_v2.list_tax_allocations(tax_doc_id=doc["tax_doc_id"])
+    doc["allocations"] = [*saved, *new_allocations]
+    doc["result"] = "recovered" if posted else "saved"
     doc["parts9"] = {
         "status": parts9.get("status"),
         "pimas_billno": parts9.get("pimas_billno"),

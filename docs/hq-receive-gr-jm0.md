@@ -50,6 +50,22 @@ and VAT doc `IN6911046` (JOURMODE=0). Working bug case: 7SKW `GRDS6912/149` / KB
 - Amount check: invoice total vs matched DO value. More than 1 baht apart → refused (`tax_amount_mismatch`) unless `accept_variance`; an accepted difference opens an `amount_variance` follow-up.
 - Refused (`source_has_vat`) when a source bill is still `JOURMODE=1` or carries `TAX` — JM0 would claim VAT twice.
 
+### Saved in PARTS9 only
+
+PARTS9 is written first, then the overlay (header → variance follow-up → allocations in one insert). An overlay failure is raised, never kept in process memory.
+
+| Case | Result |
+|------|--------|
+| Supabase down before the post | `supabase_required` — nothing written |
+| PARTS9 posted, overlay failed | `tax_overlay_pending` — VAT is claimed once, DOs still show as open |
+| Save again, same number and content | PARTS9 invoice is linked, not posted again (`result=recovered`) |
+| Save again, already complete | `result=already_saved` |
+| Same number, different date / amount / DOs / qty | `tax_recover_mismatch` — nothing written |
+| Another number for the same DOs | `tax_inv_unlinked` — names the invoice to finish first |
+| Another invoice posted at the same moment | `tax_inv_concurrent` — checked inside the PARTS9 transaction |
+
+PARTS9 keeps the first GR in `PO` and only a count (`+N`) in `REMARKS`, so the other DOs of a multi-DO invoice are recognised by vendor + shared product code.
+
 ## 4. VAT BI / pay-notes
 
 - Purchase VAT / claimable stream: prefer `ISVAT=Y` on JM0 lines (and normal `JOURMODE=1` PIs).
