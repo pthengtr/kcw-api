@@ -1177,14 +1177,18 @@ function wireTaxMatchPanel(root, it, done, fail){
     const no = $('[data-tno]').value.trim();
     saving = true; refresh();
     try{
-      await api('/tax-invoices', {method:'POST', body: JSON.stringify({
+      const saved = await api('/tax-invoices', {method:'POST', body: JSON.stringify({
         vendor_acctno: acct, tax_inv_no: no,
         tax_inv_date: $('[data-tdate]').value,
         received_date: new Date().toISOString().slice(0,10),
         doc_base: round2(c.net - c.vat), doc_vat: c.vat, doc_net: c.net,
         receipt_ids: c.receipt_ids, line_allocations: c.line_allocations,
         accept_variance: c.off && ack.checked})});
-      showBanner(`รับใบกำกับภาษีแล้ว · ${no} · จับคู่ ${c.receipt_ids.length} ใบส่งของ (JOURMODE 0)`);
+      showBanner(saved.result === 'already_saved'
+        ? `ใบกำกับ ${no} บันทึกครบอยู่แล้ว — ไม่มีการบันทึกซ้ำ`
+        : saved.result === 'recovered'
+          ? `กู้สถานะแล้ว · ${no} มีในระบบเก่าอยู่แล้ว จับคู่ ${c.receipt_ids.length} ใบส่งของให้เสร็จโดยไม่ลงภาษีซ้ำ`
+          : `รับใบกำกับภาษีแล้ว · ${no} · จับคู่ ${c.receipt_ids.length} ใบส่งของ (JOURMODE 0)`);
       done();
     }catch(e){ saving = false; refresh(); fail(e); }
   };

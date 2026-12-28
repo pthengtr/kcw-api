@@ -470,14 +470,24 @@ _MEMORY_TAX_DOCS: dict[str, dict[str, Any]] = {}
 _MEMORY_TAX_ALLOC: list[dict[str, Any]] = []
 
 
+def tax_overlay_in_memory() -> bool:
+    """True when tax matches may live in process memory (dry-run / tests only).
+
+    With PARTS9 writes on, an unreachable Supabase raises instead: a match kept in
+    memory is lost on restart while PARTS9 already claimed the VAT.
+    """
+    return not _require_supabase_active() and _use_memory()
+
+
+def _tax_overlay_error(exc: Exception) -> HqReceiveError:
+    logger.error("tax match overlay failed: %s", exc)
+    return HqReceiveError(
+        "tax_overlay_failed", "อ่าน/บันทึกการจับคู่ใบกำกับในฐานข้อมูลใหม่ (Supabase) ไม่สำเร็จ"
+    )
+
+
 def save_tax_invoice_doc(payload: dict[str, Any]) -> dict[str, Any]:
-    for r in _MEMORY_TAX_DOCS.values():
-        if (
-            str(r.get("vendor_acctno") or "") == str(payload.get("vendor_acctno") or "")
-            and str(r.get("tax_inv_no") or "") == str(payload.get("tax_inv_no") or "")
-            and str(r.get("status") or "") != "canceled"
-        ):
-            raise HqReceiveError("tax_doc_duplicate", f"ใบกำกับภาษี {payload.get('tax_inv_no')} มีในระบบแล้ว")
+    """Insert the invoice header. Raises when it was not stored."""
     tid = str(payload.get("tax_doc_id") or _uuid.uuid4())
     row = {
         "tax_doc_id": tid,
@@ -495,20 +505,57 @@ def save_tax_invoice_doc(payload: dict[str, Any]) -> dict[str, Any]:
         "created_at": payload.get("created_at") or _now(),
         "updated_at": _now(),
     }
-    if _use_memory():
+    duplicate = HqReceiveError(
+        "tax_doc_duplicate", f"ใบกำกับภาษี {row['tax_inv_no']} มีในระบบแล้ว"
+    )
+    if tax_overlay_in_memory():
+        for r in _MEMORY_TAX_DOCS.values():
+            if (
+                str(r.get("vendor_acctno") or "") == row["vendor_acctno"]
+                and str(r.get("tax_inv_no") or "") == row["tax_inv_no"]
+                and str(r.get("status") or "") != "canceled"
+            ):
+                raise duplicate
         _MEMORY_TAX_DOCS[tid] = row
         return dict(row)
     try:
         client = get_hq_receive_supabase_client()
         inserted = _first(_table(client, "tax_invoice_docs").insert(row).execute())
-        if inserted:
-            _MEMORY_TAX_DOCS[tid] = inserted
-            return dict(inserted)
     except Exception as exc:
         if "duplicate" in str(exc).lower() or "unique" in str(exc).lower():
-            raise HqReceiveError("tax_doc_duplicate", f"ใบกำกับภาษี {row.get('tax_inv_no')} มีในระบบแล้ว") from exc
-    _MEMORY_TAX_DOCS[tid] = row
-    return dict(row)
+            raise duplicate from exc
+        raise _tax_overlay_error(exc) from exc
+    return inserted or dict(row)
+
+
+def list_vendor_tax_docs(vendor_acctno: str) -> list[dict[str, Any]]:
+    """Every live tax invoice of one vendor. Raises when Supabase cannot answer."""
+    if tax_overlay_in_memory():
+        return [
+            dict(r)
+            for r in _MEMORY_TAX_DOCS.values()
+            if str(r.get("vendor_acctno") or "") == vendor_acctno
+            and str(r.get("status") or "") != "canceled"
+        ]
+    page_size = 1000
+    out: list[dict[str, Any]] = []
+    try:
+        client = get_hq_receive_supabase_client()
+        while True:
+            page = _rows(
+                _table(client, "tax_invoice_docs")
+                .select("*")
+                .eq("vendor_acctno", vendor_acctno)
+                .neq("status", "canceled")
+                .order("tax_doc_id")
+                .range(len(out), len(out) + page_size - 1)
+                .execute()
+            )
+            out.extend(page)
+            if len(page) < page_size:
+                return out
+    except Exception as exc:
+        raise _tax_overlay_error(exc) from exc
 
 
 def list_tax_invoice_docs(*, vendor_acctno: str = "", limit: int = 80) -> list[dict[str, Any]]:
@@ -527,41 +574,59 @@ def list_tax_invoice_docs(*, vendor_acctno: str = "", limit: int = 80) -> list[d
         return [dict(r) for r in rows[:limit]]
 
 
-def save_tax_allocation(payload: dict[str, Any]) -> dict[str, Any]:
-    row = {
-        "alloc_id": str(payload.get("alloc_id") or _uuid.uuid4()),
-        "tax_doc_id": payload.get("tax_doc_id"),
-        "receipt_id": payload.get("receipt_id"),
-        "allocated_base": float(payload.get("allocated_base") or 0),
-        "allocated_vat": float(payload.get("allocated_vat") or 0),
-        "allocated_net": float(payload.get("allocated_net") or 0),
-        "line_allocations": list(payload.get("line_allocations") or []),
-        "created_by": payload.get("created_by"),
-        "created_at": _now(),
-    }
-    _MEMORY_TAX_ALLOC.append(row)
-    if _use_memory():
-        return dict(row)
+def save_tax_allocations(payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Insert all allocations of one invoice in one statement: all stored, or raises."""
+    rows = [
+        {
+            "alloc_id": str(p.get("alloc_id") or _uuid.uuid4()),
+            "tax_doc_id": p.get("tax_doc_id"),
+            "receipt_id": p.get("receipt_id"),
+            "allocated_base": float(p.get("allocated_base") or 0),
+            "allocated_vat": float(p.get("allocated_vat") or 0),
+            "allocated_net": float(p.get("allocated_net") or 0),
+            "line_allocations": list(p.get("line_allocations") or []),
+            "created_by": p.get("created_by"),
+            "created_at": _now(),
+        }
+        for p in payloads
+    ]
+    if tax_overlay_in_memory():
+        _MEMORY_TAX_ALLOC.extend(rows)
+        return [dict(r) for r in rows]
     try:
         client = get_hq_receive_supabase_client()
-        try:
-            inserted = _first(_table(client, "tax_invoice_allocations").insert(row).execute())
-        except Exception as exc:
-            # Pre-migration: strip line_allocations and retry.
-            if "line_allocations" in str(exc) or "PGRST204" in str(exc):
-                slim = {k: v for k, v in row.items() if k != "line_allocations"}
-                inserted = _first(_table(client, "tax_invoice_allocations").insert(slim).execute())
-            else:
-                raise
-        if inserted:
-            # Keep line_allocations in memory even if PostgREST dropped the column.
-            merged = dict(inserted)
-            if row.get("line_allocations") and not merged.get("line_allocations"):
-                merged["line_allocations"] = row["line_allocations"]
-            return merged
-    except Exception:
-        pass
-    return dict(row)
+        inserted = _rows(_table(client, "tax_invoice_allocations").insert(rows).execute())
+    except Exception as exc:
+        raise _tax_overlay_error(exc) from exc
+    return inserted or rows
+
+
+def list_tax_allocations_checked(column: str, values: list[str]) -> list[dict[str, Any]]:
+    """Allocations by ``receipt_id`` / ``tax_doc_id``. Raises when Supabase cannot answer.
+
+    Saving a match needs this: an empty answer caused by an outage looks like an
+    unmatched delivery note.
+    """
+    from src.hq_receive.db import _chunked
+
+    want = list(dict.fromkeys(str(v) for v in values if str(v or "").strip()))
+    if tax_overlay_in_memory():
+        return [dict(r) for r in _MEMORY_TAX_ALLOC if str(r.get(column) or "") in want]
+    out: list[dict[str, Any]] = []
+    try:
+        client = get_hq_receive_supabase_client()
+        for chunk in _chunked(want):
+            out.extend(
+                _rows(
+                    _table(client, "tax_invoice_allocations")
+                    .select("*")
+                    .in_(column, chunk)
+                    .execute()
+                )
+            )
+    except Exception as exc:
+        raise _tax_overlay_error(exc) from exc
+    return out
 
 
 def list_tax_allocations(*, tax_doc_id: str = "", receipt_id: str = "") -> list[dict[str, Any]]:
@@ -617,7 +682,8 @@ def list_tax_allocations_for_receipts(receipt_ids: list[str]) -> list[dict[str, 
 _MEMORY_FOLLOWUPS: dict[str, dict[str, Any]] = {}
 
 
-def save_follow_up(payload: dict[str, Any]) -> dict[str, Any]:
+def save_follow_up(payload: dict[str, Any], *, strict: bool = False) -> dict[str, Any]:
+    """Store a follow-up. ``strict``: raise when not stored; the same id is kept once."""
     fid = str(payload.get("id") or _uuid.uuid4())
     row = {
         "id": fid,
@@ -633,6 +699,13 @@ def save_follow_up(payload: dict[str, Any]) -> dict[str, Any]:
         "created_at": payload.get("created_at") or _now(),
         "updated_at": _now(),
     }
+    if strict and not tax_overlay_in_memory():
+        try:
+            client = get_hq_receive_supabase_client()
+            _table(client, "follow_ups").upsert(row, ignore_duplicates=True).execute()
+        except Exception as exc:
+            raise _tax_overlay_error(exc) from exc
+        return dict(row)
     _MEMORY_FOLLOWUPS[fid] = row
     if _use_memory():
         return dict(row)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -135,10 +136,12 @@ def test_create_tax_invoice_posts_jm0_and_stores_line_allocations():
         }
 
     with patch.object(doctax.db, "get_receipts_batch", return_value={rid: receipt}), \
-         patch.object(doctax.db_v2, "list_tax_allocations_for_receipts", return_value=[]), \
-         patch.object(doctax.db_v2, "list_tax_allocations", return_value=[]), \
+         patch.object(doctax.db_v2, "tax_overlay_in_memory", return_value=True), \
+         patch.object(doctax.db_v2, "list_vendor_tax_docs", return_value=[]), \
+         patch.object(doctax.db_v2, "list_tax_allocations_checked", return_value=[]), \
+         patch("src.hq_receive.writers.tax_invoice_pimas.find_vendor_jm0", return_value=[]), \
          patch.object(doctax.db_v2, "save_tax_invoice_doc", side_effect=lambda p: {**p, "tax_doc_id": "td1"}), \
-         patch.object(doctax.db_v2, "save_tax_allocation") as save_alloc, \
+         patch.object(doctax.db_v2, "save_tax_allocations", return_value=[]) as save_alloc, \
          patch.object(doctax.db_v2, "save_follow_up") as save_fu, \
          patch(
              "src.hq_receive.writers.tax_invoice_pimas.post_tax_invoice_jm0",
@@ -178,7 +181,7 @@ def test_create_tax_invoice_posts_jm0_and_stores_line_allocations():
     assert posted["plan"]["lines"][0]["bcode"] == "12050470"
     assert posted["plan"]["lines"][0]["qty"] == 4
     assert save_alloc.called
-    alloc_payload = save_alloc.call_args[0][0]
+    [alloc_payload] = save_alloc.call_args[0][0]
     assert alloc_payload["line_allocations"][0]["qty"] == 4
     # Partial vs full DO remaining → variance follow-up
     assert save_fu.called or out.get("variance") is True
@@ -207,7 +210,10 @@ def test_tax_qty_overflow_refused():
         ],
     }
     with patch.object(doctax.db, "get_receipts_batch", return_value={rid: receipt}), \
-         patch.object(doctax.db_v2, "list_tax_allocations", return_value=[]):
+         patch.object(doctax.db_v2, "tax_overlay_in_memory", return_value=True), \
+         patch.object(doctax.db_v2, "list_vendor_tax_docs", return_value=[]), \
+         patch.object(doctax.db_v2, "list_tax_allocations_checked", return_value=[]), \
+         patch("src.hq_receive.writers.tax_invoice_pimas.find_vendor_jm0", return_value=[]):
         with pytest.raises(HqReceiveError) as ei:
             doctax.create_tax_invoice(
                 vendor_acctno="7SKW",
@@ -266,6 +272,32 @@ def kcy(monkeypatch):
         posted.append(plan)
         return {"status": "posted", "pimas_billno": plan["tax_inv_no"], "jourmode": "0"}
 
+    def fake_find(*, tax_inv_no, gr_billnos, bcodes, **_kw):
+        """What PARTS9 would answer for the invoices posted so far."""
+        docs = []
+        for plan in posted:
+            qty: dict[str, float] = {}
+            for ln in plan["lines"]:
+                qty[ln["bcode"]] = qty.get(ln["bcode"], 0) + ln["qty"]
+            doc = {
+                "billno": plan["tax_inv_no"], "tax_inv_date": plan["tax_inv_date"],
+                "beforetax": plan["beforetax"], "tax": plan["tax"], "aftertax": plan["aftertax"],
+                "po": plan["source_gr_billno"], "more_grs": len(plan["source_gr_billnos"]) - 1,
+                "qty_by_bcode": qty,
+            }
+            if (
+                doc["billno"] == tax_inv_no
+                or doc["po"] in gr_billnos
+                or (doc["more_grs"] and set(bcodes) & set(qty))
+            ):
+                docs.append(doc)
+        return docs
+
+    monkeypatch.setattr(tax_invoice_pimas, "find_vendor_jm0", fake_find)
+    monkeypatch.setattr(
+        doctax.db_v2, "get_hq_receive_settings",
+        lambda: SimpleNamespace(write_enabled=False, hq_receive_require_supabase=False),
+    )
     monkeypatch.setattr(doctax.db_v2, "_use_memory", lambda: True)
     monkeypatch.setattr(doctax.db_v2, "_MEMORY_TAX_DOCS", {})
     monkeypatch.setattr(doctax.db_v2, "_MEMORY_TAX_ALLOC", [])
@@ -393,11 +425,128 @@ def test_retry_after_failed_parts9_post_saves_tax_once(kcy, monkeypatch):
     assert kcy.doctax.db_v2.list_tax_allocations() == []
 
     monkeypatch.setattr(tax_invoice_pimas, "post_tax_invoice_jm0", ok_post)
+    assert kcy.create(ALL_KCY, 16160.0)["result"] == "saved"
+    assert kcy.create(ALL_KCY, 16160.0)["result"] == "already_saved"
+    assert len(kcy.posted) == 1 and len(kcy.doctax.db_v2.list_tax_invoice_docs()) == 1
+    assert len(kcy.doctax.db_v2.list_tax_allocations()) == 2
+
+
+def _open_ids(kcy):
+    return [d["receipt_id"] for d in kcy.doctax.open_do_payload(vendor_acctno="7KCY")["do_receipts"]]
+
+
+def _break_overlay(kcy, monkeypatch, step):
+    """Supabase stops answering at ``step``, after PARTS9 has already committed."""
+    real = getattr(kcy.doctax.db_v2, step)
+
+    def down(*_a, **_kw):
+        raise HqReceiveError("tax_overlay_failed", "down")
+
+    monkeypatch.setattr(kcy.doctax.db_v2, step, down)
+    return lambda: monkeypatch.setattr(kcy.doctax.db_v2, step, real)
+
+
+@pytest.mark.parametrize("step", ["save_tax_invoice_doc", "save_follow_up", "save_tax_allocations"])
+def test_parts9_only_save_is_reported_then_recovered_without_second_post(kcy, monkeypatch, step):
+    save = lambda **kw: kcy.create(ALL_KCY, 16200.0, accept_variance=True, **kw)  # noqa: E731
+    restore = _break_overlay(kcy, monkeypatch, step)
+    with pytest.raises(HqReceiveError) as ei:
+        save()
+    assert ei.value.code == "tax_overlay_pending" and "KF26110029" in ei.value.message
+    assert _open_ids(kcy) == ["r1", "r2"]
+
+    restore()
+    # Another number for any of these notes would claim the VAT twice, also for r2,
+    # which PARTS9 only counts as "+1".
+    for allocs, net in ((ALL_KCY, 16160.0), ([("r1", 10, 2), ("r1", 20, 1)], 3060.0), ([("r2", 10, 4)], 13100.0)):
+        with pytest.raises(HqReceiveError) as ei:
+            kcy.create(allocs, net, tax_inv_no="OTHER-1")
+        assert ei.value.code == "tax_inv_unlinked"
+        assert ei.value.extra["tax_inv_no"] == "KF26110029"
+    assert len(kcy.posted) == 1
+
+    # The operator may reopen from the other delivery note, so the order can change.
+    out = save(receipt_ids=["r2", "r1"])
+    assert out["result"] == "recovered" and out["parts9"]["status"] == "recovered"
+    assert save()["result"] == "already_saved"
+    assert len(kcy.posted) == 1 and _open_ids(kcy) == []
+    v2 = kcy.doctax.db_v2
+    assert len(v2.list_tax_invoice_docs()) == 1 and len(v2.list_tax_allocations()) == 2
+    assert len(v2.list_follow_ups()) == 1
+
+
+@pytest.mark.parametrize(
+    "allocs, net, kw",
+    [
+        (ALL_KCY, 16160.5, {}),
+        (ALL_KCY, 16160.0, {"tax_inv_date": "2026-11-29"}),
+        ([("r2", 10, 4)], 13100.0, {}),
+        ([("r1", 10, 2), ("r1", 20, 1), ("r2", 10, 3)], 16160.0, {"accept_variance": True}),
+    ],
+)
+def test_recovery_refuses_when_request_is_not_the_posted_invoice(kcy, monkeypatch, allocs, net, kw):
+    restore = _break_overlay(kcy, monkeypatch, "save_tax_invoice_doc")
+    with pytest.raises(HqReceiveError):
+        kcy.create(ALL_KCY, 16160.0)
+    restore()
+    with pytest.raises(HqReceiveError) as ei:
+        kcy.create(allocs, net, **kw)
+    assert ei.value.code == "tax_recover_mismatch"
+    assert len(kcy.posted) == 1 and kcy.doctax.db_v2.list_tax_invoice_docs() == []
+
+
+def test_match_half_stored_by_older_version_is_completed(kcy):
+    """Before this fix one allocation could be stored and the next silently lost."""
     kcy.create(ALL_KCY, 16160.0)
+    allocs = kcy.doctax.db_v2._MEMORY_TAX_ALLOC
+    allocs[:] = [a for a in allocs if a["receipt_id"] == "r1"]
+    with pytest.raises(HqReceiveError) as ei:
+        kcy.create([("r2", 10, 4)], 13100.0, tax_inv_no="OTHER-1")
+    assert ei.value.code == "tax_inv_unlinked"
+    # After a reload only r2 is still offered; the full invoice total is typed again.
+    out = kcy.create([("r2", 10, 4)], 16160.0)
+    assert out["result"] == "recovered" and out["variance"] is False
+    assert len(kcy.posted) == 1 and _open_ids(kcy) == []
+
+
+def test_same_number_with_other_content_is_not_reported_as_saved(kcy):
+    kcy.create([("r2", 10, 3)], 9825.0)
+    with pytest.raises(HqReceiveError) as ei:
+        kcy.create([("r2", 10, 1)], 3275.0)
+    assert ei.value.code == "tax_doc_duplicate"
+    assert len(kcy.posted) == 1
+
+
+def test_supabase_down_refuses_before_parts9(kcy, monkeypatch):
+    monkeypatch.setattr(
+        kcy.doctax.db_v2, "get_hq_receive_settings",
+        lambda: SimpleNamespace(write_enabled=True, hq_receive_require_supabase=False),
+    )
     with pytest.raises(HqReceiveError) as ei:
         kcy.create(ALL_KCY, 16160.0)
-    assert ei.value.code == "nothing_to_allocate"
-    assert len(kcy.posted) == 1 and len(kcy.doctax.db_v2.list_tax_invoice_docs()) == 1
+    assert ei.value.code == "supabase_required" and kcy.posted == []
+
+
+def test_overlay_errors_are_raised_not_kept_in_memory(kcy, monkeypatch):
+    v2 = kcy.doctax.db_v2
+
+    def broken_table(_client, _name):
+        raise RuntimeError("connection reset")
+
+    monkeypatch.setattr(v2, "_use_memory", lambda: False)
+    monkeypatch.setattr(v2, "get_hq_receive_supabase_client", lambda: object())
+    monkeypatch.setattr(v2, "_table", broken_table)
+    for call in (
+        lambda: v2.save_tax_invoice_doc({"tax_inv_no": "X"}),
+        lambda: v2.save_tax_allocations([{"tax_doc_id": "t", "receipt_id": "r1"}]),
+        lambda: v2.save_follow_up({"id": "f"}, strict=True),
+        lambda: v2.list_vendor_tax_docs("7KCY"),
+        lambda: v2.list_tax_allocations_checked("receipt_id", ["r1"]),
+    ):
+        with pytest.raises(HqReceiveError) as ei:
+            call()
+        assert ei.value.code == "tax_overlay_failed"
+    assert not v2._MEMORY_TAX_DOCS and not v2._MEMORY_TAX_ALLOC and not v2._MEMORY_FOLLOWUPS
 
 
 def test_held_line_is_not_matchable(kcy):
@@ -407,7 +556,7 @@ def test_held_line_is_not_matchable(kcy):
     assert ei.value.code == "tax_line"
 
 
-def _post_with_fake_parts9(monkeypatch, vat_sources):
+def _post_with_fake_parts9(monkeypatch, vat_sources, jm0_rows=()):
     from src.hq_receive.writers import tax_invoice_pimas as w
 
     sql_log: list[tuple[str, dict]] = []
@@ -417,6 +566,8 @@ def _post_with_fake_parts9(monkeypatch, vat_sources):
             sql = str(stmt)
             sql_log.append((sql, params or {}))
             rows = [{"BILLNO": b} for b in vat_sources] if "BILLNO)) IN" in sql else []
+            if "LIKE 'JM0 GR%'" in sql:
+                rows = list(jm0_rows)
             return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows, first=lambda: None))
 
     class Engine:
@@ -454,6 +605,43 @@ def test_writer_posts_multi_gr_without_stock_or_ap(monkeypatch):
     assert header["remarks"] == "JM0 GR GR26100351 +1"
     assert "'Y', 'N', 0, 0, 0," in header_sql  # PAID=Y, DUEAMT=0
     assert not any("QTYOH2" in sql or "ICLOW" in sql for sql, _ in sql_log)
+
+
+def _jm0_row(billno, po, remarks, bcode, qty):
+    return {
+        "BILLNO": billno, "BILLDATE": datetime(2026, 11, 30), "BEFORETAX": 100.0, "TAX": 7.0,
+        "AFTERTAX": 107.0, "PO": po, "REMARKS": remarks, "BCODE": bcode, "QTY": qty,
+    }
+
+
+def test_writer_refuses_invoice_posted_by_someone_else_meanwhile(monkeypatch):
+    rows = [_jm0_row("KF-OTHER", "GR26100429", "JM0 GR GR26100429", "Z9", 1.0)]
+    sql_log, post = _post_with_fake_parts9(monkeypatch, [], rows)
+    with pytest.raises(HqReceiveError) as ei:
+        post()
+    assert ei.value.code == "tax_inv_concurrent" and "KF-OTHER" in ei.value.message
+    assert not any("INSERT" in sql for sql, _ in sql_log)
+
+
+def test_jm0_lookup_keeps_only_invoices_that_may_cover_the_notes():
+    from src.hq_receive.writers.tax_invoice_pimas import _vendor_jm0
+
+    rows = [
+        _jm0_row("SAME-NO", "GR9", "JM0 GR GR9", "Z9", 1.0),
+        _jm0_row("FIRST-GR", "GR1", "JM0 GR GR1", "A1", 1.0),
+        _jm0_row("FIRST-GR", "GR1", "JM0 GR GR1", "A1", 2.0),
+        _jm0_row("COUNTED", "GR8", "JM0 GR GR8 +2", "A1", 1.0),
+        _jm0_row("OTHER-ITEM", "GR8", "JM0 GR GR8 +2", "Z9", 1.0),
+        _jm0_row("OTHER-GR", "GR7", "JM0 GR GR7", "A1", 1.0),
+    ]
+    conn = SimpleNamespace(
+        execute=lambda *_a: SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: rows))
+    )
+    found = _vendor_jm0(
+        conn, vendor_acctno="7KCY", tax_inv_no="SAME-NO", gr_billnos=["GR1"], bcodes=["A1"]
+    )
+    assert {d["billno"]: d["more_grs"] for d in found} == {"SAME-NO": 0, "FIRST-GR": 0, "COUNTED": 2}
+    assert found[1]["qty_by_bcode"] == {"A1": 3.0} and found[1]["tax_inv_date"] == "2026-11-30"
 
 
 def test_ui_matches_many_delivery_notes():

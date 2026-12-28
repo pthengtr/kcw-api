@@ -6,6 +6,7 @@ See docs/hq-receive-gr-jm0.md. Linked from delivery-note GR bills (JOURMODE=2).
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime
 from typing import Any
 
@@ -110,6 +111,97 @@ def _assert_sources_carry_no_vat(conn, gr_billnos: list[str]) -> None:
         )
 
 
+def _vendor_jm0(
+    conn,
+    *,
+    vendor_acctno: str,
+    tax_inv_no: str,
+    gr_billnos: list[str],
+    bcodes: list[str],
+) -> list[dict[str, Any]]:
+    """Tax invoices this app posted for the vendor that may cover the given GR bills.
+
+    PARTS9 keeps only the first GR in ``PO``; ``REMARKS`` ends with ``+N`` when the
+    invoice covers N more. Those are matched by a shared product code.
+    """
+    rows = conn.execute(
+        text(
+            """
+            SELECT LTRIM(RTRIM(h.BILLNO)) AS BILLNO, h.BILLDATE,
+                   CONVERT(float, COALESCE(h.BEFORETAX, 0)) AS BEFORETAX,
+                   CONVERT(float, COALESCE(h.TAX, 0)) AS TAX,
+                   CONVERT(float, COALESCE(h.AFTERTAX, 0)) AS AFTERTAX,
+                   LTRIM(RTRIM(COALESCE(h.PO, ''))) AS PO,
+                   LTRIM(RTRIM(COALESCE(h.REMARKS, ''))) AS REMARKS,
+                   LTRIM(RTRIM(COALESCE(d.BCODE, ''))) AS BCODE,
+                   CONVERT(float, COALESCE(d.QTY, 0)) AS QTY
+            FROM dbo.PIMAS h
+            LEFT JOIN dbo.PIDET d
+              ON LTRIM(RTRIM(d.BILLNO)) = LTRIM(RTRIM(h.BILLNO))
+             AND d.BILLDATE = h.BILLDATE
+             AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(d.JOURMODE,'')))) = :jm0
+             AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(d.CANCELED,'')))) <> 'Y'
+            WHERE LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(h.JOURMODE,'')))) = :jm0
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(h.BILLTYPE,'')))) = :bt
+              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(h.CANCELED,'')))) <> 'Y'
+              AND LTRIM(RTRIM(h.ACCTNO)) = :acctno
+              AND h.REMARKS LIKE 'JM0 GR%'
+            """
+        ),
+        {"jm0": JM0, "bt": BILLTYPE, "acctno": str(vendor_acctno or "").strip()},
+    ).mappings().all()
+    found: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        more = re.search(r"\+(\d+)$", str(r["REMARKS"]))
+        doc = found.setdefault(
+            str(r["BILLNO"]),
+            {
+                "billno": str(r["BILLNO"]),
+                "tax_inv_date": r["BILLDATE"].strftime("%Y-%m-%d") if r["BILLDATE"] else None,
+                "beforetax": round(float(r["BEFORETAX"]), 2),
+                "tax": round(float(r["TAX"]), 2),
+                "aftertax": round(float(r["AFTERTAX"]), 2),
+                "po": str(r["PO"]),
+                "more_grs": int(more.group(1)) if more else 0,
+                "qty_by_bcode": {},
+            },
+        )
+        if r["BCODE"]:
+            qty = doc["qty_by_bcode"]
+            qty[r["BCODE"]] = qty.get(r["BCODE"], 0.0) + float(r["QTY"])
+    codes = {str(b or "").strip() for b in bcodes}
+    return [
+        d
+        for d in found.values()
+        if d["billno"] == tax_inv_no
+        or d["po"] in gr_billnos
+        or (d["more_grs"] and codes & set(d["qty_by_bcode"]))
+    ]
+
+
+def find_vendor_jm0(
+    *, vendor_acctno: str, tax_inv_no: str, gr_billnos: list[str], bcodes: list[str]
+) -> list[dict[str, Any]]:
+    """Read-only ``_vendor_jm0``; empty while PARTS9 writes are off."""
+    if not get_hq_receive_settings().write_enabled:
+        return []
+    try:
+        with writer_engine_for_branch("hq").connect() as conn:
+            return _vendor_jm0(
+                conn,
+                vendor_acctno=vendor_acctno,
+                tax_inv_no=tax_inv_no,
+                gr_billnos=gr_billnos,
+                bcodes=bcodes,
+            )
+    except Exception as exc:
+        logger.error("JM0 lookup failed vendor=%s: %s", vendor_acctno, exc)
+        raise HqReceiveError(
+            "parts9_read_failed",
+            "ตรวจใบกำกับในระบบเก่าไม่ได้ — ยังไม่บันทึกอะไร กรุณากดบันทึกใหม่อีกครั้ง",
+        ) from exc
+
+
 def post_tax_invoice_jm0(
     plan: dict[str, Any],
     *,
@@ -183,6 +275,21 @@ def post_tax_invoice_jm0(
                 )
 
             _assert_sources_carry_no_vat(conn, list(plan.get("source_gr_billnos") or []))
+            # The source rows are locked now, so an invoice posted since the caller's
+            # check is visible here.
+            for other in _vendor_jm0(
+                conn,
+                vendor_acctno=acctno,
+                tax_inv_no=billno,
+                gr_billnos=list(plan.get("source_gr_billnos") or []),
+                bcodes=[str(ln.get("bcode") or "") for ln in lines],
+            ):
+                if other["billno"] not in (plan.get("known_jm0") or []):
+                    raise HqReceiveError(
+                        "tax_inv_concurrent",
+                        f"มีการบันทึกใบกำกับ {other['billno']} ของใบส่งของชุดนี้เข้ามาพร้อมกัน — "
+                        "ยังไม่บันทึกใบนี้ กรุณาโหลดหน้ารอจัดการใหม่แล้วตรวจอีกครั้ง",
+                    )
 
             for ln in lines:
                 bcode = str(ln.get("bcode") or "").strip()
