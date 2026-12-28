@@ -1892,6 +1892,56 @@ def test_bill_thumbs_allow_deleting_the_last_image():
     assert "none" in body["empty"]
 
 
+def test_create_note_select_all_bills_updates_count_and_total():
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    assert node, "node is required to check bill select-all"
+    html = page(user_name="ทดสอบ", site="HQ", write_enabled=True)
+    assert 'id="btnSelectAllBills"' in html
+    assert 'id="btnClearAllBills"' in html
+    select = html[html.index("function selectedBillTotal") : html.index("function resolveDiscAmount")]
+    status = html[html.index("function updateBillSelectStatus") : html.index("function billMatchNeedsAck")]
+    program = (
+        "const els = {};\n"
+        "const $ = id => (els[id] ||= {});\n"
+        "let boxes = [];\n"
+        "$('billList').querySelectorAll = sel => boxes.filter(b => !sel.includes(':checked') || b.checked);\n"
+        "$('noteBillMonth').value = '2026-12';\n"
+        "const fmtMoney = n => Number(n).toFixed(2);\n"
+        "let synced = 0;\n"
+        "function syncDiscPreview() { synced += 1; }\n"
+        "function updateWizardNextState() {}\n"
+        f"{select}\n{status}\n"
+        "const box = (amt, disabled) => ({checked: false, disabled: !!disabled, dataset: {amt: String(amt)}});\n"
+        "const snap = () => ({n: $('billSelectStatus').textContent, total: $('billSelectTotal').textContent,\n"
+        "  all: $('btnSelectAllBills').disabled, clear: $('btnClearAllBills').disabled,\n"
+        "  checked: boxes.map(b => b.checked), synced});\n"
+        "const out = {};\n"
+        "updateBillSelectStatus(); out.empty = snap();\n"
+        "boxes = [box(100.5), box(200), box(999, true)];\n"
+        "updateBillSelectStatus(); out.loaded = snap();\n"
+        "boxes[0].checked = true; updateBillSelectStatus(); out.partial = snap();\n"
+        "$('btnSelectAllBills').onclick(); out.all = snap();\n"
+        "$('btnClearAllBills').onclick(); out.cleared = snap();\n"
+        "process.stdout.write(JSON.stringify(out));\n"
+    )
+    out = json.loads(subprocess.check_output([node, "-e", program], text=True))
+    assert (out["empty"]["all"], out["empty"]["clear"]) == (True, True)
+    assert (out["loaded"]["all"], out["loaded"]["clear"]) == (False, True)
+    assert (out["partial"]["all"], out["partial"]["clear"]) == (False, False)
+    assert out["all"]["checked"] == [True, True, False]
+    assert out["all"]["n"] == "เลือก 2 บิล"
+    assert out["all"]["total"] == "ยอดรวม 300.50 บาท"
+    assert (out["all"]["all"], out["all"]["clear"]) == (True, False)
+    assert out["cleared"]["checked"] == [False, False, False]
+    assert out["cleared"]["n"] == "เลือก 0 บิล"
+    assert out["cleared"]["total"] == "ยอดรวม 0.00 บาท"
+    assert out["cleared"]["synced"] == out["all"]["synced"] + 1
+
+
 def test_list_note_bills_with_lines_unvouchered_only(monkeypatch):
     from src.pay_notes import parts9 as p9
 

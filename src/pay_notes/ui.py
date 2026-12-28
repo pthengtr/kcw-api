@@ -885,6 +885,10 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
                 ยืนยันว่าตรวจบิลแล้ว
               </label>
             </div>
+            <div class="bank-actions" style="margin:0 0 .4rem">
+              <button type="button" class="btn sm" id="btnSelectAllBills" disabled>เลือกทั้งหมด</button>
+              <button type="button" class="btn sm ghost" id="btnClearAllBills" disabled>ยกเลิกการเลือกทั้งหมด</button>
+            </div>
             <div class="table-wrap mob-cards" style="border:1px solid var(--line); border-radius:.55rem .55rem 0 0">
               <table>
                 <thead>
@@ -3704,6 +3708,15 @@ function selectedBillTotal() {
   const checked = [...$('billList').querySelectorAll('input[type=checkbox]:checked')];
   return { n: checked.length, total: checked.reduce((s, cb) => s + (Number(cb.dataset.amt) || 0), 0) };
 }
+function selectableBillBoxes() {
+  return [...$('billList').querySelectorAll('input[type=checkbox]')].filter(cb => !cb.disabled);
+}
+function setAllBillsSelected(on) {
+  selectableBillBoxes().forEach(cb => { cb.checked = on; });
+  updateBillSelectStatus();
+}
+$('btnSelectAllBills').onclick = () => setAllBillsSelected(true);
+$('btnClearAllBills').onclick = () => setAllBillsSelected(false);
 function resolveDiscAmount(bill) {
   const raw = Number($('discInput').value || 0);
   if (discMode === 'percent') return Math.round(bill * Math.min(raw, 100) / 100 * 100) / 100;
@@ -3732,6 +3745,8 @@ function updateBillSelectStatus() {
   const { n, total } = selectedBillTotal();
   $('billSelectStatus').textContent = `เลือก ${n} บิล`;
   $('billSelectTotal').textContent = `ยอดรวม ${fmtMoney(total)} บาท`;
+  $('btnSelectAllBills').disabled = selectableBillBoxes().every(cb => cb.checked);
+  $('btnClearAllBills').disabled = n === 0;
   syncDiscPreview();
   updateWizardNextState();
   if (!$('noteBillMonth').value) {
