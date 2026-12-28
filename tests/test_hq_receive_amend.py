@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -538,7 +539,7 @@ def test_service_amend_vendor_billno_only_persists_and_audits(memory, monkeypatc
     old = memory.get_receipt(rid)
     payload = _edit_payload(old, vendor_billno="IV261200066", reason="แก้เลขบิลเจ้าหนี้")
 
-    def fake_amend(o, n, *, operator):
+    def fake_amend(o, n, *, operator, **_kw):
         assert clean_vendor_billno(n.get("vendor_billno")) == "IV261200066"
         return {
             "dry_run": False,
@@ -1293,7 +1294,7 @@ def test_service_amend_persists_receipt_and_audit(memory, monkeypatch):
     payload["bill_net"] = 383.5
     seen: dict[str, Any] = {}
 
-    def fake_amend(o, n, *, operator):
+    def fake_amend(o, n, *, operator, **_kw):
         seen["status_during"] = memory.get_receipt(rid)["status"]
         seen["operator"] = operator
         return {"dry_run": False, "status": "amended", "pimas_billno": BILLNO, "aftertax": 383.5,
@@ -1348,7 +1349,7 @@ def test_service_failed_parts9_write_releases_claim_and_keeps_data(memory, monke
     payload["lines"][0]["line_total"] = 250.0
     payload["bill_net"] = 303.5
 
-    def boom(o, n, *, operator):
+    def boom(o, n, *, operator, **_kw):
         raise HqReceiveError("payable_paid", "บิลนี้ชำระเจ้าหนี้แล้ว")
 
     monkeypatch.setattr(service, "amend_vendor_receive", boom)
@@ -1367,7 +1368,7 @@ def test_service_supabase_failure_after_parts9_keeps_claim(memory, monkeypatch):
     payload = _edit_payload(old)
     payload["lines"][0]["line_total"] = 250.0
     payload["bill_net"] = 303.5
-    monkeypatch.setattr(service, "amend_vendor_receive", lambda o, n, *, operator: {
+    monkeypatch.setattr(service, "amend_vendor_receive", lambda o, n, *, operator, **_kw: {
         "dry_run": False, "pimas_billno": BILLNO, "aftertax": 303.5, "old_aftertax": 267.5})
 
     def down(*a, **k):
@@ -1422,7 +1423,7 @@ def test_save_amendment_retry_keeps_single_history_row(memory, monkeypatch):
     payload = _edit_payload(old)
     payload["lines"][0]["line_total"] = 250.0
     payload["bill_net"] = 303.5
-    monkeypatch.setattr(service, "amend_vendor_receive", lambda o, n, *, operator: {
+    monkeypatch.setattr(service, "amend_vendor_receive", lambda o, n, *, operator, **_kw: {
         "dry_run": False, "pimas_billno": BILLNO, "aftertax": 303.5, "old_aftertax": 267.5,
         "beforetax": 280.0, "tax": 23.5, "warnings": [], "stock_changes": [], "cost_changes": [],
         "po_changes": [],
@@ -1837,3 +1838,130 @@ def test_history_detail_amendments_always_expose_changes_as_list(memory):
     )
     plain = service.history_detail_payload(plain_rid)
     assert plain["amendments"] == []
+
+
+# ---------------------------------------------------------------- ใบส่งของ → บิล VAT
+
+
+def _jm0_row(billno, po, remarks, bcode="A1"):
+    return {"BILLNO": billno, "BILLDATE": datetime(2026, 12, 20), "BEFORETAX": 250.0, "TAX": 17.5,
+            "AFTERTAX": 267.5, "PO": po, "REMARKS": remarks, "BCODE": bcode, "QTY": 2.0}
+
+
+class _TaxConn(FakeConn):
+    """PARTS9 that also holds tax invoices (JOURMODE 0)."""
+
+    jm0: list = []
+
+    def execute(self, stmt, params=None):
+        if "LIKE 'JM0 GR%'" in str(stmt):
+            return _Res(list(self.jm0))
+        return super().execute(stmt, params)
+
+
+@pytest.fixture
+def note_to_vat(memory, monkeypatch):
+    """An unlocked bill without VAT, and PARTS9 invoices that may already claim its VAT."""
+    from src.hq_receive.writers import tax_invoice_pimas
+
+    monkeypatch.setattr(db_v2, "_MEMORY_TAX_DOCS", {})
+    monkeypatch.setattr(db_v2, "_MEMORY_TAX_ALLOC", [])
+
+    def build(jm0, *, doc_type="delivery_note", seen_by_check=None):
+        _settings(monkeypatch, write_enabled=False)
+        vat_mode = "non_vat" if doc_type == "non_vat" else "inclusive"
+        rid = service.create_draft(_payload(doc_type=doc_type, vat_mode=vat_mode), actor="t")["receipt_id"]
+        memory.mark_confirmed(rid, kcw_billno=BILLNO, pimas_billno=BILLNO, actor="t", dry_run=False)
+        old = db_v2.unlock_receipt(rid, actor="t", reason="ทดสอบ")
+        conn = _conn_for(old)
+        conn.__class__ = _TaxConn
+        conn.jm0 = jm0
+        _wire_writer(monkeypatch, conn)
+        _enabled(monkeypatch)
+        monkeypatch.setattr(db_v2, "tax_overlay_in_memory", lambda: True)
+        checked = jm0 if seen_by_check is None else seen_by_check
+        monkeypatch.setattr(
+            tax_invoice_pimas, "find_vendor_jm0",
+            lambda **kw: tax_invoice_pimas._vendor_jm0(
+                SimpleNamespace(execute=lambda *_a: _Res(list(checked))), **kw),
+        )
+        return old, conn
+
+    return build
+
+
+def _link(billno, *receipt_ids):
+    doc = db_v2.save_tax_invoice_doc({"vendor_acctno": "V1", "tax_inv_no": billno})
+    db_v2.save_tax_allocations(
+        [{"tax_doc_id": doc["tax_doc_id"], "receipt_id": r, "allocated_net": 100} for r in receipt_ids]
+    )
+
+
+def _as_vat_bill(old):
+    payload = _edit_payload(old, bill_net=267.5)
+    for ln, total in zip(payload["lines"], (214.0, 53.5)):
+        ln["line_total"] = total
+    return payload
+
+
+def _pimas_writes(conn):
+    return conn.sql("UPDATE dbo.PIMAS") + conn.sql("UPDATE dbo.PIDET") + conn.sql("INSERT INTO")
+
+
+@pytest.mark.parametrize("doc_type", ["delivery_note", "non_vat"])  # non_vat: the two-step way round
+@pytest.mark.parametrize(
+    "row, linked",
+    [
+        (_jm0_row("TX-1", BILLNO, f"JM0 GR {BILLNO}"), []),  # nothing reached Supabase
+        (_jm0_row("TX-1", "GR-OTHER", "JM0 GR GR-OTHER +1"), ["other"]),  # stored for one of two
+    ],
+)
+def test_note_with_unfinished_tax_invoice_cannot_become_vat(note_to_vat, memory, doc_type, row, linked):
+    old, conn = note_to_vat([row], doc_type=doc_type)
+    if linked:
+        _link("TX-1", *linked)
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(old["receipt_id"], _as_vat_bill(old), actor="t")
+    assert e.value.code == "amend_tax_unlinked" and "TX-1" in e.value.message
+    assert _pimas_writes(conn) == []
+    assert memory.get_receipt(old["receipt_id"])["status"] == "editing"
+
+
+def test_tax_invoice_posted_during_the_edit_is_caught_in_the_transaction(note_to_vat, memory):
+    old, conn = note_to_vat([_jm0_row("TX-1", BILLNO, f"JM0 GR {BILLNO}")], seen_by_check=[])
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(old["receipt_id"], _as_vat_bill(old), actor="t")
+    assert e.value.code == "amend_tax_concurrent" and "TX-1" in e.value.message
+    assert _pimas_writes(conn) == []
+    assert memory.get_receipt(old["receipt_id"])["status"] == "editing"
+
+
+def test_unreadable_match_state_refuses_the_change(note_to_vat, monkeypatch):
+    old, conn = note_to_vat([_jm0_row("TX-1", BILLNO, f"JM0 GR {BILLNO}")])
+
+    def down(*_a):
+        raise HqReceiveError("tax_overlay_failed", "down")
+
+    monkeypatch.setattr(db_v2, "list_vendor_tax_docs", down)
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(old["receipt_id"], _as_vat_bill(old), actor="t")
+    assert e.value.code == "tax_overlay_failed" and _pimas_writes(conn) == []
+
+
+@pytest.mark.parametrize("jm0", [[], [_jm0_row("TX-9", "GR-X", "JM0 GR GR-X +1")]])
+def test_note_without_own_tax_invoice_still_becomes_vat(note_to_vat, memory, jm0):
+    """TX-9 shares a product code but is fully matched to two other notes."""
+    old, conn = note_to_vat(jm0)
+    if jm0:
+        _link("TX-9", "other-1", "other-2")
+    out = service.amend_receipt(old["receipt_id"], _as_vat_bill(old), actor="t")
+    assert out["dry_run"] is False
+    (_, header), = conn.sql("SET JOURMODE = :jourmode, JOURDATE = :billdate, BILLDATE = :billdate, BOOKNO")
+    assert header["jourmode"] == "1" and header["tax"] == 17.5
+    assert memory.get_receipt(old["receipt_id"])["doc_type"] == "tax_invoice"
+
+
+def test_other_edits_of_a_note_do_not_run_the_vat_check(note_to_vat):
+    old, conn = note_to_vat([_jm0_row("TX-1", BILLNO, f"JM0 GR {BILLNO}")])
+    payload = _edit_payload(old, doc_type="delivery_note", bill_net=267.5, notes="แก้หมายเหตุ")
+    assert service.amend_receipt(old["receipt_id"], payload, actor="t")["dry_run"] is False
