@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -31,6 +32,7 @@ from src.pay_notes.db import (
     patch_reminder,
     update_vendor_bank,
     vendor_bank_payload,
+    vendor_bill_dates,
 )
 from src.pay_notes.net import is_tailscale_cg_nat
 from src.pay_notes.baht_text import baht_text
@@ -88,6 +90,7 @@ from src.stock_check.auth import TokenError, mint_access_token, verify_access_to
 
 router = APIRouter(prefix="/pay-notes", tags=["pay-notes"])
 _BKK = ZoneInfo("Asia/Bangkok")
+logger = logging.getLogger(__name__)
 
 
 def _settings():
@@ -460,6 +463,37 @@ def api_vendors(request: Request, q: str = ""):
     return rows
 
 
+def _with_vendor_bill_dates(
+    acctno: str, bills: list[dict[str, Any]], *, newest_first: bool = False
+) -> list[dict[str, Any]]:
+    """Show the supplier's bill date as BILLDATE, re-sorted by it. Display only.
+
+    Bills without a keyed supplier date keep ``PIMAS.BILLDATE``.
+    """
+    if not bills:
+        return bills
+    try:
+        dates = vendor_bill_dates(
+            get_pay_notes_supabase_client(),
+            acctno,
+            [str(b.get("BILLNO") or "") for b in bills],
+        )
+    except Exception:
+        logger.exception("vendor bill dates unavailable for %s; showing PIMAS.BILLDATE", acctno)
+        return bills
+    if not dates:
+        return bills
+    out = [
+        {**b, "BILLDATE": dates.get(str(b.get("BILLNO") or "").strip()) or b.get("BILLDATE")}
+        for b in bills
+    ]
+    out.sort(
+        key=lambda b: (str(b.get("BILLDATE") or ""), str(b.get("BILLNO") or "")),
+        reverse=newest_first,
+    )
+    return out
+
+
 @router.get("/api/bills")
 def api_bills(request: Request, acctno: str = "", noteno: str = ""):
     _, err = _require_api(request)
@@ -477,6 +511,9 @@ def api_bills(request: Request, acctno: str = "", noteno: str = ""):
             rows = list_pickable_bills(settings.site, acct)
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=502)
+    rows = _with_vendor_bill_dates(acct, rows, newest_first=True)
+    # Edit list: bills already on the note stay on top.
+    rows.sort(key=lambda b: not b.get("attached"))
     return rows
 
 
@@ -1398,6 +1435,7 @@ def _note_detail_response(settings, acctno: str, noteno: str):
         payments = list_voucher_payments(settings.site, voucno) if voucno else []
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=502)
+    bills = _with_vendor_bill_dates(acctno, bills)
     totals = _note_totals(header, rem)
     return {
         "header": header,
