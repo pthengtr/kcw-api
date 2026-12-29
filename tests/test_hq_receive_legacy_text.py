@@ -103,6 +103,68 @@ def test_resolve_legacy_vendor_billno_separates_pay_note():
     assert resolve_legacy_vendor_billno(billno="BN691200310", noteno="") == "BN691200310"
 
 
+def test_plan_imported_pay_note_vendor_fix():
+    from src.hq_receive.legacy_text import plan_imported_pay_note_vendor_fix
+
+    # Reported PARTS9 imports: overlay stored ใบวางบิล, PARTS9 BILLNO is the invoice.
+    cmt = plan_imported_pay_note_vendor_fix(
+        overlay_vendor_billno="7cmt16-30/69",
+        overlay_doc_no="7cmt16-30/69",
+        pimas_billno="69003294",
+        pimas_noteno="7cmt16-30/69",
+    )
+    assert cmt == {
+        "vendor_billno": "69003294",
+        "old_vendor_billno": "7cmt16-30/69",
+        "doc_no": "69003294",
+    }
+    state = plan_imported_pay_note_vendor_fix(
+        overlay_vendor_billno="7STATE11/69",
+        overlay_doc_no="7STATE11/69",
+        pimas_billno="B2611-0866",
+        pimas_noteno="7STATE11/69",
+    )
+    assert state["vendor_billno"] == "B2611-0866"
+    # Already showing the creditor invoice — leave it.
+    assert (
+        plan_imported_pay_note_vendor_fix(
+            overlay_vendor_billno="69003294",
+            overlay_doc_no="69003294",
+            pimas_billno="69003294",
+            pimas_noteno="7cmt16-30/69",
+        )
+        is None
+    )
+    # Legacy BN*: NOTENO still holds the supplier invoice.
+    assert (
+        plan_imported_pay_note_vendor_fix(
+            overlay_vendor_billno="0IS69120103",
+            overlay_doc_no="0IS69120103",
+            pimas_billno="BN691200310",
+            pimas_noteno="0IS69120103",
+        )
+        is None
+    )
+    # Staff-typed overlay number that is neither BILLNO nor NOTENO is not this bug.
+    assert (
+        plan_imported_pay_note_vendor_fix(
+            overlay_vendor_billno="IV69/640323511",
+            overlay_doc_no="IV69/640323511",
+            pimas_billno="V69/640323511",
+            pimas_noteno="",
+        )
+        is None
+    )
+    # Keep a distinct doc_no if staff already changed it.
+    kept = plan_imported_pay_note_vendor_fix(
+        overlay_vendor_billno="7MC7/69",
+        overlay_doc_no="OTHER-DOC",
+        pimas_billno="692368",
+        pimas_noteno="7MC7/69",
+    )
+    assert kept == {"vendor_billno": "692368", "old_vendor_billno": "7MC7/69"}
+
+
 def test_truncate_sql_nvarchar_right_utf16():
     # emoji = 2 UTF-16 units; keep the end within 4 units
     assert truncate_sql_nvarchar_right("ab😀cd", 4) == "😀cd"
