@@ -515,7 +515,12 @@ def test_invoice_normalize_and_score():
         }
     )
     assert structured["vendor_billno"] == "IV-1"
+    assert structured["bill_date"] == "2026-11-07"
     assert structured["lines"][0]["amount"] == 100
+    buddhist = _normalize_structured({"vendor_billno": "IV-1", "bill_date": "2569-11-07", "lines": []})
+    assert buddhist["bill_date"] == "2026-11-07"
+    dmy = _normalize_structured({"vendor_billno": "IV-1", "bill_date": "07/11/2569", "lines": []})
+    assert dmy["bill_date"] == "2026-11-07"
     score = _score_match(
         {"raw_code": "07051647", "raw_name": "ไส้กรอง", "qty": 2},
         {"bcode": "07051647", "descr": "ไส้กรองเครื่อง", "qty": 2},
@@ -699,8 +704,10 @@ def test_assert_vendor_bill_header_requires_no_and_date():
     with pytest.raises(HqReceiveError) as exc:
         assert_vendor_bill_header({"vendor_billno": "INV-1", "vendor_bill_date": ""})
     assert exc.value.code == "missing_vendor_bill_date"
+    assert_vendor_bill_header({"vendor_billno": "INV-1", "vendor_bill_date": "01/12/2026"})
+    assert_vendor_bill_header({"vendor_billno": "INV-1", "vendor_bill_date": "01/12/2569"})
     with pytest.raises(HqReceiveError) as exc:
-        assert_vendor_bill_header({"vendor_billno": "INV-1", "vendor_bill_date": "01/12/2026"})
+        assert_vendor_bill_header({"vendor_billno": "INV-1", "vendor_bill_date": "not-a-date"})
     assert exc.value.code == "missing_vendor_bill_date"
 
 

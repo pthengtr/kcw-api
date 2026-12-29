@@ -398,19 +398,34 @@ def _header_body(payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
     vendor_billno = clean_vendor_billno(payload.get("vendor_billno"))
     doc_no_raw = payload.get("doc_no")
     doc_no = clean_vendor_billno(doc_no_raw) if doc_no_raw else vendor_billno
+    vendor_bill_date = normalize_keyed_ce_date(
+        payload.get("vendor_bill_date"),
+        error_code="bad_vendor_bill_date",
+        error_label="วันที่บิล",
+    )
+    receive_date = normalize_keyed_ce_date(
+        payload.get("receive_date") or date.today().isoformat(),
+        error_code="bad_receive_date",
+        error_label="วันที่รับ",
+    )
+    doc_date = normalize_keyed_ce_date(
+        payload.get("doc_date") or vendor_bill_date,
+        error_code="bad_doc_date",
+        error_label="วันที่เอกสาร",
+    )
     return {
         "header_discounts": chain if len(chain) > 1 else None,
         "vendor_acctno": str(payload.get("vendor_acctno") or "").strip(),
         "vendor_name": payload.get("vendor_name"),
         "vendor_billno": vendor_billno,
-        "vendor_bill_date": payload.get("vendor_bill_date") or None,
-        "receive_date": payload.get("receive_date") or date.today().isoformat(),
+        "vendor_bill_date": vendor_bill_date,
+        "receive_date": receive_date,
         "pay_method": payload.get("pay_method") or "credit",
         "receiver": payload.get("receiver") or actor,
         "extraction_id": payload.get("extraction_id"),
         "doc_type": doc_type,
         "doc_no": doc_no,
-        "doc_date": payload.get("doc_date") or payload.get("vendor_bill_date") or None,
+        "doc_date": doc_date,
         "vat_mode": vat_mode,
         "calc_mode": payload.get("calc_mode") or "reverse",
         "header_discount_type": hdr_type,
@@ -463,8 +478,46 @@ def save_draft(receipt_id: str, payload: dict[str, Any], *, actor: str) -> dict[
             body["vendor_billno"] = clean_vendor_billno(body.get("vendor_billno"))
         if "doc_no" in body and body.get("doc_no") is not None:
             body["doc_no"] = clean_vendor_billno(body.get("doc_no"))
+        _normalize_header_dates(body)
     body["updated_by"] = actor
     return db.update_receipt(receipt_id, body)
+
+
+def _normalize_header_dates(body: dict[str, Any]) -> None:
+    """Convert any keyed header dates on a partial draft save to ค.ศ. ISO."""
+    labels = (
+        ("vendor_bill_date", "bad_vendor_bill_date", "วันที่บิล"),
+        ("receive_date", "bad_receive_date", "วันที่รับ"),
+        ("doc_date", "bad_doc_date", "วันที่เอกสาร"),
+    )
+    for key, code, label in labels:
+        if key in body and body.get(key):
+            body[key] = normalize_keyed_ce_date(
+                body.get(key), error_code=code, error_label=label
+            )
+
+
+def _normalize_receipt_keyed_dates(receipt: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy whose keyed dates are stored as ค.ศ. before PARTS9 post."""
+    out = dict(receipt)
+    _normalize_header_dates(out)
+    return out
+
+
+def _persist_normalized_receipt_dates(
+    receipt_id: str, receipt: dict[str, Any], *, actor: str
+) -> None:
+    """Write converted ค.ศ. dates back to a still-draft overlay before confirm."""
+    stored = db.get_receipt(receipt_id)
+    patch: dict[str, Any] = {}
+    for key in ("vendor_bill_date", "receive_date", "doc_date"):
+        new = str(receipt.get(key) or "").strip()[:10]
+        old = str(stored.get(key) or "").strip()[:10]
+        if new and new != old:
+            patch[key] = receipt[key]
+    if patch:
+        patch["updated_by"] = actor
+        db.update_receipt(receipt_id, patch)
 
 
 def _enrich_lines_with_packs(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -844,8 +897,10 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
         "vendor_billno": vendor_billno,
         "doc_no": clean_vendor_billno(receipt.get("doc_no")) or vendor_billno,
     }
+    receipt = _normalize_receipt_keyed_dates(receipt)
     # Required on confirm only (draft save may omit); delivery_note uses DO no/date here.
     assert_vendor_bill_header(receipt)
+    _persist_normalized_receipt_dates(receipt_id, receipt, actor=actor)
 
     # Duplicate vendor-bill guard (double-click / retry safety) — after truncation.
     dup = db_v2.find_duplicate_vendor_bill(
@@ -873,6 +928,7 @@ def confirm_receipt(receipt_id: str, *, actor: str) -> dict[str, Any]:
             "vendor_billno": vendor_billno,
             "doc_no": clean_vendor_billno(receipt.get("doc_no")) or vendor_billno,
         }
+        receipt = _normalize_receipt_keyed_dates(receipt)
         result = post_vendor_receive(receipt, operator=actor)
         warnings.extend(result.get("warnings") or [])
     except Exception:
@@ -2837,6 +2893,11 @@ def fill_vendor_claim_dn(
         raise HqReceiveError("missing_dn", "ไม่พบเลข KCDN")
     if not note:
         raise HqReceiveError("missing_vendor_dn", "กรอกเลขที่ใบรับของเคลมจากเจ้าหนี้")
+    vendor_dn_date = normalize_keyed_ce_date(
+        vendor_dn_date,
+        error_code="bad_vendor_dn_date",
+        error_label="วันที่ใบรับของเคลม",
+    )
     receives = list(claim.get("receives") or [])
     hit = None
     for rec in receives:

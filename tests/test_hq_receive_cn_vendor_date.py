@@ -82,7 +82,22 @@ def test_normalize_buddhist_year_matches_tax_invoice_rule():
     )
 
 
-@pytest.mark.parametrize("bad", ["0069-09-29", "2026-13-01", "2079-12-31", "29/09/2569", "3112-09-29"])
+def test_normalize_dmy_buddhist_and_ce_years():
+    assert (
+        normalize_keyed_ce_date(
+            "29/09/2569", error_code="bad_vendor_cn_date", error_label="วันที่ใบลดหนี้"
+        )
+        == "2026-09-29"
+    )
+    assert (
+        normalize_keyed_ce_date(
+            "29/09/2026", error_code="bad_vendor_cn_date", error_label="วันที่ใบลดหนี้"
+        )
+        == "2026-09-29"
+    )
+
+
+@pytest.mark.parametrize("bad", ["0069-09-29", "2026-13-01", "2079-12-31", "3112-09-29"])
 def test_impossible_vendor_cn_date_is_refused(bad):
     with pytest.raises(HqReceiveError) as ei:
         normalize_keyed_ce_date(

@@ -850,6 +850,17 @@ function dmyToIso(v){
   if(dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo-1 || dt.getUTCDate() !== d) return undefined;
   return y + '-' + pad2(mo) + '-' + pad2(d);
 }
+function isoKeyedToCe(v){
+  const raw = String(v||'').trim();
+  if(!raw) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if(!m) return undefined;
+  let y = Number(m[1]); const mo = Number(m[2]); const d = Number(m[3]);
+  if(y > 2400) y -= 543; /* พ.ศ. → ค.ศ. */
+  const dt = new Date(Date.UTC(y, mo-1, d));
+  if(dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo-1 || dt.getUTCDate() !== d) return undefined;
+  return y + '-' + pad2(mo) + '-' + pad2(d);
+}
 function maskDmy(inp){
   const digits = inp.value.replace(/\D/g,'').slice(0,8);
   let out = digits;
@@ -1179,7 +1190,7 @@ function wireTaxMatchPanel(root, it, done, fail){
     try{
       const saved = await api('/tax-invoices', {method:'POST', body: JSON.stringify({
         vendor_acctno: acct, tax_inv_no: no,
-        tax_inv_date: $('[data-tdate]').value,
+        tax_inv_date: isoKeyedToCe($('[data-tdate]').value),
         received_date: new Date().toISOString().slice(0,10),
         doc_base: round2(c.net - c.vat), doc_vat: c.vat, doc_net: c.net,
         receipt_ids: c.receipt_ids, line_allocations: c.line_allocations,
@@ -1317,7 +1328,7 @@ function wireQueueRowActions(tr, expandTr, it){
   if(kind === 'credit_note' && saveBtn){
     saveBtn.onclick = async ()=>{
       const no = expandTr.querySelector('[data-cnno]').value.trim();
-      const dt = expandTr.querySelector('[data-cndate]').value || null;
+      const dt = isoKeyedToCe(expandTr.querySelector('[data-cndate]').value);
       try{
         await api('/credit-notes/' + encodeURIComponent(it.id) + '/vendor-doc', {
           method:'POST', body: JSON.stringify({vendor_cn_no: no, vendor_cn_date: dt})});
@@ -1329,7 +1340,7 @@ function wireQueueRowActions(tr, expandTr, it){
   if(kind === 'claim_dn' && saveBtn){
     saveBtn.onclick = async ()=>{
       const no = expandTr.querySelector('[data-dnno]').value.trim();
-      const dt = expandTr.querySelector('[data-dndate]').value || null;
+      const dt = isoKeyedToCe(expandTr.querySelector('[data-dndate]').value);
       const claimId = p.claim_id || String(it.id||'').split(':')[0];
       const dn = p.dn_billno || '';
       try{
@@ -3820,7 +3831,7 @@ function openClaimDnFill(row, claimId, dnBillno){
   <div class="meta" style="margin-top:4px">KCDN ชั่วคราว ${esc(dnBillno)} — เปลี่ยนเฉพาะ BILLNO · เก็บเลขภายในใน REMARKS</div>`;
   panel.querySelector('[data-dn-save]').onclick = async ()=>{
     const no = panel.querySelector('[data-dnno]').value.trim();
-    const dt = panel.querySelector('[data-dndate]').value || null;
+    const dt = isoKeyedToCe(panel.querySelector('[data-dndate]').value);
     if(!no){ showBanner('กรอกเลขที่ใบรับของเคลมจากเจ้าหนี้', true); return; }
     try{
       await api('/claims/' + encodeURIComponent(claimId) + '/vendor-dn', {
