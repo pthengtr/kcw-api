@@ -524,6 +524,9 @@ def create_tax_invoice(
     if not receipt_ids:
         raise HqReceiveError("missing_receipts", "เลือกใบส่งของที่จะจับคู่ อย่างน้อย 1 ใบ")
     tax_inv_date = _tax_invoice_date(tax_inv_date)
+    received_date = normalize_keyed_ce_date(
+        received_date, error_code="bad_received_date", error_label="วันที่รับใบกำกับ"
+    )
     db_v2.tax_overlay_in_memory()  # refuses here, before PARTS9, when Supabase is down
     ids, full = _load_matchable_receipts(receipt_ids, str(vendor_acctno or "").strip())
     vendor_acctno = str(vendor_acctno or full[ids[0]].get("vendor_acctno") or "").strip()

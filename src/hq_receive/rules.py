@@ -6,13 +6,12 @@ Writes stay HQ-only (KSS) and are gated by HQ_RECEIVE_PIMAS_WRITE_ENABLED.
 
 from __future__ import annotations
 
-import re
-from datetime import date
 from typing import Any
 
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.legacy_text import clean_vendor_billno
+from src.utils.dates import KeyedDateError, normalize_keyed_ce_iso
 
 # Default tolerances when env not set (percent for cost; absolute units for qty).
 DEFAULT_COST_TOLERANCE_PCT = 2.0
@@ -283,25 +282,19 @@ def normalize_keyed_ce_date(
 ) -> str | None:
     """Keyed document date as a CE ISO date.
 
-    Staff type พ.ศ. years (2569) into the date box. Overlay ``date`` columns
-    accept that year, then print adds 543 again (2569 → 3112). PARTS9
-    ``smalldatetime`` also ends in 2079. Same rule as tax-invoice receive.
+    Staff type พ.ศ. years (2569) or ``DD/MM/YYYY``. Overlay ``date`` columns
+    accept a Buddhist year as-is, then print adds 543 again (2569 → 3112).
+    PARTS9 ``smalldatetime`` also ends in 2079. Shared parser, always store ค.ศ.
     """
-    raw = str(value or "").strip()[:10]
+    raw = str(value or "").strip()
     if not raw:
         return None
     try:
-        year, month, day = (int(x) for x in raw.split("-"))
-        if year > 2400:
-            year -= 543
-        parsed = date(year, month, day)
-    except ValueError:
-        parsed = None
-    if parsed is None or not 2000 <= parsed.year <= date.today().year + 1:
+        return normalize_keyed_ce_iso(value)
+    except KeyedDateError:
         raise HqReceiveError(
             error_code, f"{error_label} {raw} ไม่ถูกต้อง — ตรวจวัน/เดือน/ปีอีกครั้ง"
-        )
-    return parsed.isoformat()
+        ) from None
 
 
 def assert_vendor_bill_header(receipt: dict[str, Any]) -> None:
@@ -313,9 +306,15 @@ def assert_vendor_bill_header(receipt: dict[str, Any]) -> None:
     billno = clean_vendor_billno(receipt.get("vendor_billno"))
     if not billno:
         raise HqReceiveError("missing_vendor_billno", "กรุณากรอกเลขที่บิลเจ้าหนี้")
-    raw_date = str(receipt.get("vendor_bill_date") or "").strip()[:10]
-    if not raw_date or not re.match(r"^\d{4}-\d{2}-\d{2}$", raw_date):
+    raw_date = str(receipt.get("vendor_bill_date") or "").strip()
+    if not raw_date:
         raise HqReceiveError("missing_vendor_bill_date", "กรุณากรอกวันที่บิล")
+    try:
+        normalize_keyed_ce_date(
+            raw_date, error_code="bad_vendor_bill_date", error_label="วันที่บิล"
+        )
+    except HqReceiveError:
+        raise HqReceiveError("missing_vendor_bill_date", "กรุณากรอกวันที่บิล") from None
 
 
 def assert_confirmable(receipt: dict[str, Any]) -> list[dict[str, Any]]:

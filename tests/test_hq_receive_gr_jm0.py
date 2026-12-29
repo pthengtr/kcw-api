@@ -402,7 +402,13 @@ def test_buddhist_year_invoice_date_is_saved_as_ce(kcy):
     assert out["tax_inv_date"] == "2026-11-30"
 
 
-@pytest.mark.parametrize("bad", ["0069-11-30", "2026-13-01", "2079-12-31", "30/11/2569"])
+def test_dmy_buddhist_invoice_date_is_saved_as_ce(kcy):
+    out = kcy.create(ALL_KCY, 16160.0, tax_inv_date="30/11/2569")
+    assert kcy.posted[0]["tax_inv_date"] == "2026-11-30"
+    assert out["tax_inv_date"] == "2026-11-30"
+
+
+@pytest.mark.parametrize("bad", ["0069-11-30", "2026-13-01", "2079-12-31"])
 def test_impossible_invoice_date_is_refused_before_any_write(kcy, bad):
     with pytest.raises(HqReceiveError) as ei:
         kcy.create(ALL_KCY, 16160.0, tax_inv_date=bad)

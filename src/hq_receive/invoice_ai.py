@@ -23,6 +23,7 @@ from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.iclow_open import list_open_lines
 from src.hq_receive.legacy_text import clean_ocr_vendor_billno
 from src.hq_receive.rules import classify_line, cost_mismatch, qty_mismatch
+from src.utils.dates import KeyedDateError, normalize_keyed_ce_iso
 
 logger = logging.getLogger("kcw.hq_receive.invoice_ai")
 
@@ -132,9 +133,13 @@ def _normalize_structured(raw: dict[str, Any]) -> dict[str, Any]:
                 "confidence": max(0.0, min(1.0, _as_float(line.get("confidence"), 0.5))),
             }
         )
-    bill_date = str(raw.get("bill_date") or "").strip()[:10]
-    if bill_date and not re.match(r"^\d{4}-\d{2}-\d{2}$", bill_date):
-        bill_date = ""
+    bill_date = ""
+    raw_bill_date = str(raw.get("bill_date") or "").strip()
+    if raw_bill_date:
+        try:
+            bill_date = normalize_keyed_ce_iso(raw_bill_date) or ""
+        except KeyedDateError:
+            bill_date = ""
     return {
         "vendor_name": str(raw.get("vendor_name") or "").strip(),
         "vendor_billno": clean_ocr_vendor_billno(raw.get("vendor_billno") or raw.get("billno")),
