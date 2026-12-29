@@ -14,7 +14,12 @@ from typing import Any
 from src.hq_receive import db, db_v2
 from src.hq_receive.guards import HqReceiveError
 from src.hq_receive.legacy_text import PO_LEN, clean_text, clean_vendor_billno
-from src.hq_receive.rules import line_received_qty, qty_tolerance, total_tolerance
+from src.hq_receive.rules import (
+    line_received_qty,
+    normalize_keyed_ce_date,
+    qty_tolerance,
+    total_tolerance,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -295,21 +300,9 @@ def _tax_invoice_date(value: str | None) -> str | None:
     Staff type พ.ศ. years (2569) into the date box. PARTS9 ``smalldatetime`` ends in
     2079, so such a year fails the whole JOURMODE=0 post.
     """
-    raw = str(value or "").strip()[:10]
-    if not raw:
-        return None
-    try:
-        year, month, day = (int(x) for x in raw.split("-"))
-        if year > 2400:
-            year -= 543
-        parsed = date(year, month, day)
-    except ValueError:
-        parsed = None
-    if parsed is None or not 2000 <= parsed.year <= date.today().year + 1:
-        raise HqReceiveError(
-            "bad_tax_inv_date", f"วันที่ใบกำกับ {raw} ไม่ถูกต้อง — ตรวจวัน/เดือน/ปีอีกครั้ง"
-        )
-    return parsed.isoformat()
+    return normalize_keyed_ce_date(
+        value, error_code="bad_tax_inv_date", error_label="วันที่ใบกำกับ"
+    )
 
 
 def _gr_billnos(receipts: list[dict[str, Any]]) -> list[str]:
