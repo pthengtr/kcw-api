@@ -25,7 +25,8 @@ PO consumption are untouched when only the vendor bill number changes:
   ``QTY``) and the new one applied with the confirm rule, so a PO line is never
   consumed twice. Refused when another bill / manual close took the line since.
 - ``ICMAS.COSTLAST`` / ``COSTNET`` / ``COSTSET1`` / ``DATELAST`` follow the new
-  cost only while this bill is still the one that set ``COSTLAST``. A product
+  cost only while this bill is still the one that set ``COSTLAST`` and no
+  later-dated purchase exists (two bills can carry the same unit cost). A product
   added by the edit takes this bill's account under the confirm rule
   (``kept_product_vendor``); a cost edit alone never touches ``ICMAS.VENDOR``.
 - When the creditor changes, ``ICMAS.VENDOR`` and the product's รอสั่งซื้อ rows move
@@ -36,7 +37,13 @@ PO consumption are untouched when only the vendor bill number changes:
   tax invoice match.
 - AP (``AFTERTAX``/``DUEAMT``) is rewritten on the same invoice, never added.
 
-Refused (nothing written): paid / pay-noted bill, posted or closed period,
+Paid bill: admin/exec may still correct the lines (split out free goods, unit price,
+discount, wording) when every money field, the creditor, bill no., dates and the
+total qty per product stay the same — see ``assert_paid_edit_neutral``. Only
+``PIMAS.LINES`` / ``DISCOUNT`` are written on the header; the voucher, paid flag
+and pay-note stamp are never touched.
+
+Refused (nothing written): any other edit of a paid bill, pay-noted bill, posted or closed period,
 canceled bill, credit-note bills, or when PARTS9 ``AFTERTAX`` matches neither
 the overlay bill being edited nor the amended totals. When PARTS9 was already
 corrected (e.g. VAT inclusive→exclusive) and the operator is catching the
@@ -70,6 +77,7 @@ from src.hq_receive.rules import (
     line_po_consumed_qty,
     line_received_qty,
     line_stock_qty,
+    normalize_keyed_ce_date,
     qty_tolerance,
 )
 from src.hq_receive.writers.receive_pimas import (
@@ -286,27 +294,35 @@ def assert_not_period_locked(*dates: Any) -> None:
             )
 
 
-def assert_pimas_amendable(row: dict[str, Any], *, old_noteno: str, acctno: str) -> None:
+def pimas_is_paid(row: dict[str, Any]) -> bool:
+    return bool(
+        _flag(row.get("PAID")) == "Y"
+        or str(row.get("VOUCNO2") or "").strip()
+        or _num(row.get("CASHAMT")) > 0
+        or _num(row.get("CHKAMT")) > 0
+    )
+
+
+def assert_pimas_amendable(
+    row: dict[str, Any], *, old_noteno: str, acctno: str, allow_paid: bool = False
+) -> None:
     if _flag(row.get("CANCELED")) == "Y":
         raise HqReceiveError("pimas_canceled", "บิลนี้ถูกยกเลิกในระบบเก่าแล้ว แก้ไขไม่ได้")
     if str(row.get("ACCTNO") or "").strip() != acctno:
         raise HqReceiveError(
             "pimas_out_of_sync", "เจ้าหนี้ของบิลในระบบเก่าไม่ตรงกับระบบใหม่ — แก้ไขไม่ได้ กรุณาแจ้งทีมไอที"
         )
-    if (
-        _flag(row.get("PAID")) == "Y"
-        or str(row.get("VOUCNO2") or "").strip()
-        or _num(row.get("CASHAMT")) > 0
-        or _num(row.get("CHKAMT")) > 0
-    ):
+    paid = pimas_is_paid(row)
+    if paid and not allow_paid:
         raise HqReceiveError(
             "payable_paid",
-            "บิลนี้ชำระเจ้าหนี้แล้ว — แก้ไขไม่ได้ (ต้องยกเลิกการชำระก่อน)",
+            "บิลนี้ชำระเจ้าหนี้แล้ว — บันทึกได้เฉพาะ admin/exec ที่เปิดจาก LINE "
+            "และเฉพาะการแก้ที่ยอดเงินเท่าเดิม",
         )
     # NOTENO is pay-notes-owned. Empty = free. Matching the stored supplier
     # invoice (legacy HQ-receive write) is also free. Anything else is a stamp.
     current_note = str(row.get("NOTENO") or "").strip()
-    if current_note and current_note != old_noteno:
+    if not paid and current_note and current_note != old_noteno:
         raise HqReceiveError(
             "payable_noted",
             f"บิลนี้ถูกผูกกับใบวางบิล/ใบชำระ ({current_note}) แล้ว — "
@@ -316,6 +332,67 @@ def assert_pimas_amendable(row: dict[str, Any], *, old_noteno: str, acctno: str)
         raise HqReceiveError(
             "period_closed",
             "บิลนี้ผ่านรายการบัญชี/ปิดงวดในระบบเก่าแล้ว — แก้ไขไม่ได้",
+        )
+
+
+def _ce_day(value: Any) -> str:
+    try:
+        return normalize_keyed_ce_date(value, error_code="bad_date", error_label="วันที่") or ""
+    except HqReceiveError:
+        return str(value or "").strip()
+
+
+def assert_paid_edit_neutral(
+    head: dict[str, Any],
+    old_receipt: dict[str, Any],
+    new_receipt: dict[str, Any],
+    plan: dict[str, Any],
+    *,
+    jourmode: str,
+    billdate: datetime,
+    renames_bill: bool,
+) -> None:
+    """A paid bill may only change in ways that leave payment, VAT and stock as they are.
+
+    Money is compared with the locked PARTS9 row (what was actually paid), not the overlay.
+    """
+    changed: list[str] = []
+    for column, key, label in (
+        ("BEFORETAX", "beforetax", "ยอดก่อน VAT"),
+        ("TAX", "tax", "VAT"),
+        ("AFTERTAX", "aftertax", "ยอดสุทธิ"),
+    ):
+        was, now = _num(head.get(column)), float(plan[key])
+        if abs(was - now) > 0.005:
+            changed.append(f"{label} {was:,.2f} → {now:,.2f}")
+
+    def differs(key: str) -> bool:
+        return str(old_receipt.get(key) or "").strip() != str(new_receipt.get(key) or "").strip()
+
+    if differs("vendor_acctno"):
+        changed.append("เจ้าหนี้")
+    if renames_bill or clean_vendor_billno(old_receipt.get("vendor_billno")) != clean_vendor_billno(
+        new_receipt.get("vendor_billno")
+    ):
+        changed.append("เลขที่บิล")
+    if differs("doc_type") or _flag(head.get("JOURMODE")) != jourmode:
+        changed.append("ประเภทเอกสาร")
+    if str(old_receipt.get("pay_method") or "credit") != str(new_receipt.get("pay_method") or "credit"):
+        changed.append("วิธีชำระ")
+    if _day(head.get("BILLDATE")) != billdate.date():
+        changed.append("วันที่รับ")
+    for key, label in (("vendor_bill_date", "วันที่บิล"), ("doc_date", "วันที่เอกสาร")):
+        before = _ce_day(old_receipt.get(key))
+        if before and before != _ce_day(new_receipt.get(key)):  # filling a blank is fine
+            changed.append(label)
+    for c in plan["stock_changes"]:
+        changed.append(f"จำนวนรวม {c['bcode']} {c['old_qty']:,.2f} → {c['new_qty']:,.2f}")
+    if changed:
+        raise HqReceiveError(
+            "paid_edit_not_neutral",
+            "บิลนี้ชำระเจ้าหนี้แล้ว — แก้ได้เฉพาะรายการที่ไม่เปลี่ยนยอดเงิน เจ้าหนี้ เลขที่บิล วันที่ "
+            f"และจำนวนรวมต่อสินค้า (ที่เปลี่ยน: {', '.join(changed)}) "
+            "ถ้าต้องเปลี่ยนจริงให้ยกเลิกการชำระก่อน",
         )
 
 
@@ -401,7 +478,10 @@ _AMEND_PIMAS_HEAD_SQL = """
       LTRIM(RTRIM(BILLNO)) AS BILLNO, BILLDATE,
       LTRIM(RTRIM(COALESCE(ACCTNO,''))) AS ACCTNO,
       LTRIM(RTRIM(COALESCE(NOTENO,''))) AS NOTENO,
+      CONVERT(float, COALESCE(BEFORETAX,0)) AS BEFORETAX,
+      CONVERT(float, COALESCE(TAX,0)) AS TAX,
       CONVERT(float, COALESCE(AFTERTAX,0)) AS AFTERTAX,
+      LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(JOURMODE,'')))) AS JOURMODE,
       LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(PAID,'')))) AS PAID,
       LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(VOUCNO2,'')))) AS VOUCNO2,
       CONVERT(float, COALESCE(CASHAMT,0)) AS CASHAMT,
@@ -730,11 +810,13 @@ def amend_vendor_receive(
     *,
     operator: str,
     known_jm0: list[str] | None = None,
+    allow_paid: bool = False,
 ) -> dict[str, Any]:
     """Rewrite the posted PIMAS/PIDET of ``old_receipt`` to ``new_receipt`` (one transaction).
 
     ``known_jm0``: tax invoices the caller checked and found to cover other bills. Any
     other invoice that may cover this bill stops it from becoming a VAT bill.
+    ``allow_paid``: the operator may edit a paid bill, limited to money-neutral changes.
     """
     plan = plan_amend(old_receipt, new_receipt)
     settings = get_hq_receive_settings()
@@ -808,6 +890,7 @@ def amend_vendor_receive(
     applied_cost: list[dict[str, Any]] = []
     vendor_changes: list[dict[str, Any]] = []
     healed_pimas = False
+    paid_bill: dict[str, str] | None = None
     engine = writer_engine_for_branch("hq")
     try:
         with engine.begin() as conn:
@@ -835,7 +918,27 @@ def amend_vendor_receive(
             )
             effective_billno = new_vendor_doc if rename_billno else billno
             # Assert against the posted creditor (still old until UPDATE below).
-            assert_pimas_amendable(head, old_noteno=old_noteno, acctno=old_acctno)
+            assert_pimas_amendable(
+                head, old_noteno=old_noteno, acctno=old_acctno, allow_paid=allow_paid
+            )
+            if pimas_is_paid(head):
+                assert_paid_edit_neutral(
+                    head,
+                    old_receipt,
+                    new_receipt,
+                    plan,
+                    jourmode=jourmode,
+                    billdate=billdate,
+                    renames_bill=rename_billno,
+                )
+                paid_bill = {
+                    "voucno": str(head.get("VOUCNO2") or "").strip(),
+                    "noteno": str(head.get("NOTENO") or "").strip(),
+                }
+                warnings.append(
+                    f"บิลนี้ชำระแล้ว{' (' + paid_bill['voucno'] + ')' if paid_bill['voucno'] else ''} "
+                    "— แก้เฉพาะรายการ ยอดเงินและการชำระไม่เปลี่ยน"
+                )
             new_acctname = clean_text(
                 new_receipt.get("vendor_name") or old_receipt.get("vendor_name") or new_acctno,
                 ACCTNAME_LEN,
@@ -997,41 +1100,59 @@ def amend_vendor_receive(
             if vendor_changed:
                 vendor_sql = ", ACCTNO = :acctno, ACCTNAME = :acctname"
                 vendor_params = {"acctno": new_acctno[:10], "acctname": new_acctname}
-            updated = conn.execute(
-                text(
-                    f"""
-                    UPDATE dbo.PIMAS
-                    SET JOURMODE = :jourmode, JOURDATE = :billdate, BILLDATE = :billdate,
-                        BOOKNO = :bookno, LINES = :lines,
-                        DISCOUNT = :discount, BEFORETAX = :beforetax, VAT = :vat,
-                        TAX = :tax, AFTERTAX = :aftertax,
-                        CASHED = :cashed, DUEAMT = :dueamt,
-                        REMARKS = :remarks
-                        {legacy_noteno_sql}
-                        {vendor_sql}
-                    WHERE LTRIM(RTRIM(BILLNO)) = :bn
-                      AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
-                    """
-                ),
-                {
-                    "jourmode": jourmode,
-                    "billdate": billdate,
-                    "bookno": bookno,
-                    "lines": len(new_lines),
-                    "discount": float(plan.get("discount") or 0),
-                    "beforetax": before,
-                    "vat": 7.0 if is_vat_bill else 0.0,
-                    "tax": tax,
-                    "aftertax": after,
-                    "cashed": cashed,
-                    "dueamt": 0 if cashed == "Y" else after,
-                    "remarks": remarks,
-                    "bn": effective_billno,
-                    "bt": BILLTYPE,
-                    **legacy_noteno_params,
-                    **vendor_params,
-                },
-            )
+            if paid_bill is not None:
+                # Paid: totals, dates, REMARKS and every payment field stay exactly as they are.
+                updated = conn.execute(
+                    text(
+                        """
+                        UPDATE dbo.PIMAS SET LINES = :lines, DISCOUNT = :discount
+                        WHERE LTRIM(RTRIM(BILLNO)) = :bn
+                          AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
+                        """
+                    ),
+                    {
+                        "lines": len(new_lines),
+                        "discount": float(plan.get("discount") or 0),
+                        "bn": effective_billno,
+                        "bt": BILLTYPE,
+                    },
+                )
+            else:
+                updated = conn.execute(
+                    text(
+                        f"""
+                        UPDATE dbo.PIMAS
+                        SET JOURMODE = :jourmode, JOURDATE = :billdate, BILLDATE = :billdate,
+                            BOOKNO = :bookno, LINES = :lines,
+                            DISCOUNT = :discount, BEFORETAX = :beforetax, VAT = :vat,
+                            TAX = :tax, AFTERTAX = :aftertax,
+                            CASHED = :cashed, DUEAMT = :dueamt,
+                            REMARKS = :remarks
+                            {legacy_noteno_sql}
+                            {vendor_sql}
+                        WHERE LTRIM(RTRIM(BILLNO)) = :bn
+                          AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
+                        """
+                    ),
+                    {
+                        "jourmode": jourmode,
+                        "billdate": billdate,
+                        "bookno": bookno,
+                        "lines": len(new_lines),
+                        "discount": float(plan.get("discount") or 0),
+                        "beforetax": before,
+                        "vat": 7.0 if is_vat_bill else 0.0,
+                        "tax": tax,
+                        "aftertax": after,
+                        "cashed": cashed,
+                        "dueamt": 0 if cashed == "Y" else after,
+                        "remarks": remarks,
+                        "bn": effective_billno,
+                        "bt": BILLTYPE,
+                        **legacy_noteno_params,
+                        **vendor_params,
+                    },
+                )
             if updated.rowcount != 1:
                 raise HqReceiveError(
                     "pimas_update_failed",
@@ -1180,7 +1301,16 @@ def amend_vendor_receive(
                 old_c = old_cost.get(bcode)
                 if has_cost and cost_moved and new_c and new_c > 0:
                     last = _num(cur.get("COSTLAST"))
-                    if old_c is None or abs(last - old_c) <= 0.0051:
+                    # Equal cost alone does not prove this bill set it: a later purchase at the
+                    # same price would get its cost and DATELAST pulled back to this bill.
+                    newest = latest_stock_purchase(conn, bcode) or {}
+                    newest_day = _day(newest.get("billdate"))
+                    if newest_day is not None and newest_day > billdate.date():
+                        warnings.append(
+                            f"มีบิลซื้อ {bcode} ใหม่กว่า ({newest.get('latest_billno')}) — ไม่แก้ทุนล่าสุดในสินค้า "
+                            f"(ทุนบิลนี้เปลี่ยน {old_c or 0:,.4f} → {new_c:,.4f})"
+                        )
+                    elif old_c is None or abs(last - old_c) <= 0.0051:
                         ln = new_line_by_bcode.get(bcode) or {}
                         mtp = float(ln.get("mtp") or 1) or 1.0
                         bill_unit = resolve_bill_unit_price(ln)
@@ -1344,6 +1474,8 @@ def amend_vendor_receive(
         "old_aftertax": float(old_plan_after),
         "stock_changes": applied_stock,
         "cost_changes": applied_cost or plan["cost_changes"],
+        "cost_applied": applied_cost,
+        "paid_bill": paid_bill,
         "po_changes": plan["po_changes"],
         "vendor_changes": vendor_changes,
         "warnings": warnings,

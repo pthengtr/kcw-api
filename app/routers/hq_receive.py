@@ -20,6 +20,7 @@ from src.hq_receive.product_lookup import (
 )
 from src.hq_receive.access import (
     can_adopt_legacy_bill,
+    can_amend_paid_bill,
     can_cancel_credit_note,
     can_unlock_receipt,
 )
@@ -1074,7 +1075,12 @@ def api_amend(request: Request, receipt_id: str, body: AmendBody):
     if err is not None:
         return err
     try:
-        return amend_receipt(receipt_id, body.model_dump(), actor=_actor(ident))
+        return amend_receipt(
+            receipt_id,
+            body.model_dump(),
+            actor=_actor(ident),
+            allow_paid=can_amend_paid_bill(getattr(ident, "line_user_id", None)),
+        )
     except Exception as exc:
         return _err(exc)
 
