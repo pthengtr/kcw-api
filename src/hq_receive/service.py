@@ -35,6 +35,7 @@ from src.hq_receive.rules import (
     line_mtp,
     line_received_qty,
     line_sticker_qty,
+    normalize_keyed_ce_date,
     qty_tolerance,
     totals_mismatch,
 )
@@ -2658,6 +2659,11 @@ def fill_vendor_credit_note(
     note = str(vendor_cn_no or "").strip()
     if not note:
         raise HqReceiveError("missing_vendor_cn", "กรอกเลขที่ใบลดหนี้จากเจ้าหนี้")
+    vendor_cn_date = normalize_keyed_ce_date(
+        vendor_cn_date,
+        error_code="bad_vendor_cn_date",
+        error_label="วันที่ใบลดหนี้",
+    )
     settings = get_hq_receive_settings()
     pimas_billno = None
     if settings.write_enabled:

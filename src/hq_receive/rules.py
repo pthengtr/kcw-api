@@ -7,6 +7,7 @@ Writes stay HQ-only (KSS) and are gated by HQ_RECEIVE_PIMAS_WRITE_ENABLED.
 from __future__ import annotations
 
 import re
+from datetime import date
 from typing import Any
 
 from src.hq_receive.config import get_hq_receive_settings
@@ -272,6 +273,35 @@ def assert_variance_resolved(receipt: dict[str, Any]) -> None:
                 "change_product_hold",
                 f"รายการ {line.get('bcode')} เลือกเปลี่ยนสินค้า — พักรายการก่อนยืนยัน",
             )
+
+
+def normalize_keyed_ce_date(
+    value: str | None,
+    *,
+    error_code: str,
+    error_label: str,
+) -> str | None:
+    """Keyed document date as a CE ISO date.
+
+    Staff type พ.ศ. years (2569) into the date box. Overlay ``date`` columns
+    accept that year, then print adds 543 again (2569 → 3112). PARTS9
+    ``smalldatetime`` also ends in 2079. Same rule as tax-invoice receive.
+    """
+    raw = str(value or "").strip()[:10]
+    if not raw:
+        return None
+    try:
+        year, month, day = (int(x) for x in raw.split("-"))
+        if year > 2400:
+            year -= 543
+        parsed = date(year, month, day)
+    except ValueError:
+        parsed = None
+    if parsed is None or not 2000 <= parsed.year <= date.today().year + 1:
+        raise HqReceiveError(
+            error_code, f"{error_label} {raw} ไม่ถูกต้อง — ตรวจวัน/เดือน/ปีอีกครั้ง"
+        )
+    return parsed.isoformat()
 
 
 def assert_vendor_bill_header(receipt: dict[str, Any]) -> None:
