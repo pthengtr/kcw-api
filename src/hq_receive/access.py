@@ -39,6 +39,14 @@ def can_unlock_receipt(line_user_id: str | None) -> bool:
     return _is_elevated(line_user_id)
 
 
+def can_amend_paid_bill(line_user_id: str | None) -> bool:
+    """True for LINE admin/exec only — save an edit of a bill that is already paid.
+
+    Tailscale is excluded: that session is shared, so the history would not name a person.
+    """
+    return _access_group(line_user_id) in _UNLOCK_GROUPS
+
+
 def can_adopt_legacy_bill(line_user_id: str | None) -> bool:
     """True for LINE admin/exec or Tailscale — import Kacc9 PIMAS into overlay."""
     return _is_elevated(line_user_id)

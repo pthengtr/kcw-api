@@ -1271,3 +1271,13 @@ def test_adopt_legacy_return_cn(memory, monkeypatch):
     with pytest.raises(HqReceiveError) as ei:
         adopt_legacy_pimas("KCCN6912-003", actor="admin")
     assert ei.value.code == "already_adopted"
+
+
+def test_paid_bill_right_is_line_admin_exec_only(monkeypatch):
+    groups = {"Uadmin": "admin", "Uexec": "exec", "Ustaff": "staff"}
+    monkeypatch.setattr("src.access.helper.get_line_access", lambda _e, uid: {"access_group": groups.get(uid, "")})
+    monkeypatch.setattr("src.db.engine.get_engine", lambda: object())
+    assert access.can_amend_paid_bill("Uadmin") and access.can_amend_paid_bill("Uexec")
+    # Tailscale may unlock, but it names no person, so it may not save a paid bill.
+    assert access.can_unlock_receipt("tailscale") and not access.can_amend_paid_bill("tailscale")
+    assert not any(access.can_amend_paid_bill(u) for u in ("Ustaff", "lan", "", None))

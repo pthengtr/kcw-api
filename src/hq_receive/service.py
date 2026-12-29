@@ -1235,12 +1235,16 @@ def adopt_legacy_bill(pimas_billno: str, *, actor: str) -> dict[str, Any]:
     return adopt_legacy_pimas(pimas_billno, actor=actor)
 
 
-def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> dict[str, Any]:
+def amend_receipt(
+    receipt_id: str, payload: dict[str, Any], *, actor: str, allow_paid: bool = False
+) -> dict[str, Any]:
     """Edit an unlocked (editing) receipt: same PARTS9 bill, money/stock/PO as a difference.
 
     Requires soft-unlock first (confirmed → editing). Creditor (ACCTNO) may change to any
     active APMAS on unpaid bills; lines may be removed / swapped / re-quantified and PO
     ค้างรับ follows. See ``writers/receive_amend.py``.
+
+    ``allow_paid``: the caller may edit a paid bill (admin/exec), as long as no money moves.
     """
     from src.hq_receive import db_v2
 
@@ -1337,7 +1341,9 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
         db_v2.claim_amend(rid, actor=actor)
         claimed = True
     try:
-        result = amend_vendor_receive(old, new_receipt, operator=actor, known_jm0=known_jm0)
+        result = amend_vendor_receive(
+            old, new_receipt, operator=actor, known_jm0=known_jm0, allow_paid=allow_paid
+        )
     except Exception:
         if claimed:
             db_v2.release_amend_claim(rid, actor=actor)
@@ -1386,6 +1392,7 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
             "pimas_billno": new_pimas,
             "vendor_billno_renamed": renamed,
             "pimas_billno_healed": healed,
+            "paid_bill": result.get("paid_bill"),
         },
         "sticker_increase": any(c["new_qty"] > c["old_qty"] for c in sticker_changes),
     }
@@ -1428,7 +1435,8 @@ def amend_receipt(receipt_id: str, payload: dict[str, Any], *, actor: str) -> di
             exc_info=True,
         )
     warnings = list(result.get("warnings") or [])
-    for c in result.get("cost_changes") or []:
+    # Costs left alone (newer purchase / other bill) already carry the writer's own warning.
+    for c in result.get("cost_applied", result.get("cost_changes")) or []:
         warnings.append(
             f"ทุน {c.get('bcode')} เปลี่ยน {float(c.get('old_cost') or 0):,.4f} → {float(c.get('new_cost') or 0):,.4f}"
             " — ตรวจผลกระทบกับต้นทุนขายที่ตัดไปแล้ว"

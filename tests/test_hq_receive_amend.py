@@ -813,6 +813,7 @@ class FakeConn:
             return _Res([{
                 "latest_billno": getattr(self, "newer_bill", {}).get(bcode)
                 or str(self.pimas.get("BILLNO") or "").strip(),
+                "billdate": getattr(self, "newer_date", None),
                 "jourmode": str(self.pimas.get("JOURMODE") or "1"),
             }])
         if "jm0_billno" in sql:
@@ -2060,3 +2061,153 @@ def test_other_edits_of_a_note_do_not_run_the_vat_check(note_to_vat):
     old, conn = note_to_vat([_jm0_row("TX-1", BILLNO, f"JM0 GR {BILLNO}")])
     payload = _edit_payload(old, doc_type="delivery_note", bill_net=267.5, notes="แก้หมายเหตุ")
     assert service.amend_receipt(old["receipt_id"], payload, actor="t")["dry_run"] is False
+
+
+# ---------------------------------------------------------------- paid bills (money-neutral only)
+
+
+def _paid_oil_bill(memory, **conn_over):
+    """B2611-0866: 156 pcs, net 68,657.92, paid by P6912-004, keyed as one line."""
+    payload = _payload(
+        vendor_billno="B2611-0866", receive_date="2026-11-25", vendor_bill_date="2026-11-25",
+        bill_net=68657.92,
+        lines=[{"bcode": "A1", "descr": "oil", "ui": "กล.", "bill_qty": 156, "received_qty": 156,
+                "entry_mode": "total", "line_total": 68657.92}],
+    )
+    rid = service.create_draft(payload, actor="t")["receipt_id"]
+    memory.mark_confirmed(rid, kcw_billno="KBN691200906", pimas_billno="B2611-0866", actor="t", dry_run=False)
+    old = db_v2.unlock_receipt(rid, actor="t", reason="แยกของแถม")
+    over = {"BILLNO": "B2611-0866", "BILLDATE": datetime(2026, 11, 25), "JOURMODE": "1",
+            "BEFORETAX": 64166.28, "TAX": 4491.64, "PAID": "Y", "VOUCNO2": "P6912-004",
+            "NOTENO": "7STATE11/69", **conn_over}
+    return old, _conn_for(old, iclow={}, pidet_trigger=True, **over)
+
+
+def _split_free(old, **over):
+    """What staff key: แยก VAT, 150 @ 455.08 less 6%, plus 6 free on their own line."""
+    no = old["lines"][0]["line_no"]
+    payload = {
+        "vendor_acctno": "V1", "vendor_billno": "B2611-0866", "vendor_bill_date": "2026-11-25",
+        "receive_date": "2026-11-25", "vat_mode": "exclusive", "doc_type": "tax_invoice",
+        "pay_method": "credit", "bill_net": 68657.92, "reason": "แยกของแถม",
+        "lines": [
+            {"line_no": no, "bcode": "A1", "descr": "oil", "ui": "กล.", "bill_qty": 150, "received_qty": 150,
+             "entry_mode": "price", "bill_price": 455.08, "line_discount_type": "pct", "line_discount_value": 6},
+            {"bcode": "A1", "descr": "oil", "ui": "กล.", "bill_qty": 6, "received_qty": 6,
+             "entry_mode": "price", "bill_price": 0},
+        ],
+    }
+    payload.update(over)
+    return payload
+
+
+def test_admin_splits_free_goods_on_a_paid_bill(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old, conn = _paid_oil_bill(memory)
+    # December bought the same oil at the same unit cost: that purchase owns the product cost.
+    conn.newer_bill, conn.newer_date = {"A1": "B2612-1062"}, datetime(2026, 12, 23)
+    cost_before = conn.icmas["A1"]["COSTLAST"]
+    _wire_writer(monkeypatch, conn)
+    out = service.amend_receipt(old["receipt_id"], _split_free(old), actor="Cartoon", allow_paid=True)
+
+    assert [(r["LINE"], r["QTY"], r["CANCELED"]) for r in conn.pidet] == [(10, 150, "N"), (20, 6, "N")]
+    amounts = [p["amount"] for s, p in conn.log if "dbo.PIDET" in s and "amount" in p]
+    assert amounts == [pytest.approx(64166.28), 0]
+    ((sql, p),) = conn.sql("UPDATE dbo.PIMAS")
+    assert sql.startswith("UPDATE dbo.PIMAS SET LINES = :lines, DISCOUNT = :discount WHERE")
+    assert p["lines"] == 2
+    assert conn.icmas["A1"]["QTYOH2"] == 10.0  # 156 before, 156 after
+    assert conn.icmas["A1"]["COSTLAST"] == cost_before
+    assert not [s for s, _ in conn.sql("UPDATE dbo.ICMAS") if "COSTLAST" in s or "DATELAST" in s]
+    assert any("P6912-004" in w for w in out["warnings"])
+    assert any("ใหม่กว่า (B2612-1062)" in w for w in out["warnings"])
+    assert not any("ตรวจผลกระทบ" in w for w in out["warnings"])  # no cost was changed
+    saved = memory.get_receipt(old["receipt_id"])
+    assert saved["status"] == "confirmed" and saved["net"] == pytest.approx(68657.92)
+    (audit,) = db_v2.list_amendments(old["receipt_id"])
+    assert audit["amended_by"] == "Cartoon"
+    assert audit["parts9"]["paid_bill"] == {"voucno": "P6912-004", "noteno": "7STATE11/69"}
+
+
+def test_paid_bill_needs_admin_at_save_even_after_unlock(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old, conn = _paid_oil_bill(memory)
+    _wire_writer(monkeypatch, conn)
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(old["receipt_id"], _split_free(old), actor="staff")
+    assert e.value.code == "payable_paid"
+    assert not conn.sql("UPDATE dbo.") and not conn.sql("INSERT INTO")
+    assert memory.get_receipt(old["receipt_id"])["status"] == "editing"
+
+
+def _more_free(p):
+    p["lines"][1].update(bill_qty=7, received_qty=7)
+
+
+def _other_price(p):
+    p["lines"][0]["bill_price"] = 455.18
+    p["bill_net"] = None
+
+
+@pytest.mark.parametrize("change, label", [
+    (_other_price, "ยอดสุทธิ"),
+    (_more_free, "จำนวนรวม A1"),
+    (lambda p: p.update(vendor_acctno="V2"), "เจ้าหนี้"),
+    (lambda p: p.update(vendor_billno="B2611-0867"), "เลขที่บิล"),
+    (lambda p: p.update(receive_date="2026-11-26"), "วันที่รับ"),
+    (lambda p: p.update(vendor_bill_date="2026-11-26"), "วันที่บิล"),
+    (lambda p: p.update(pay_method="cash"), "วิธีชำระ"),
+    (lambda p: p.update(doc_type="delivery_note"), "ประเภทเอกสาร"),
+])
+def test_paid_bill_refuses_anything_that_moves_money_or_identity(memory, monkeypatch, change, label):
+    _enabled(monkeypatch)
+    old, conn = _paid_oil_bill(memory)
+    _wire_writer(monkeypatch, conn)
+    payload = _split_free(old)
+    change(payload)
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(old["receipt_id"], payload, actor="Cartoon", allow_paid=True)
+    assert e.value.code == "paid_edit_not_neutral" and label in e.value.message
+    assert not conn.sql("UPDATE dbo.") and not conn.sql("INSERT INTO")
+
+
+def test_paid_bill_total_is_checked_against_parts9_not_the_overlay(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old, conn = _paid_oil_bill(memory, BEFORETAX=64166.27, TAX=4491.65)
+    _wire_writer(monkeypatch, conn)
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(old["receipt_id"], _split_free(old), actor="Cartoon", allow_paid=True)
+    assert e.value.code == "paid_edit_not_neutral" and "VAT" in e.value.message
+
+
+@pytest.mark.parametrize("over, code", [({"POSTED1": "Y"}, "period_closed"), ({"DONE": "Y"}, "period_closed"),
+                                        ({"PAID": "N", "VOUCNO2": ""}, "payable_noted")])
+def test_admin_right_does_not_open_posted_or_noted_bills(memory, monkeypatch, over, code):
+    _enabled(monkeypatch)
+    old, conn = _paid_oil_bill(memory, **over)
+    _wire_writer(monkeypatch, conn)
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(old["receipt_id"], _split_free(old), actor="Cartoon", allow_paid=True)
+    assert e.value.code == code
+
+
+@pytest.mark.parametrize("newer, moved", [(datetime(2026, 12, 23), False), (datetime(2026, 12, 1), True)])
+def test_unpaid_edit_leaves_cost_to_a_later_purchase_at_the_same_price(memory, monkeypatch, newer, moved):
+    _enabled(monkeypatch)
+    old = _confirmed(memory)  # received 2026-12-01
+    conn = _conn_for(old)
+    conn.newer_date = newer
+    _wire_writer(monkeypatch, conn)
+    receive_amend.amend_vendor_receive(old, _new_receipt(old, line_total=250.0), operator="t")
+    assert bool(conn.sql("COSTLAST = :cost")) is moved
+
+
+def test_router_passes_the_savers_paid_right(monkeypatch):
+    from app.routers import hq_receive as router
+
+    seen = {}
+    monkeypatch.setattr(router, "_require_api", lambda r: (SimpleNamespace(line_user_id="U1", display_name="x"), None))
+    monkeypatch.setattr(router, "can_amend_paid_bill", lambda uid: uid == "U1")
+    monkeypatch.setattr(router, "amend_receipt", lambda rid, body, **kw: seen.update(kw) or {})
+    router.api_amend(None, "r1", router.AmendBody())
+    assert seen == {"actor": "x", "allow_paid": True}
