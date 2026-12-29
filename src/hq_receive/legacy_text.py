@@ -220,6 +220,45 @@ def resolve_legacy_vendor_billno(*, billno: object, noteno: object = None) -> st
     return clean_vendor_billno(raw_bn) or note or raw_bn
 
 
+def _same_bill_token(left: object, right: object) -> bool:
+    return str(left or "").strip().casefold() == str(right or "").strip().casefold()
+
+
+def plan_imported_pay_note_vendor_fix(
+    *,
+    overlay_vendor_billno: object,
+    overlay_doc_no: object = None,
+    pimas_billno: object,
+    pimas_noteno: object = None,
+) -> dict[str, str] | None:
+    """Correct an imported overlay bill that stored ใบวางบิล ``NOTENO`` as the vendor invoice.
+
+    New-shape PARTS9 rows keep the supplier invoice in ``BILLNO`` and the pay-note
+    label in ``NOTENO``. Older adopt copies used ``NOTENO`` whenever it was filled.
+    Returns the overlay patch, or None when the row is already correct, is a legacy
+    ``BN*`` invoice-in-NOTENO bill, or does not match that import bug.
+    """
+    billno = str(pimas_billno or "").strip()
+    noteno = str(pimas_noteno or "").strip()
+    vendor = str(overlay_vendor_billno or "").strip()
+    if not billno or not vendor or not noteno:
+        return None
+    if is_legacy_bn_billno(billno):
+        return None
+    expected = resolve_legacy_vendor_billno(billno=billno, noteno=noteno)
+    if not expected or _same_bill_token(vendor, expected):
+        return None
+    if not _same_bill_token(vendor, noteno) and not _same_bill_token(
+        vendor, clean_vendor_billno(noteno)
+    ):
+        return None
+    doc = str(overlay_doc_no or "").strip()
+    patch = {"vendor_billno": expected, "old_vendor_billno": vendor}
+    if not doc or _same_bill_token(doc, vendor):
+        patch["doc_no"] = expected
+    return patch
+
+
 def clean_ocr_vendor_billno(value: object) -> str:
     """OCR / invoice-AI path: staff cleaner plus strip non-bill junk at the edges.
 
