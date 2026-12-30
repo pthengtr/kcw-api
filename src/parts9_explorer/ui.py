@@ -1507,15 +1507,34 @@ function setKind(k) {
   updateSearchSummary();
   if (k === "iclow" || k === "ap" || currentQuery()) go();
   else if (k === "code_size") {
+    resetSearch();
     $("list").innerHTML = "<div class='empty'>เลือกประเภทชิ้นส่วน แล้วกรอกขนาด (กรอกบางช่องก็ค้นได้)</div>";
     $("detail").innerHTML = "";
   }
-  else { $("list").innerHTML = "<div class='empty'>พิมพ์ค้นหาด้านบน</div>"; $("detail").innerHTML = ""; }
+  else { resetSearch(); $("list").innerHTML = "<div class='empty'>พิมพ์ค้นหาด้านบน</div>"; $("detail").innerHTML = ""; }
 }
 function drawModes() {
   document.querySelectorAll("#modes button").forEach(b => b.classList.toggle("on", b.dataset.k === KIND));
 }
 let _t = null;
+// Slow responses may arrive after the user moved on. Every request keeps the generation it
+// started with and is dropped when that generation is no longer current.
+let searchGen = 0;  // list pane: bumped by each search / mode change
+let detailGen = 0;  // detail pane: bumped by each selection (not by a re-render of the same one)
+function resetDetail() {
+  detailGen += 1;
+  histGen += 1;
+  histBcode = "";
+  detailCtx = {idx: null, product: null, movement: null, fifo: null};
+  closeManageDlg();
+  return detailGen;
+}
+function resetSearch() {
+  clearTimeout(_t);
+  searchGen += 1;
+  resetDetail();
+  return searchGen;
+}
 function scheduleGo() {
   clearTimeout(_t);
   // Live typing must not auto-hide the mobile search panel.
@@ -1529,12 +1548,14 @@ async function go(ev, opts) {
   const skip = $("skip").checked ? "1" : "0";
   const shopOnly = $("shoponly").checked ? "1" : "0";
   if (!q && KIND !== "iclow" && KIND !== "ap") return false;
+  const gen = resetSearch();
   $("list").innerHTML = "<div class='empty'>กำลังค้น…</div>";
   $("detail").innerHTML = "";
   try {
     if (KIND === "ap") {
       const r = await fetch("/parts9/api/ap/search?site="+encodeURIComponent(site)+"&q="+encodeURIComponent(q));
       const data = await r.json();
+      if (gen !== searchGen) return false;
       if (!r.ok) {
         $("list").innerHTML = "<div class='empty'>"+esc(data.detail || ("HTTP "+r.status))+"</div>";
         return false;
@@ -1551,12 +1572,14 @@ async function go(ev, opts) {
     }
     const r = await fetch(url);
     const data = await r.json();
+    if (gen !== searchGen) return false;
     if (!r.ok) {
       $("list").innerHTML = "<div class='empty'>"+esc(data.detail || ("HTTP "+r.status))+"</div>";
       return false;
     }
     render(data, { collapse });
   } catch (e) {
+    if (gen !== searchGen) return false;
     $("list").innerHTML = "<div class='empty'>ค้นไม่สำเร็จ "+esc(e && e.message ? e.message : e)+"</div>";
   }
   return false;
@@ -1688,11 +1711,13 @@ async function showAp(i) {
   if (!a) return;
   document.querySelectorAll(".list .card").forEach(c => c.classList.remove("active"));
   const el = $("ap"+i); if (el) el.classList.add("active");
+  const gen = resetDetail();
   const site = $("site").value;
   $("detail").innerHTML = "<div class='empty'>กำลังโหลดแนะนำสั่งซื้อ…</div>";
   try {
     const r = await fetch("/parts9/api/ap/"+encodeURIComponent(a.acctno)+"?site="+encodeURIComponent(site)+"&days=365");
     const data = await r.json();
+    if (gen !== detailGen) return;
     if (!r.ok) {
       $("detail").innerHTML = "<div class='empty'>"+esc(data.detail || ("HTTP "+r.status))+"</div>";
       return;
@@ -1701,6 +1726,7 @@ async function showAp(i) {
     AP_FILTER = "should_order";
     renderApDetail();
   } catch (e) {
+    if (gen !== detailGen) return;
     $("detail").innerHTML = "<div class='empty'>โหลดไม่สำเร็จ "+esc(e && e.message ? e.message : e)+"</div>";
   }
 }
@@ -1794,6 +1820,7 @@ function showSummary() {
   document.querySelectorAll(".card").forEach(el => el.classList.remove("active"));
   const s = SUMMARY;
   if (!s) return;
+  resetDetail();
   const t = s.totals || {};
   const vendors = s.vendors || [];
   const recent = s.recent_pending || [];
@@ -1818,6 +1845,7 @@ function showSummary() {
 function showDoc(i) {
   const doc = DOCS[i];
   if (!doc) return;
+  resetDetail();
   markActiveResult(null);
   document.querySelectorAll(".card").forEach(el => el.classList.remove("active"));
   const el = document.getElementById("d"+i); if (el) el.classList.add("active");
@@ -2100,6 +2128,7 @@ function closeManageDlg() {
   if (el) el.remove();
 }
 async function openManageDlg(p, idx) {
+  const gen = detailGen;
   const site = rowSite(p);
   // Central product data (name / numbers / prices / note / extra numbers) always comes from HQ;
   // only the location (and L / QTYGET / รอสั่ง) belong to the selected branch.
@@ -2108,6 +2137,7 @@ async function openManageDlg(p, idx) {
   if (site !== "hq" || p.remarks_text === undefined) {
     try {
       const d = await apiJson("/parts9/api/product/"+encodeURIComponent(p.bcode)+"?site=hq");
+      if (gen !== detailGen) return;
       if (!d.product) throw new Error("ไม่พบสินค้า "+p.bcode+" ใน HQ");
       central = d.product;
       // Photos / extra numbers / remarks are shared by BCODE — keep the open row in sync
@@ -2125,6 +2155,7 @@ async function openManageDlg(p, idx) {
         if (idx != null && ITEMS[idx]) ITEMS[idx] = Object.assign({}, ITEMS[idx], shared);
       }
     } catch (e) {
+      if (gen !== detailGen) return;
       alert("โหลดข้อมูลสินค้าไม่สำเร็จ: " + (e.message || ""));
       return;
     }
@@ -2135,11 +2166,13 @@ async function openManageDlg(p, idx) {
   if (site !== "hq" && (siteLoc === undefined || siteL === undefined)) {
     try {
       const d = await apiJson("/parts9/api/product/"+encodeURIComponent(p.bcode)+"?site="+encodeURIComponent(site));
+      if (gen !== detailGen) return;
       if (d.product) {
         if (siteLoc === undefined) siteLoc = d.product.location1;
         if (siteL === undefined) siteL = d.product.qtymin;
       }
     } catch (e) {
+      if (gen !== detailGen) return;
       alert("โหลดที่เก็บ/L "+site.toUpperCase()+" ไม่สำเร็จ: " + (e.message || ""));
       return;
     }
@@ -2190,11 +2223,17 @@ function applyOrderNoReorder() {
 function wireOrderPanel(p, idx) {
   const bcode = p.bcode;
   const site = rowSite(p);
+  const gen = detailGen;
+  // The save may finish after another product was opened: never report it on that product's panel.
+  const say = (text, ok) => {
+    if (gen === detailGen) setEditMsg("orderMsg", text, ok);
+    else if (!ok) alert("รหัส "+bcode+": "+text);
+  };
   const noReorder = $("editNoReorder");
   if (noReorder) noReorder.addEventListener("change", applyOrderNoReorder);
   const saveLQ = $("saveLQ");
   if (saveLQ) saveLQ.onclick = async () => {
-    setEditMsg("orderMsg", "กำลังบันทึก…", true);
+    say("กำลังบันทึก…", true);
     try {
       const blocked = !!(($("editNoReorder")||{}).checked);
       const L = blocked ? -1 : ($("editL")||{}).value;
@@ -2211,17 +2250,17 @@ function wireOrderPanel(p, idx) {
           body: JSON.stringify({site: site, qtyget: Number(G)})
         });
       }
-      setEditMsg("orderMsg", "บันทึก L / ล็อตแล้ว", true);
+      say("บันทึก L / ล็อตแล้ว", true);
       refreshProductDetail(bcode, idx, {keepHist: true});
     } catch (e) {
-      setEditMsg("orderMsg", e.message || "บันทึกไม่สำเร็จ", false);
+      say(e.message || "บันทึกไม่สำเร็จ", false);
     }
   };
   const putWaiting = $("putWaiting");
   if (putWaiting) putWaiting.onclick = async () => {
     if (putWaiting.disabled) return;
     putWaiting.disabled = true;
-    setEditMsg("orderMsg", "กำลังใส่รอสั่ง…", true);
+    say("กำลังใส่รอสั่ง…", true);
     const raw = ($("newWaitQty")||{}).value;
     const body = {site: site};
     if (raw !== "" && raw != null) body.qty = Number(raw);
@@ -2230,11 +2269,11 @@ function wireOrderPanel(p, idx) {
         method: "POST", headers: {"Content-Type":"application/json"},
         body: JSON.stringify(body)
       });
-      setEditMsg("orderMsg", "ใส่รอสั่งแล้ว #"+d.iclow_id, true);
+      say("ใส่รอสั่งแล้ว #"+d.iclow_id, true);
       refreshProductDetail(bcode, idx, {keepHist: true});
     } catch (e) {
       putWaiting.disabled = false;
-      setEditMsg("orderMsg", e.message || "ใส่รอสั่งไม่สำเร็จ", false);
+      say(e.message || "ใส่รอสั่งไม่สำเร็จ", false);
       if (e.body && e.body.iclow_id) refreshProductDetail(bcode, idx, {keepHist: true});
     }
   };
@@ -2242,52 +2281,60 @@ function wireOrderPanel(p, idx) {
   if (saveWaitQty) saveWaitQty.onclick = async () => {
     const waiting = p.waiting || {};
     if (!waiting.iclow_id) return;
-    setEditMsg("orderMsg", "กำลังบันทึกจำนวน…", true);
+    say("กำลังบันทึกจำนวน…", true);
     try {
       await apiJson("/parts9/api/waiting/"+encodeURIComponent(waiting.iclow_id), {
         method: "PATCH", headers: {"Content-Type":"application/json"},
         body: JSON.stringify({site: site, qty: Number(($("waitQty")||{}).value)})
       });
-      setEditMsg("orderMsg", "บันทึกจำนวนแล้ว", true);
+      say("บันทึกจำนวนแล้ว", true);
       refreshProductDetail(bcode, idx, {keepHist: true});
     } catch (e) {
-      setEditMsg("orderMsg", e.message || "บันทึกไม่สำเร็จ", false);
+      say(e.message || "บันทึกไม่สำเร็จ", false);
     }
   };
 }
 function wireManageDlg(p, idx) {
   const bcode = p.bcode;
   const site = rowSite(p);
+  const gen = detailGen;
+  const dlg = $("manageProductDlg");
+  // A request may finish after this dialog was closed: never report it in another product's dialog.
+  const say = (id, text, ok) => {
+    if (dlg.isConnected) setEditMsg(id, text, ok);
+    else if (!ok) alert("รหัส "+bcode+": "+text);
+  };
   const cancel = $("cancelEdit");
   if (cancel) cancel.onclick = closeManageDlg;
   const copyNew = $("mpCopyToNew");
   if (copyNew) copyNew.onclick = () => openNewProductDlg({copyFrom: bcode});
   const delBtn = $("deleteProductBtn");
   if (delBtn) delBtn.onclick = async () => {
-    setEditMsg("editMsg", "กำลังตรวจสต็อกและประวัติ HQ/SYP…", true);
+    say("editMsg", "กำลังตรวจสต็อกและประวัติ HQ/SYP…", true);
     try {
       const check = await apiJson("/parts9/api/products/"+encodeURIComponent(bcode)+"/delete-check");
+      if (!dlg.isConnected) return;
       if (!check.can_delete) {
-        setEditMsg("editMsg", (check.blockers || []).join("; ") || "ลบไม่ได้", false);
+        say("editMsg", (check.blockers || []).join("; ") || "ลบไม่ได้", false);
         return;
       }
       if (!confirm("ลบรหัส "+bcode+" จาก ICMAS (HQ และ SYP)?\\nใช้ได้เฉพาะเมื่อไม่มีสต็อกและไม่มีประวัติธุรกรรม")) return;
       const typed = prompt("พิมพ์รหัสสินค้า "+bcode+" เพื่อยืนยันการลบ");
       if (typed == null) return;
       if (String(typed).trim().toUpperCase() !== String(bcode).trim().toUpperCase()) {
-        setEditMsg("editMsg", "รหัสไม่ตรง — ยกเลิกการลบ", false);
+        say("editMsg", "รหัสไม่ตรง — ยกเลิกการลบ", false);
         return;
       }
-      setEditMsg("editMsg", "กำลังลบ…", true);
+      say("editMsg", "กำลังลบ…", true);
       await apiJson("/parts9/api/products/"+encodeURIComponent(bcode), {method: "DELETE"});
-      closeManageDlg();
+      dlg.remove();
+      if (gen !== detailGen) { alert("ลบรหัส "+bcode+" แล้ว"); return; }
+      resetDetail();
       if (idx != null && ITEMS[idx] && String(ITEMS[idx].bcode) === String(bcode)) ITEMS.splice(idx, 1);
       else {
         const at = ITEMS.findIndex(it => String(it.bcode) === String(bcode));
         if (at >= 0) ITEMS.splice(at, 1);
       }
-      detailCtx = {idx: null, product: null, movement: null, fifo: null};
-      histBcode = "";
       const detail = $("detail");
       if (detail) detail.innerHTML = "<div class='empty'>ลบรหัส "+esc(bcode)+" แล้ว</div>";
       const list = $("list");
@@ -2298,12 +2345,12 @@ function wireManageDlg(p, idx) {
       }
       alert("ลบรหัส "+bcode+" แล้ว");
     } catch (e) {
-      setEditMsg("editMsg", e.message || "ลบไม่สำเร็จ", false);
+      say("editMsg", e.message || "ลบไม่สำเร็จ", false);
     }
   };
   const saveEdit = $("saveEdit");
   if (saveEdit) saveEdit.onclick = async () => {
-    setEditMsg("editMsg", "กำลังบันทึก…", true);
+    say("editMsg", "กำลังบันทึก…", true);
     // Only fields the user actually changed are sent (values were loaded from HQ, location from
     // this branch), so a save can never overwrite central data with a stale or branch-specific copy.
     // L is branch-local like location: saved via /qtymin for the selected HQ/SYP site.
@@ -2333,7 +2380,7 @@ function wireManageDlg(p, idx) {
       const k = normPartNo(x);
       if (seen.has(k)) {
         $("mpMore").open = true;
-        setEditMsg("editMsg", "เบอร์ซ้ำในรหัสสินค้าเดียวกัน: "+x, false);
+        say("editMsg", "เบอร์ซ้ำในรหัสสินค้าเดียวกัน: "+x, false);
         return;
       }
       seen.add(k);
@@ -2344,7 +2391,7 @@ function wireManageDlg(p, idx) {
     const oldL = orig.qtymin != null && orig.qtymin !== "" ? Number(orig.qtymin) : 0;
     const lChanged = Number(newL) !== Number(oldL);
     if (Object.keys(body).length === 1 && !lChanged) {
-      setEditMsg("editMsg", "ยังไม่ได้แก้ข้อมูลช่องใด", false);
+      say("editMsg", "ยังไม่ได้แก้ข้อมูลช่องใด", false);
       return;
     }
     try {
@@ -2360,14 +2407,14 @@ function wireManageDlg(p, idx) {
           body: JSON.stringify({site: site, qtymin: Number(newL)})
         });
       }
-      setEditMsg("editMsg", "บันทึกแล้ว", true);
-      closeManageDlg();
+      say("editMsg", "บันทึกแล้ว", true);
+      dlg.remove();
       refreshProductDetail(bcode, idx, {keepHist: true});
     } catch (e) {
-      setEditMsg("editMsg", e.message || "บันทึกไม่สำเร็จ", false);
+      say("editMsg", e.message || "บันทึกไม่สำเร็จ", false);
       // Part of the save went through: tell the user explicitly and refresh what did change.
       if (e.body && e.body.partial) {
-        alert(e.message);
+        if (dlg.isConnected) alert(e.message);  // closed dialog: say() already alerted
         refreshProductDetail(bcode, idx, {keepHist: true});
       }
     }
@@ -2376,18 +2423,18 @@ function wireManageDlg(p, idx) {
     inp.onchange = async () => {
       const file = inp.files && inp.files[0];
       if (!file) return;
-      setEditMsg("photoMsg", "กำลังอัปโหลด…", true);
+      say("photoMsg", "กำลังอัปโหลด…", true);
       const fd = new FormData();
       fd.append("file", file);
       try {
         const r = await fetch("/parts9/api/products/"+encodeURIComponent(bcode)+"/images", {method:"POST", body: fd});
         const d = await r.json();
         if (!r.ok) throw new Error(d.detail || d.message || "อัปโหลดไม่สำเร็จ");
-        setEditMsg("photoMsg", "อัปโหลดแล้ว", true);
-        closeManageDlg();
+        say("photoMsg", "อัปโหลดแล้ว", true);
+        dlg.remove();
         refreshProductDetail(bcode, idx, {keepHist: true, reopenManage: true});
       } catch (e) {
-        setEditMsg("photoMsg", e.message || "อัปโหลดไม่สำเร็จ", false);
+        say("photoMsg", e.message || "อัปโหลดไม่สำเร็จ", false);
       }
     };
   });
@@ -2395,26 +2442,30 @@ function wireManageDlg(p, idx) {
     btn.onclick = async () => {
       const slot = Number(btn.getAttribute("data-del-slot"));
       if (!confirm("ลบรูปช่อง "+slot+" ?")) return;
-      setEditMsg("photoMsg", "กำลังลบ…", true);
+      say("photoMsg", "กำลังลบ…", true);
       try {
         await apiJson("/parts9/api/products/"+encodeURIComponent(bcode)+"/images", {
           method: "DELETE", headers: {"Content-Type":"application/json"},
           body: JSON.stringify({slot: slot})
         });
-        setEditMsg("photoMsg", "ลบแล้ว", true);
-        closeManageDlg();
+        say("photoMsg", "ลบแล้ว", true);
+        dlg.remove();
         refreshProductDetail(bcode, idx, {keepHist: true, reopenManage: true});
       } catch (e) {
-        setEditMsg("photoMsg", e.message || "ลบไม่สำเร็จ", false);
+        say("photoMsg", e.message || "ลบไม่สำเร็จ", false);
       }
     };
   });
 }
 function refreshProductDetail(bcode, idx, opts) {
   opts = opts || {};
+  // Saved product is no longer the open one — leave the current list and detail alone.
+  if (idx == null || detailCtx.idx !== idx || String((detailCtx.product || {}).bcode) !== String(bcode)) return;
+  const gen = detailGen;
   fetch("/parts9/api/product/"+encodeURIComponent(bcode)+"?site="+encodeURIComponent($("site").value))
     .then(r => r.json()).then(d => {
-      if (d.product && idx != null && ITEMS[idx]) {
+      if (gen !== detailGen) return;
+      if (d.product && ITEMS[idx]) {
         ITEMS[idx] = Object.assign({}, ITEMS[idx], d.product);
         showP(idx, {
           skipFetch: true,
@@ -2431,6 +2482,8 @@ function showP(i, opts) {
   opts = opts || {};
   const p = ITEMS[i];
   if (!p) return;
+  if (!opts.skipFetch) resetDetail();
+  const gen = detailGen;
   markActiveResult(i);
   if (detailCollapsed && !isMobileLayout()) setDetailCollapsed(false);
   const sizes = p.size_display || "";
@@ -2557,20 +2610,19 @@ function showP(i, opts) {
   function applyDetailPayload(d) {
     detailCtx.movement = (d && d.movement) || null;
     detailCtx.fifo = (d && d.fifo) || null;
-    if (d && d.insight) {
-      histCache.insight = d.insight;
-    }
+    if (d && insightFitsHist(d.insight)) histCache.insight = d.insight;
     if (histTab === "order" || histTab === "cost" || (histTab === "insight" && histCache.insight && !histCache.bill)) {
       renderHistBody();
     }
   }
   if (opts.skipFetch) {
     applyDetailPayload(opts);
-    if (!opts.insight && histTab === "insight") loadHistTab();
+    if (!histCache.insight && histTab === "insight") loadHistTab();
     return;
   }
   fetch("/parts9/api/product/"+encodeURIComponent(p.bcode)+"?site="+encodeURIComponent($("site").value))
     .then(r => r.json()).then(d => {
+      if (gen !== detailGen) return;
       if (d.product) {
         ITEMS[i] = Object.assign({}, p, d.product);
         showP(i, {skipFetch: true, movement: d.movement, insight: d.insight, fifo: d.fifo, keepHist: !!opts.keepHist});
@@ -2865,6 +2917,10 @@ function resetHistPanel(bcode, live) {
   renderHistBody();
   loadHistTab();
 }
+// Insight is per branch: the product payload follows the search branch, the panel its own HQ/SYP toggle.
+function insightFitsHist(ins) {
+  return !!ins && (!ins.site || String(ins.site).toLowerCase() === histSite);
+}
 async function loadHistTab() {
   if (!histBcode) return;
   const gen = ++histGen;
@@ -2911,7 +2967,7 @@ async function loadHistTab() {
         }
         detailCtx.movement = data.movement || null;
         detailCtx.fifo = data.fifo || null;
-        if (data.insight) histCache.insight = data.insight;
+        if (insightFitsHist(data.insight)) histCache.insight = data.insight;
       }
     }
     if (gen !== histGen) return;
@@ -3207,6 +3263,7 @@ window.addEventListener("resize", () => {
 $("site").addEventListener("change", () => {
   updateSearchSummary();
   if (currentQuery() || KIND==="iclow" || KIND==="ap") go();
+  else if (detailCtx.idx != null) showP(detailCtx.idx);  // search box cleared: reload for this branch
 });
 $("q").addEventListener("input", scheduleGo);
 $("q").addEventListener("search", (e) => go(e, { collapse: true }));
@@ -3229,6 +3286,7 @@ $("code1").addEventListener("change", () => {
   renderSizeFields($("code1").value);
   if (codeSizeValid()) scheduleGo();
   else {
+    resetSearch();
     $("list").innerHTML = "<div class='empty'>เลือกประเภทชิ้นส่วน แล้วกรอกขนาด (กรอกบางช่องก็ค้นได้)</div>";
     $("detail").innerHTML = "";
   }
