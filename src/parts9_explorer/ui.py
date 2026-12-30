@@ -2084,7 +2084,9 @@ function renderOrderPanel(p) {
       +"<button type='button' class='primary' id='putWaiting'>ใส่รอสั่งซื้อ</button>"
       +"</div>";
   }
+  // Saves follow the search branch, not the history panel's own HQ/SYP toggle above — say which.
   return "<div class='edit-panel' id='orderPanel'>"
+    +"<div class='meta'>L / ล็อต / รอสั่ง บันทึกลงสาขา "+esc(rowSite(p).toUpperCase())+"</div>"
     +"<div class='order-row'>"
     +"<div class='field'><span class='field-lbl'>จุดสั่ง L ที่ตั้งไว้ (QTYMIN)</span>"
     +"<input id='editL' type='number' min='0' step='any' value='"+esc(blocked ? -1 : (L > 0 ? L : (L === 0 ? 0 : "")))+"'"
@@ -2485,6 +2487,23 @@ function showP(i, opts) {
   if (!opts.skipFetch) resetDetail();
   const gen = detailGen;
   markActiveResult(i);
+  // Row still from the other branch (switched with the search box cleared): its L / รอสั่ง and its
+  // save target are that branch's, so show nothing that can be saved until this branch has loaded.
+  if (!opts.skipFetch && p.site && rowSite(p) !== $("site").value) {
+    detailCtx.idx = i;  // switching again reloads this row
+    $("detail").innerHTML = "<div class='empty'>กำลังโหลด…</div>";
+    fetch("/parts9/api/product/"+encodeURIComponent(p.bcode)+"?site="+encodeURIComponent($("site").value))
+      .then(r => r.json()).then(d => {
+        if (gen !== detailGen) return;
+        if (!d.product) throw new Error(d.detail || d.error || "ไม่พบสินค้า");
+        ITEMS[i] = Object.assign({}, p, d.product);
+        showP(i, {skipFetch: true, movement: d.movement, insight: d.insight, fifo: d.fifo});
+      }).catch(e => {
+        if (gen !== detailGen) return;
+        $("detail").innerHTML = "<div class='empty'>โหลดรหัส "+esc(p.bcode)+" ไม่สำเร็จ "+esc(e && e.message ? e.message : e)+"</div>";
+      });
+    return;
+  }
   if (detailCollapsed && !isMobileLayout()) setDetailCollapsed(false);
   const sizes = p.size_display || "";
   const locHq = (p.location_hq || "").trim();

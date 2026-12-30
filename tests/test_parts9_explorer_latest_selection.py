@@ -257,6 +257,63 @@ def test_branch_switch_with_cleared_search_box_reloads_open_product():
     assert out["histSite"] == "syp" and "5,222" in out["detail"]
 
 
+@pytest.mark.parametrize(
+    "reply",
+    ["", "take(...isProduct(NEW, 'syp')).fail();", "take(...isProduct(NEW, 'syp')).reply({detail: 'SQL down'}, 500);"],
+)
+def test_branch_switch_with_cleared_search_box_never_offers_the_old_branch(reply):
+    """While SYP is loading, or when it fails, no HQ panel is left that would save into HQ."""
+    out = _run(
+        f"""
+        await open(NEW);
+        tab("order");
+        $("q").value = "";
+        pickBranch("syp");
+        {reply}
+        await settle();
+        """
+    )
+    assert "manageProductBtn" not in out["detail"] and "histBody" not in out["detail"]
+    assert out["code"] is None and out["histCode"] == ""
+
+
+def test_branch_switch_back_and_retry_after_failed_load():
+    out = _run(
+        """
+        await open(NEW);
+        $("q").value = "";
+        pickBranch("syp");
+        const late = take(...isProduct(NEW, "syp"));
+        pickBranch("hq");
+        await answer(late, full(NEW, "syp"));
+        await answer(take(...isProduct(NEW, "hq")), full(NEW, "hq"));
+        if (rowSite(ITEMS[0]) !== "hq") throw new Error("late SYP answer was used");
+        pickBranch("syp");
+        take(...isProduct(NEW, "syp")).fail();
+        await settle();
+        showP(0);
+        await answer(take(...isProduct(NEW, "syp")), full(NEW, "syp"));
+        tab("order");
+        $("newWaitQty").value = "1";
+        $("putWaiting").onclick();
+        const save = take("POST", NEW + "/waiting");
+        if (save.body.site !== "syp") throw new Error("saved to " + save.body.site);
+        """
+    )
+    assert out["code"] == NEW and "บันทึกลงสาขา SYP" in out["hist"]
+
+
+def test_order_panel_names_the_branch_it_saves_to_when_history_is_toggled():
+    out = _run(
+        """
+        await open(NEW);
+        click("#histSyp");
+        tab("order");
+        """
+    )
+    assert out["histSite"] == "syp" and "บันทึกลงสาขา HQ" in out["hist"]
+
+
 @pytest.mark.parametrize(("name", "path"), [("sales", "/sales"), ("purchase", "/purchases")])
 def test_late_history_of_previous_product_is_dropped(name, path):
     out = _run(
