@@ -310,6 +310,7 @@ def home(request: Request, t: str | None = None, site: str | None = None):
             probes=probe_sites(),
             can_see_cost=_see_cost(ident),
             can_delete_product=_can_delete_product(ident),
+            user_key=ident.line_user_id,
         ),
         service_id="parts9-explorer",
         api_base="/parts9/_shell",

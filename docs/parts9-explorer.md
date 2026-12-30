@@ -2,6 +2,13 @@
 
 Search / detail UI on `:8788` (`kcw-parts9-explorer`). Product discovery is read-mostly; write surfaces edit the **branch selected in the UI (HQ or SYP)**; creating a new product is HQ only.
 
+## Product list layout
+
+- Desktop (≥ 880px): table 70% / detail 30%; drag the bar between them (or focus it and use ←/→). SI/PI/PO/PV/RV/ICLOW/AP modes keep the wider detail pane.
+- **ตั้งค่าคอลัมน์** shows/hides every column except รหัสสินค้า; the remaining columns share the freed width. Drag the line between two heads to trade width between those two columns. Mobile cards hide the same fields.
+- The table is always exactly as wide as its pane, text wraps in full. If the pane is narrower than the sum of the shown columns' minimum widths (`COLS[].min`), the list switches to cards.
+- Remembered per user in the browser (`localStorage` key `kcw.parts9.layout.v1:<hash of LINE user id>`), so staff sharing a PC keep separate settings; it does not follow a user to another PC or another host name. Tailscale sessions share one identity, so they are remembered per browser. This is display only and never changes what a user may see.
+
 ## Product detail layout
 
 - Search cards: photo, code, name, model/brand, PCODE/MCODE, PRICE1, HQ·SYP stock+bin on one line (omit empty fields)
