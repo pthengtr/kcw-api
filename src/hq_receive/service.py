@@ -690,7 +690,7 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
         except Exception:  # noqa: BLE001 - detail flags are informational
             tax_matched = False
     # Unlock is the only edit entry for committed bills (admin/exec), except the vendor
-    # bill number, which any user may correct. After unlock, staff resume key-in and
+    # bill number and date, which any user may correct. After unlock, staff resume key-in and
     # save via amend. Direct can_amend on confirmed is false.
     # Claim-receive overlay receipts are barcode/putaway only — never unlock/return/claim.
     return {
@@ -1151,7 +1151,7 @@ def _assert_amend_links(receipt_id: str, old: dict[str, Any], new_lines: list[di
         raise HqReceiveError(
             "amend_credit_note",
             f"บิลนี้มีใบลดหนี้ {cn.get('cn_billno')} — แก้ไขบิลไม่ได้ (ใบลดหนี้อ้างอิงยอดบิลเดิม) "
-            'ถ้าต้องการแก้เฉพาะเลขที่บิล ใช้ปุ่ม "แก้เลขที่บิล" ในรายละเอียดบิล',
+            'ถ้าต้องการแก้เฉพาะเลขที่บิลหรือวันที่บิล ใช้ปุ่ม "แก้ไขข้อมูลเอกสาร" ในรายละเอียดบิล',
         )
     if db_v2.list_tax_allocations(receipt_id=receipt_id):
         raise HqReceiveError(
@@ -1495,13 +1495,19 @@ def _rekey_vat_evidence(
 
 
 def change_vendor_billno(
-    receipt_id: str, vendor_billno: str, *, actor: str, reason: str = ""
+    receipt_id: str,
+    vendor_billno: str,
+    *,
+    actor: str,
+    reason: str = "",
+    vendor_bill_date: str | None = None,
 ) -> dict[str, Any]:
-    """Correct only the vendor bill number of a received bill (no unlock, any user).
+    """Correct vendor bill number and/or vendor bill date (no unlock, any user).
 
-    The KBN is the bill's identity and never changes. Credit notes and claims follow the
-    new number, so they do not block this. Paid, pay-noted, tax-matched and closed-period
-    bills are still refused.
+    The KBN is the bill's identity and never changes. Credit notes and claims follow
+    the new number. Billed and paid bills may be corrected without canceling the
+    pay note or voucher. Receive date, money, VAT, stock and cost stay. Tax-matched
+    delivery notes and closed periods are still refused.
     """
     from src.hq_receive import db_v2
 
@@ -1509,27 +1515,53 @@ def change_vendor_billno(
     old = db.get_receipt(rid)
     status = str(old.get("status") or "")
     if status not in {"confirmed", "editing"} or db.is_claim_receive_receipt(old):
-        raise HqReceiveError("not_amendable", "แก้เลขที่บิลได้เฉพาะบิลซื้อที่รับเข้าแล้ว")
+        raise HqReceiveError("not_amendable", "แก้ข้อมูลเอกสารได้เฉพาะบิลซื้อที่รับเข้าแล้ว")
     new_no = clean_vendor_billno(vendor_billno)
     if not new_no:
         raise HqReceiveError("missing_vendor_billno", "กรอกเลขที่บิลเจ้าหนี้")
+    old_no = clean_vendor_billno(old.get("vendor_billno"))
+    old_date = str(old.get("vendor_bill_date") or "").strip()[:10]
+    raw_date = str(vendor_bill_date or "").strip()
+    if raw_date:
+        new_date = normalize_keyed_ce_date(
+            raw_date, error_code="bad_vendor_bill_date", error_label="วันที่บิล"
+        ) or ""
+        if not new_date:
+            raise HqReceiveError("missing_vendor_bill_date", "กรุณากรอกวันที่บิล")
+    else:
+        new_date = old_date
+        if not new_date:
+            raise HqReceiveError("missing_vendor_bill_date", "กรุณากรอกวันที่บิล")
     old_pimas = str(old.get("pimas_billno") or "").strip()
-    if new_no == clean_vendor_billno(old.get("vendor_billno")) and new_no == old_pimas:
-        raise HqReceiveError("no_changes", "เลขที่บิลเหมือนเดิม")
+    number_changed = new_no != old_no or new_no != old_pimas
+    date_changed = new_date != old_date
+    if not number_changed and not date_changed:
+        raise HqReceiveError("no_changes", "เลขที่บิลและวันที่บิลเหมือนเดิม")
     if db_v2.list_tax_allocations(receipt_id=rid):
         raise HqReceiveError(
-            "amend_tax_matched", "บิลนี้จับคู่กับใบกำกับภาษีแล้ว — แก้เลขที่บิลไม่ได้"
+            "amend_tax_matched", "บิลนี้จับคู่กับใบกำกับภาษีแล้ว — แก้ข้อมูลเอกสารไม่ได้"
         )
     acct = str(old.get("vendor_acctno") or "").strip()
-    dup = db_v2.find_duplicate_vendor_bill(acct, new_no)
-    if dup and str(dup.get("receipt_id") or "") != rid:
-        raise HqReceiveError(
-            "duplicate_vendor_bill",
-            f"บิลเจ้าหนี้ {new_no} รับเข้าแล้วที่ใบ "
-            f"{dup.get('short_id') or dup.get('receipt_id')} ({acct}) — ไม่บันทึกซ้ำ",
-        )
+    if number_changed:
+        dup = db_v2.find_duplicate_vendor_bill(acct, new_no)
+        if dup and str(dup.get("receipt_id") or "") != rid:
+            raise HqReceiveError(
+                "duplicate_vendor_bill",
+                f"บิลเจ้าหนี้ {new_no} รับเข้าแล้วที่ใบ "
+                f"{dup.get('short_id') or dup.get('receipt_id')} ({acct}) — ไม่บันทึกซ้ำ",
+            )
 
-    new = {**old, "vendor_billno": new_no, "doc_no": new_no, "pimas_billno": new_no}
+    new_pimas = new_no if number_changed else old_pimas
+    new = {
+        **old,
+        "vendor_billno": new_no,
+        "doc_no": new_no,
+        "pimas_billno": new_pimas,
+        "vendor_bill_date": new_date,
+    }
+    old_doc_date = str(old.get("doc_date") or "").strip()[:10]
+    if date_changed and (not old_doc_date or old_doc_date == old_date):
+        new["doc_date"] = new_date
     changes = amendment_changes(old, new)
     claimed = False
     if get_hq_receive_settings().write_enabled:
@@ -1537,7 +1569,7 @@ def change_vendor_billno(
         db_v2.claim_amend(rid, actor=actor, from_status=status)
         claimed = True
     try:
-        result = rename_vendor_receive(old, new_no)
+        result = rename_vendor_receive(old, new_no, vendor_bill_date=new_date)
     except Exception:
         if claimed:
             db_v2.release_amend_claim(rid, actor=actor, to_status=status)
@@ -1550,33 +1582,45 @@ def change_vendor_billno(
             "warnings": ["Dry-run: ยังไม่เขียน PARTS9 และยังไม่บันทึกการแก้ไข"],
         }
 
+    body = {
+        "vendor_billno": new_no,
+        "doc_no": new_no,
+        "pimas_billno": new_pimas,
+        "vendor_bill_date": new_date,
+    }
+    if new.get("doc_date") and str(new.get("doc_date") or "")[:10] != old_doc_date:
+        body["doc_date"] = new["doc_date"]
     saved = _save_amendment_with_retry(
         rid,
-        body={"vendor_billno": new_no, "doc_no": new_no, "pimas_billno": new_no},
+        body=body,
         lines=None,
         audit={
-            "pimas_billno": new_no,
-            "reason": str(reason or "").strip()[:200] or "แก้เลขที่บิลเจ้าหนี้",
+            "pimas_billno": new_pimas,
+            "reason": str(reason or "").strip()[:200] or "แก้ไขข้อมูลเอกสาร",
             "changes": changes,
             "before": _receipt_snapshot(old),
             "after": _receipt_snapshot(new),
             "parts9": {
                 "old_pimas_billno": old_pimas,
-                "pimas_billno": new_no,
-                "vendor_billno_renamed": True,
+                "pimas_billno": new_pimas,
+                "vendor_billno_renamed": number_changed,
+                "vendor_bill_date": new_date,
+                "receive_date": old.get("receive_date"),
             },
         },
         actor=actor,
-        billno=new_no,
+        billno=new_pimas,
     )
-    _retarget_child_docs(old_pimas, new_no)
-    _rekey_vat_evidence(old, new, new_no, old_pimas)
+    if number_changed:
+        _retarget_child_docs(old_pimas, new_pimas)
+    _rekey_vat_evidence(old, new, new_pimas, old_pimas)
     warnings: list[str] = []
-    left = db.find_active_credit_note_for_source(old_pimas)
-    if left and str(left.get("receipt_id") or "") == rid:
-        warnings.append(
-            f"ใบลดหนี้ {left.get('cn_billno')} ยังอ้างอิงเลขเดิม {old_pimas} ในระบบใหม่ — กรุณาแจ้งทีมไอที"
-        )
+    if number_changed:
+        left = db.find_active_credit_note_for_source(old_pimas)
+        if left and str(left.get("receipt_id") or "") == rid:
+            warnings.append(
+                f"ใบลดหนี้ {left.get('cn_billno')} ยังอ้างอิงเลขเดิม {old_pimas} ในระบบใหม่ — กรุณาแจ้งทีมไอที"
+            )
     return {"receipt": saved, "dry_run": False, "changes": changes, "warnings": warnings}
 
 
