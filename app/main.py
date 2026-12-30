@@ -48,6 +48,10 @@ from src.handlers.expense_cash_return import (
     handle_expense_cash_return_postback,
     is_expense_cash_return_postback,
 )
+from src.handlers.tar_transfer import (
+    handle_tar_confirm_postback,
+    is_tar_confirm_postback,
+)
 from src.handlers.image import handle_line_image_message
 from src.handlers.table_printout import (
     handle_table_printout_image,
@@ -251,6 +255,13 @@ async def line_webhook(request: Request):
                         )
                     elif is_expense_cash_postback(data):
                         reply_payload = handle_expense_cash_postback(
+                            engine,
+                            data,
+                            line_user_id=line_user_id,
+                            access=access,
+                        )
+                    elif is_tar_confirm_postback(data):
+                        reply_payload = handle_tar_confirm_postback(
                             engine,
                             data,
                             line_user_id=line_user_id,
