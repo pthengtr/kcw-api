@@ -2757,10 +2757,11 @@ def test_api_cash_buy_history_enriches_no_voucher():
 
 
 class _ReceiptsClient:
-    """Minimal Supabase client serving hq_receive.receipts with real filtering."""
+    """Minimal Supabase client serving hq_receive receipts and credit notes."""
 
-    def __init__(self, rows):
+    def __init__(self, rows, credit_notes=None):
         self.rows = rows
+        self.credit_notes = credit_notes or []
         self.queries = 0
 
     def schema(self, name):
@@ -2768,8 +2769,8 @@ class _ReceiptsClient:
         return self
 
     def from_(self, name):
-        assert name == "receipts"
-        self._hit = list(self.rows)
+        assert name in ("receipts", "credit_notes")
+        self._hit = list(self.rows if name == "receipts" else self.credit_notes)
         return self
 
     def select(self, _cols):
@@ -3055,3 +3056,158 @@ def test_cash_buy_history_filters_by_the_bill_date_shown(monkeypatch):
             "app.routers.pay_notes.cash_bill_date_shifts", side_effect=RuntimeError("down")
         ):
             assert search(date_from="2026-12-28") == [("D-1009", "2026-12-28", "2026-12-28")]
+
+
+def _credit_note(
+    cn_billno,
+    day,
+    *,
+    vendor_cn_no="",
+    acct="7PB",
+    status="completed",
+):
+    return {
+        "credit_note_id": cn_billno,
+        "vendor_acctno": acct,
+        "cn_billno": cn_billno,
+        "vendor_cn_no": vendor_cn_no or None,
+        "vendor_cn_date": day,
+        "status": status,
+    }
+
+
+_PB_CREDIT_NOTES = [
+    # PARTS9 BILLNO is the vendor CN number; BILLDATE stays the record date.
+    _credit_note("7KCCN69120001", "2026-08-29", vendor_cn_no="-202608/00100"),
+    _credit_note("7KCCN69120002", None, vendor_cn_no="-202608/00101"),
+    _credit_note("7KCCN69120003", "2026-08-01", vendor_cn_no="-202608/00999", acct="7XX"),
+    _credit_note("7KCCN69120004", "2026-08-02", vendor_cn_no="-202608/00888", status="canceled"),
+]
+
+
+def test_vendor_cn_dates_use_vendor_doc_and_skip_missing_dates():
+    from src.pay_notes.db import vendor_cn_dates
+
+    client = _ReceiptsClient([], _PB_CREDIT_NOTES)
+    wanted = [
+        ("7PB", "-202608/00100"),
+        ("7PB", "7KCCN69120002"),
+        ("7PB", "-202608/00999"),
+        ("7PB", "-202608/00888"),
+        ("7PB", ""),
+    ]
+    assert vendor_cn_dates(client, wanted) == {("7PB", "-202608/00100"): "2026-08-29"}
+
+    # Overlay kept the full vendor number; PARTS9 BILLNO is the right 13 characters.
+    long_no = "CN-" + "-202608/00100"
+    client = _ReceiptsClient(
+        [],
+        [_credit_note("7KCCN69120009", "2026-08-29", vendor_cn_no=long_no)],
+    )
+    assert vendor_cn_dates(client, [("7PB", "-202608/00100")]) == {
+        ("7PB", "-202608/00100"): "2026-08-29"
+    }
+
+
+def test_note_detail_shows_vendor_cn_date_not_parts9_record_date():
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+
+    header = {
+        "acctno": "7PB",
+        "noteno": "BN-20261200099",
+        "voucno": "",
+        "VOUCED": "N",
+        "BILLCNT": 3,
+        "BILLAMT": 150.0,
+    }
+    bills = [
+        {"BILLNO": "LEGACY-CN", "BILLDATE": "2026-12-20", "AFTERTAX": -50.0},
+        {"BILLNO": "-202608/00100", "BILLDATE": "2026-12-24", "AFTERTAX": -100.0},
+        {"BILLNO": "BUY-1", "BILLDATE": "2026-09-01", "AFTERTAX": 300.0},
+    ]
+    with (
+        patch("app.routers.pay_notes._require_api", return_value=(_pay_notes_ident(), None)),
+        patch("app.routers.pay_notes._settings", return_value=PayNotesSettings()),
+        patch("app.routers.pay_notes.get_note_header", return_value=header),
+        patch(
+            "app.routers.pay_notes.get_pay_notes_supabase_client",
+            return_value=_ReceiptsClient([], _PB_CREDIT_NOTES),
+        ),
+        patch("app.routers.pay_notes.list_folder", return_value=[]),
+        patch("app.routers.pay_notes.list_vendor_banks", return_value=[]),
+        patch("app.routers.pay_notes.get_reminder", return_value={"due_date": "2027-01-31"}),
+        patch("app.routers.pay_notes.list_note_bills_with_lines", return_value=bills),
+    ):
+        from app.pay_notes_app import app
+
+        res = TestClient(app).get("/pay-notes/api/notes?acctno=7PB&noteno=BN-20261200099")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert [(b["BILLNO"], b["BILLDATE"], b["AFTERTAX"]) for b in body["bills"]] == [
+        ("-202608/00100", "2026-08-29", -100.0),
+        ("BUY-1", "2026-09-01", 300.0),
+        ("LEGACY-CN", "2026-12-20", -50.0),
+    ]
+    assert body["totals"]["billamt"] == 150.0
+
+
+def test_api_bills_show_and_sort_vendor_cn_date():
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+
+    rows = [
+        {"BILLNO": "-202608/00100", "BILLDATE": "2026-12-24", "AFTERTAX": -100.0},
+        {"BILLNO": "BUY-1", "BILLDATE": "2026-09-01", "AFTERTAX": 300.0},
+        {"BILLNO": "7KCCN69120002", "BILLDATE": "2026-12-24", "AFTERTAX": -20.0},
+    ]
+    with (
+        patch("app.routers.pay_notes._require_api", return_value=(_pay_notes_ident(), None)),
+        patch("app.routers.pay_notes._settings", return_value=PayNotesSettings()),
+        patch("app.routers.pay_notes.list_pickable_bills", return_value=rows),
+        patch("app.routers.pay_notes.get_pay_notes_supabase_client") as get_client,
+    ):
+        from app.pay_notes_app import app
+
+        client = TestClient(app)
+        url = "/pay-notes/api/bills?acctno=7PB"
+        get_client.return_value = _ReceiptsClient([], _PB_CREDIT_NOTES)
+        res = client.get(url)
+        get_client.side_effect = RuntimeError("supabase down")
+        fallback = client.get(url)
+    assert [(b["BILLNO"], b["BILLDATE"], b["AFTERTAX"]) for b in res.json()] == [
+        ("7KCCN69120002", "2026-12-24", -20.0),
+        ("BUY-1", "2026-09-01", 300.0),
+        ("-202608/00100", "2026-08-29", -100.0),
+    ]
+    assert fallback.status_code == 200
+    assert fallback.json() == rows
+
+
+def test_api_bills_edit_list_shows_vendor_cn_date():
+    from unittest.mock import patch
+
+    from fastapi.testclient import TestClient
+
+    rows = [
+        {"BILLNO": "-202608/00100", "BILLDATE": "2026-12-24", "AFTERTAX": -100.0, "attached": True},
+        {"BILLNO": "BUY-1", "BILLDATE": "2026-09-01", "AFTERTAX": 300.0, "attached": False},
+    ]
+    with (
+        patch("app.routers.pay_notes._require_api", return_value=(_pay_notes_ident(), None)),
+        patch("app.routers.pay_notes._settings", return_value=PayNotesSettings()),
+        patch("app.routers.pay_notes.list_bills_for_edit", return_value=rows),
+        patch(
+            "app.routers.pay_notes.get_pay_notes_supabase_client",
+            return_value=_ReceiptsClient([], _PB_CREDIT_NOTES),
+        ),
+    ):
+        from app.pay_notes_app import app
+
+        res = TestClient(app).get("/pay-notes/api/bills?acctno=7PB&noteno=BN-20261200099")
+    assert [(b["BILLNO"], b["BILLDATE"], b["attached"]) for b in res.json()] == [
+        ("-202608/00100", "2026-08-29", True),
+        ("BUY-1", "2026-09-01", False),
+    ]
