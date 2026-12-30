@@ -46,6 +46,7 @@ from src.hq_receive.writers.claim_pimas import (
 )
 from src.hq_receive.writers.credit_note_pimas import (
     cancel_posted_credit_note,
+    rename_vendor_credit_note,
     post_claim_credit_note,
     post_goods_return,
     stamp_vendor_cn_doc,
@@ -615,6 +616,7 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
         row = dict(cn)
         row["can_convert_to_claim"] = db.return_cn_can_convert_to_claim(row)
         row["can_cancel"] = db.credit_note_can_cancel(row)
+        row["can_edit_vendor_doc"] = db.credit_note_can_edit_vendor_doc(row)
         returns.append(row)
     claims = [
         c
@@ -2829,6 +2831,8 @@ def fill_vendor_credit_note(
         error_code="bad_vendor_cn_date",
         error_label="วันที่ใบลดหนี้",
     )
+    # Before PARTS9: a page left open on an already-filled CN must not rename it.
+    db.assert_credit_note_awaits_vendor_doc(row)
     settings = get_hq_receive_settings()
     pimas_billno = None
     if settings.write_enabled:
@@ -2853,6 +2857,140 @@ def fill_vendor_credit_note(
         "write_enabled": settings.write_enabled,
         "parts9_updated": bool(settings.write_enabled),
     }
+
+
+def change_vendor_credit_note(
+    credit_note_id: str,
+    *,
+    vendor_cn_no: str,
+    vendor_cn_date: str | None = None,
+    actor: str,
+    reason: str = "",
+) -> dict[str, Any]:
+    """Correct the vendor number and/or date of a filled credit note (any user).
+
+    The KCCN is the credit note's identity and never changes. PARTS9 is written only when
+    the number changes; a blank date keeps the saved one.
+    """
+    from src.hq_receive import db_v2
+
+    cn = db.get_credit_note(credit_note_id)
+    if str(cn.get("status") or "") == "canceled":
+        raise HqReceiveError("cn_canceled", "ใบลดหนี้นี้ยกเลิกแล้ว")
+    if not db.credit_note_can_edit_vendor_doc(cn):
+        raise HqReceiveError(
+            "cn_no_vendor_doc", "ใบลดหนี้นี้ยังไม่ได้กรอกเลขเจ้าหนี้ — กรอกครั้งแรกที่แท็บรอจัดการ"
+        )
+    new_no = clean_vendor_billno(vendor_cn_no)
+    if not new_no:
+        raise HqReceiveError("missing_vendor_cn", "กรอกเลขที่ใบลดหนี้จากเจ้าหนี้")
+    saved_no = str(cn.get("vendor_cn_no") or "").strip()
+    old_no = clean_vendor_billno(saved_no)
+    old_date = str(cn.get("vendor_cn_date") or "")[:10] or None
+    new_date = (
+        normalize_keyed_ce_date(
+            vendor_cn_date, error_code="bad_vendor_cn_date", error_label="วันที่ใบลดหนี้"
+        )
+        or old_date
+    )
+    cn_billno = str(cn.get("cn_billno") or "").strip()
+    changes = [
+        {"scope": "header", "field": field, "label": f"{label} {cn_billno}", "old": old, "new": new}
+        for field, label, old, new in (
+            ("vendor_cn_no", "เลขที่ใบลดหนี้", saved_no, new_no),
+            ("vendor_cn_date", "วันที่ใบลดหนี้", old_date, new_date),
+        )
+        if old != new
+    ]
+    if not changes:
+        raise HqReceiveError("no_changes", "เลขที่และวันที่ใบลดหนี้เหมือนเดิม")
+    if not get_hq_receive_settings().write_enabled:
+        return {
+            "credit_note": cn,
+            "dry_run": True,
+            "changes": changes,
+            "warnings": ["Dry-run: ยังไม่เขียน PARTS9 และยังไม่บันทึกการแก้ไข"],
+        }
+
+    rid = str(cn.get("receipt_id") or "").strip()
+    if rid:
+        db_v2.assert_amendment_log_ready()
+    renamed = new_no.upper() != old_no.upper()
+    result: dict[str, Any] = {}
+    if renamed:
+        result = rename_vendor_credit_note(
+            cn_billno=cn_billno,
+            old_billno=old_no,
+            new_billno=new_no,
+            vendor_acctno=str(cn.get("vendor_acctno") or "").strip(),
+        )
+    patch = {"vendor_cn_no": new_no, "vendor_cn_date": new_date}
+    # A CN imported from Kacc9 without a KCCN uses the PARTS9 number as its id.
+    if renamed and cn_billno.upper() == old_no.upper():
+        patch["cn_billno"] = new_no
+    saved = _save_cn_correction_with_retry(
+        str(cn["credit_note_id"]),
+        patch=patch,
+        receipt_id=rid,
+        audit={
+            "pimas_billno": cn.get("source_pimas_billno"),
+            "reason": str(reason or "").strip()[:200] or "แก้เลขที่/วันที่ใบลดหนี้เจ้าหนี้",
+            "changes": changes,
+            "before": {k: cn.get(k) for k in ("credit_note_id", "cn_billno", *patch)},
+            "after": {"credit_note_id": cn["credit_note_id"], "cn_billno": cn_billno, **patch},
+            "parts9": {"old_cn_billno": old_no, "cn_billno": new_no} if renamed else {},
+        },
+        actor=actor,
+        parts9_written=renamed,
+    )
+    if renamed and cn.get("is_vat"):
+        from src.hq_receive.vat_evidence import rekey_vat_evidence_for_credit_note
+
+        rekey_vat_evidence_for_credit_note(
+            old_billno=old_no, new_billno=new_no, billdate=result.get("billdate")
+        )
+    return {"credit_note": saved, "dry_run": False, "changes": changes, "warnings": []}
+
+
+def _save_cn_correction_with_retry(
+    credit_note_id: str,
+    *,
+    patch: dict[str, Any],
+    receipt_id: str,
+    audit: dict[str, Any],
+    actor: str,
+    parts9_written: bool,
+) -> dict[str, Any]:
+    """Save the audit row, then the credit note (one ``amendment_id`` across retries)."""
+    import uuid
+
+    from src.hq_receive import db_v2
+
+    audit = {**audit, "amendment_id": str(uuid.uuid4()), "amended_at": db_v2._now()}
+    last_exc: Exception | None = None
+    for delay in (*_MARK_CONFIRMED_RETRY_DELAYS, None):
+        try:
+            if receipt_id:
+                db_v2.record_amendment(receipt_id, audit, actor=actor)
+            return db.correct_credit_note_vendor_doc(credit_note_id, patch, actor=actor)
+        except Exception as exc:
+            last_exc = exc
+            if delay is not None:
+                time.sleep(delay)
+    number = patch["vendor_cn_no"]
+    logger.critical(
+        "vendor CN correction to %s not saved for credit note %s (PARTS9 written: %s)",
+        number, credit_note_id, parts9_written, exc_info=last_exc,
+    )
+    raise HqReceiveError(
+        "cn_edit_save_failed",
+        (
+            f"แก้เลขใบลดหนี้เป็น {number} ในระบบเก่าแล้ว แต่บันทึกในระบบใหม่ไม่สำเร็จ — "
+            f"กดแก้เป็นเลข {number} อีกครั้งเพื่อบันทึกให้ครบ ถ้ายังไม่ได้ให้แจ้งทีมไอที"
+            if parts9_written
+            else "บันทึกใบลดหนี้ไม่สำเร็จ — ยังไม่มีการแก้ไข ลองใหม่อีกครั้ง"
+        ),
+    ) from last_exc
 
 
 def ensure_claim_receive_barcode_receipt(

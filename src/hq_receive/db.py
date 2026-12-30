@@ -1397,6 +1397,48 @@ def cancel_credit_note(
         ) from exc
 
 
+def credit_note_can_edit_vendor_doc(cn: dict[str, Any]) -> bool:
+    """Overlay gate for แก้เลขที่ใบลดหนี้. PARTS9 paid/noted/period checks run on submit."""
+    return str(cn.get("status") or "").strip().lower() != "canceled" and bool(
+        str(cn.get("vendor_cn_no") or "").strip()
+    )
+
+
+def assert_credit_note_awaits_vendor_doc(cn: dict[str, Any]) -> None:
+    """Gate for the first fill of the vendor CN number."""
+    if str(cn.get("status") or "") == "canceled":
+        raise HqReceiveError("cn_canceled", "ใบลดหนี้นี้ยกเลิกแล้ว")
+    if str(cn.get("status") or "") == "completed" and cn.get("vendor_cn_no"):
+        raise HqReceiveError(
+            "cn_already_completed",
+            f"กรอกเลขที่เจ้าหนี้แล้ว ({cn.get('vendor_cn_no')}) — "
+            'ถ้าเลขผิดให้กด "แก้เลขที่ใบลดหนี้"',
+        )
+
+
+def correct_credit_note_vendor_doc(
+    credit_note_id: str, patch: dict[str, Any], *, actor: str
+) -> dict[str, Any]:
+    """Save a corrected vendor CN number/date. Raises when it is not stored."""
+    row = get_credit_note(credit_note_id)
+    patch = {**patch, "updated_by": actor, "updated_at": _now()}
+    if _use_memory():
+        row.update(patch)
+        _MEMORY_CREDIT_NOTES[str(row["credit_note_id"])] = row
+        return {**row, "_storage": "memory"}
+    updated = _first(
+        _table(get_hq_receive_supabase_client(), "credit_notes")
+        .update(patch)
+        .eq("credit_note_id", row["credit_note_id"])
+        .execute()
+    )
+    if not updated:
+        raise HqReceiveError("credit_note_persist", "บันทึกเลขที่ใบลดหนี้ไม่สำเร็จ")
+    updated["_storage"] = "supabase"
+    _MEMORY_CREDIT_NOTES[str(updated["credit_note_id"])] = updated
+    return dict(updated)
+
+
 def complete_credit_note(
     credit_note_id: str,
     *,
@@ -1405,10 +1447,7 @@ def complete_credit_note(
     actor: str,
 ) -> dict[str, Any]:
     row = get_credit_note(credit_note_id)
-    if str(row.get("status") or "") == "canceled":
-        raise HqReceiveError("cn_canceled", "ใบลดหนี้นี้ยกเลิกแล้ว")
-    if str(row.get("status") or "") == "completed" and row.get("vendor_cn_no"):
-        raise HqReceiveError("cn_already_completed", "กรอกเลขที่เจ้าหนี้แล้ว")
+    assert_credit_note_awaits_vendor_doc(row)
     patch = {
         "vendor_cn_no": str(vendor_cn_no or "").strip(),
         "vendor_cn_date": vendor_cn_date,

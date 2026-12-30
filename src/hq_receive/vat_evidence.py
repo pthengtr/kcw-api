@@ -1,7 +1,7 @@
 """Best-effort VAT register evidence rekey after HQ-receive amend.
 
 Purchase VAT ``line_key`` is md5(branch|side|sheet|bill_no|bill_date|source_ref).
-Editing receive date or cash↔credit changes that key; invoice/receipt files stay on
+Editing the bill date, bill number or cash↔credit changes that key; invoice/receipt files stay on
 the old key unless moved. This module calls ``ops.rekey_vat_line_evidence`` after a
 successful PARTS9 amend. Failures are logged and never fail the amend.
 """
@@ -72,9 +72,10 @@ def _iso_date(value: object) -> str | None:
 
 
 def _receipt_bill_date(receipt: dict[str, Any]) -> str | None:
-    # Amend writes PIMAS.BILLDATE from receive_date (same as the VAT book).
-    return _iso_date(receipt.get("receive_date")) or _iso_date(
-        receipt.get("vendor_bill_date")
+    # curated_kcw.vw_vat_register dates an HQ purchase by hq_receive.vendor_bill_date and
+    # falls back to PIMAS.BILLDATE, which HQ receive writes from receive_date.
+    return _iso_date(receipt.get("vendor_bill_date")) or _iso_date(
+        receipt.get("receive_date")
     )
 
 
@@ -116,6 +117,37 @@ def rekey_vat_evidence_after_amend(
     if not _is_vat(_receipt_tax(new_receipt), new_receipt):
         return False
 
+    return _move_line_evidence(
+        branch=branch,
+        old=(old_sheet, old_bill, old_date),
+        new=(new_sheet, new_bill, new_date),
+    )
+
+
+def rekey_vat_evidence_for_credit_note(
+    *, old_billno: str, new_billno: str, billdate: object, branch: str = "HQ"
+) -> bool:
+    """Move a purchase credit note's VAT evidence to its corrected vendor number.
+
+    The register dates a credit note by ``PIMAS.BILLDATE``, not the vendor's CN date.
+    """
+    day = _iso_date(billdate)
+    old_bill = str(old_billno or "").strip().upper()
+    new_bill = str(new_billno or "").strip().upper()
+    if not day or not old_bill or not new_bill:
+        return False
+    sheet = "ลดหนี้ซื้อ"
+    return _move_line_evidence(
+        branch=branch, old=(sheet, old_bill, day), new=(sheet, new_bill, day)
+    )
+
+
+def _move_line_evidence(
+    *, branch: str, old: tuple[str, str, str], new: tuple[str, str, str]
+) -> bool:
+    """Call the rekey RPC for ``(sheet, bill_no, bill_date)`` old → new. Never raises."""
+    old_sheet, old_bill, old_date = old
+    new_sheet, new_bill, new_date = new
     old_key = vat_line_key(
         branch=branch,
         side="purchase",

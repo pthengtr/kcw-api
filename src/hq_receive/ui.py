@@ -1007,9 +1007,12 @@ function queueActionButtonsHtml(it){
     const cancel = (CAN_UNLOCK && (it.payload||{}).can_cancel)
       ? `<button type="button" class="danger" data-cn-cancel>ยกเลิกใบลดหนี้</button>`
       : '';
+    const fixNo = (it.payload||{}).can_edit_vendor_doc
+      ? `<button type="button" class="ghost" data-cn-fixno>แก้เลขที่ใบลดหนี้</button>`
+      : '';
     return open
       ? `<button type="button" class="ghost" data-cn-view>ดูรายละเอียด</button><button type="button" data-q-manage>จัดการ</button>${convert}${cancel}`
-      : `<button type="button" class="ghost" data-cn-view>ดูรายละเอียด</button>${convert}${cancel}`;
+      : `<button type="button" class="ghost" data-cn-view>ดูรายละเอียด</button>${fixNo}${convert}${cancel}`;
   }
   if(kind === 'claim_open'){
     const openQty = Number((it.payload||{}).open_qty||0);
@@ -1311,6 +1314,8 @@ function wireQueueRowActions(tr, expandTr, it){
   if(creditBtn) creditBtn.onclick = ()=> openClaimCreditDlg(it.id).catch(fail);
   const cnClaimBtn = tr.querySelector('[data-cn-claim]');
   if(cnClaimBtn) cnClaimBtn.onclick = ()=> openReturnClaimDlg(it.id).catch(fail);
+  const cnFixBtn = tr.querySelector('[data-cn-fixno]');
+  if(cnFixBtn) cnFixBtn.onclick = ()=> editVendorCnNo({...p, credit_note_id: it.id}, done).catch(fail);
   const cnCancelBtn = tr.querySelector('[data-cn-cancel]');
   if(cnCancelBtn) cnCancelBtn.onclick = ()=> openCnCancelDlg(it.id).catch(fail);
   const loadTax = (kind === 'pending_tax_inv' && expandTr) ? wireTaxMatchPanel(expandTr, it, done, fail) : null;
@@ -2954,14 +2959,19 @@ async function unlockThenEdit(receiptId){
   showBanner('ปลดล็อกแล้ว — กำลังเปิดหน้าคีย์เพื่อแก้ไข');
   await resumeEditing(receiptId);
 }
+/* The banner sits behind the open bill dialog: close it so the refusal is readable. */
+function failFromHistoryDlg(err){
+  el('historyDlg').close();
+  showBanner(err.message||String(err), true);
+}
 /* Vendor bill number only: no unlock; the KBN stays and credit notes / claims follow. */
 async function editVendorBillno(r){
   const old = String(r.vendor_billno || r.pimas_billno || '').trim();
   const raw = window.prompt('เลขที่บิลเจ้าหนี้ที่ถูกต้อง (เดิม ' + old + ')', old);
   if(raw == null) return;
   const next = normalizeVendorBillno(raw);
-  if(!next){ showBanner('กรอกเลขที่บิลเจ้าหนี้', true); return; }
-  if(next === old && next === String(r.pimas_billno || '').trim()){ showBanner('เลขที่บิลเหมือนเดิม', true); return; }
+  if(!next) throw new Error('กรอกเลขที่บิลเจ้าหนี้');
+  if(next === old && next === String(r.pimas_billno || '').trim()) throw new Error('เลขที่บิลเหมือนเดิม');
   const cut = scrubVendorBillnoRaw(raw).length > VENDOR_BILLNO_MAX ? '\n(ตัดเหลือ 13 ตัวท้าย)' : '';
   if(!window.confirm('แก้เลขที่บิล ' + old + ' → ' + next + cut
     + '\n\nเลข ' + (r.kcw_billno || 'KBN') + ' ยอดเงิน และสต็อกไม่เปลี่ยน · ใบลดหนี้/เคลมของบิลนี้จะอ้างอิงเลขใหม่')) return;
@@ -2972,6 +2982,31 @@ async function editVendorBillno(r){
   el('historyDlg').close();
   showBanner((data.dry_run ? [] : ['แก้เลขที่บิลแล้ว · ' + next]).concat(data.warnings||[]).join(' · '), !!(data.warnings||[]).length);
   await loadHistory().catch(()=>{});
+}
+/* Vendor credit-note number/date only: the KCCN, money and stock stay. */
+async function editVendorCnNo(cn, after){
+  const old = String(cn.vendor_cn_no || '').trim();
+  const raw = window.prompt('เลขที่ใบลดหนี้เจ้าหนี้ที่ถูกต้อง (เดิม ' + old + ')', old);
+  if(raw == null) return;
+  const next = normalizeVendorBillno(raw);
+  if(!next) throw new Error('กรอกเลขที่ใบลดหนี้จากเจ้าหนี้');
+  const oldDate = isoToDmy(cn.vendor_cn_date);
+  const rawDate = window.prompt('วันที่ใบลดหนี้ วว/ดด/ปปปป (ไม่แก้ให้กดตกลง)', oldDate);
+  if(rawDate == null) return;
+  const iso = dmyToIso(rawDate);
+  if(iso === undefined) throw new Error('วันที่ใบลดหนี้ไม่ถูกต้อง — ใช้รูปแบบ วว/ดด/ปปปป');
+  const newDate = isoToDmy(iso) || oldDate;
+  if(next === old && newDate === oldDate) throw new Error('เลขที่และวันที่ใบลดหนี้เหมือนเดิม');
+  const cut = scrubVendorBillnoRaw(raw).length > VENDOR_BILLNO_MAX ? '\n(ตัดเหลือ 13 ตัวท้าย)' : '';
+  if(!window.confirm((next === old ? 'เลขที่ใบลดหนี้ ' + old + ' (ไม่เปลี่ยน)' : 'แก้เลขที่ใบลดหนี้ ' + old + ' → ' + next + cut)
+    + (newDate === oldDate ? '' : '\nวันที่ ' + (oldDate || '-') + ' → ' + newDate)
+    + '\n\nยอดเงิน สต็อก และบิลซื้อที่อ้างอิงไม่เปลี่ยน')) return;
+  const data = await api('/credit-notes/' + encodeURIComponent(cn.credit_note_id) + '/vendor-doc/edit', {
+    method:'POST', body: JSON.stringify({vendor_cn_no: next, vendor_cn_date: iso}),
+  });
+  const warn = data.warnings || [];
+  showBanner((data.dry_run ? [] : ['แก้ใบลดหนี้แล้ว · ' + next]).concat(warn).join(' · '), !!warn.length);
+  if(after) await after();
 }
 async function lockEditing(receiptId){
   if(!window.confirm('ล็อกบิลกลับเป็นรับเข้าแล้วโดยไม่บันทึกการแก้ไข?')) return;
@@ -3864,6 +3899,11 @@ function openClaimDnFill(row, claimId, dnBillno){
   };
 }
 
+async function afterCnEdit(){
+  el('historyDlg').close();
+  await loadHistory().catch(()=>{});
+  await loadQueue().catch(()=>{});
+}
 function renderReturnHistory(returns, claims){
   const box = el('hdReturns');
   if(!box) return;
@@ -3880,19 +3920,25 @@ function renderReturnHistory(returns, claims){
       const reason = cn.reason ? esc(cn.reason) : '-';
       const canceled = cn.status === 'canceled';
       const st = canceled ? 'ยกเลิก' : (cn.status === 'awaiting_vendor_doc' ? 'รอเอกสาร' : (cn.status === 'completed' ? 'ครบแล้ว' : (cn.status||'')));
+      const vendorBit = cn.vendor_cn_no
+        ? (' · เลขเจ้าหนี้ ' + esc(cn.vendor_cn_no) + (cn.vendor_cn_date ? ' (' + isoToDmy(cn.vendor_cn_date) + ')' : ''))
+        : '';
       const cancelBit = canceled && cn.cancel_reason ? (' · เหตุผลยกเลิก: ' + esc(cn.cancel_reason)) : '';
       const row = document.createElement('div');
       row.className = 'row';
       row.style.marginTop = '4px';
       row.innerHTML = `<div style="flex:1"><strong>${esc(cn.cn_billno||'-')}</strong>
-        <div class="meta">${esc(st)} · สุทธิ ${after} · ${reason}${cancelBit}</div>
+        <div class="meta">${esc(st)}${vendorBit} · สุทธิ ${after} · ${reason}${cancelBit}</div>
         <div class="act"><div class="bar" style="margin-top:8px">
           <button type="button" data-cn-view>ดูรายละเอียด</button>
           ${canceled ? '' : '<button type="button" data-cn-print>พิมพ์เอกสาร</button>'}
+          ${cn.can_edit_vendor_doc ? '<button type="button" class="ghost" data-cn-fixno>แก้เลขที่ใบลดหนี้</button>' : ''}
           ${cn.can_convert_to_claim ? '<button type="button" class="ghost" data-cn-claim>เปลี่ยนเป็นเคลม</button>' : ''}
           ${CAN_UNLOCK && cn.can_cancel ? '<button type="button" class="danger" data-cn-cancel>ยกเลิกใบลดหนี้</button>' : ''}
         </div></div></div>`;
       wireCnViewPrint(row, cn.credit_note_id);
+      const cnFixBtn = row.querySelector('[data-cn-fixno]');
+      if(cnFixBtn) cnFixBtn.onclick = ()=> editVendorCnNo(cn, afterCnEdit).catch(failFromHistoryDlg);
       const cnCancelBtn = row.querySelector('[data-cn-cancel]');
       if(cnCancelBtn) cnCancelBtn.onclick = ()=> openCnCancelDlg(cn.credit_note_id).catch(e=> showBanner(e.message||String(e), true));
       const cnClaimBtn = row.querySelector('[data-cn-claim]');
@@ -4489,7 +4535,7 @@ async function openHistoryDetail(r){
     ? resumeEditing(h.receipt_id || r.receipt_id)
     : resumeDraft(h.receipt_id || r.receipt_id)).catch(err=> showBanner(err.message||String(err), true));
   el('hdBillno').hidden = !data.can_edit_billno;
-  el('hdBillno').onclick = ()=> editVendorBillno(h).catch(err=> showBanner(err.message||String(err), true));
+  el('hdBillno').onclick = ()=> editVendorBillno(h).catch(failFromHistoryDlg);
   el('hdUnlock').hidden = !data.can_unlock;
   el('hdUnlock').onclick = ()=> unlockThenEdit(h.receipt_id || r.receipt_id).catch(err=> showBanner(err.message||String(err), true));
   el('hdLock').hidden = !data.can_lock;
