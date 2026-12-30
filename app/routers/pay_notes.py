@@ -34,6 +34,7 @@ from src.pay_notes.db import (
     update_vendor_bank,
     vendor_bank_payload,
     vendor_bill_dates,
+    vendor_cn_dates,
 )
 from src.pay_notes.matched_vat import MatchedVatError, note_bills_as_billed, with_matched_vat
 from src.pay_notes.net import is_tailscale_cg_nat
@@ -469,10 +470,12 @@ def api_vendors(request: Request, q: str = ""):
 def _show_vendor_bill_dates(
     bills: list[dict[str, Any]], acctno: str = ""
 ) -> list[dict[str, Any]]:
-    """Show the supplier's bill date as BILLDATE, order unchanged. Display only.
+    """Show the supplier's document date as BILLDATE, order unchanged. Display only.
 
     ``acctno`` is the vendor of every bill; omit it to use each row's ACCTNO.
-    Bills without a keyed supplier date keep ``PIMAS.BILLDATE``.
+    Purchase bills use ``hq_receive.receipts.vendor_bill_date``. Credit notes use
+    ``hq_receive.credit_notes.vendor_cn_date``. A bill or credit note with no
+    keyed supplier date keeps ``PIMAS.BILLDATE``.
     """
     if not bills:
         return bills
@@ -480,13 +483,24 @@ def _show_vendor_bill_dates(
         (str(acctno or b.get("ACCTNO") or "").strip(), str(b.get("BILLNO") or "").strip())
         for b in bills
     ]
+    dates: dict[tuple[str, str], str] = {}
+    client = None
     try:
-        dates = vendor_bill_dates(get_pay_notes_supabase_client(), keys)
+        client = get_pay_notes_supabase_client()
+        dates.update(vendor_bill_dates(client, keys))
     except Exception:
         logger.exception(
             "vendor bill dates unavailable for %s; showing PIMAS.BILLDATE", acctno or "cash bills"
         )
-        return bills
+    try:
+        if client is None:
+            client = get_pay_notes_supabase_client()
+        dates.update(vendor_cn_dates(client, keys))
+    except Exception:
+        logger.exception(
+            "vendor credit-note dates unavailable for %s; showing PIMAS.BILLDATE",
+            acctno or "bills",
+        )
     if not dates:
         return bills
     return [{**b, "BILLDATE": dates.get(k) or b.get("BILLDATE")} for k, b in zip(keys, bills)]
@@ -495,7 +509,7 @@ def _show_vendor_bill_dates(
 def _with_vendor_bill_dates(
     acctno: str, bills: list[dict[str, Any]], *, newest_first: bool = False
 ) -> list[dict[str, Any]]:
-    """One vendor's bills with the supplier's bill date, re-sorted by it."""
+    """One vendor's bills with the supplier's document date, re-sorted by it."""
     out = _show_vendor_bill_dates(bills, acctno)
     if out is bills:
         return bills

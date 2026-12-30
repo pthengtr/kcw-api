@@ -264,7 +264,10 @@ def list_pending_reminders(client: Client) -> list[dict[str, Any]]:
 
 # Keep the PostgREST ``in`` filter well inside URL length limits.
 _BILLNOS_PER_QUERY = 100
+_VENDORS_PER_QUERY = 50
+_CN_PAGE = 1000
 _LIVE_RECEIPT_STATUSES = ["confirmed", "confirming", "editing"]
+_LIVE_CN_STATUSES = ["awaiting_vendor_doc", "completed"]
 
 
 def vendor_bill_dates(
@@ -297,6 +300,98 @@ def vendor_bill_dates(
             day = str(row.get("vendor_bill_date") or "").strip()[:10]
             if day and key in wanted:
                 out[key] = day
+    return out
+
+
+def _cn_parts9_billnos(row: dict[str, Any]) -> list[str]:
+    """PARTS9 ``BILLNO`` values that can identify this credit note."""
+    from src.hq_receive.legacy_text import clean_vendor_billno
+
+    out: list[str] = []
+    cn = str(row.get("cn_billno") or "").strip()
+    vendor = str(row.get("vendor_cn_no") or "").strip()
+    if cn:
+        out.append(cn)
+    if vendor:
+        out.append(vendor)
+        # HQ receive stamps the right-truncated vendor number as PIMAS.BILLNO.
+        stamped = clean_vendor_billno(vendor)
+        if stamped and stamped not in out:
+            out.append(stamped)
+    return out
+
+
+def _take_cn_date(
+    out: dict[tuple[str, str], str],
+    wanted: set[tuple[str, str]],
+    row: dict[str, Any],
+) -> None:
+    day = str(row.get("vendor_cn_date") or "").strip()[:10]
+    acct = str(row.get("vendor_acctno") or "").strip()
+    if not (day and acct):
+        return
+    for billno in _cn_parts9_billnos(row):
+        key = (acct, billno)
+        if key in wanted:
+            out[key] = day
+
+
+def vendor_cn_dates(
+    client: Client, keys: list[tuple[str, str]]
+) -> dict[tuple[str, str], str]:
+    """Map ``(ACCTNO, PIMAS.BILLNO)`` to the vendor credit-note date.
+
+    HQ receive posts the credit note with ``PIMAS.BILLDATE`` set to the day it
+    was recorded. The date on the supplier's own credit note lives only in
+    ``hq_receive.credit_notes.vendor_cn_date``. After the vendor number is
+    filled, PARTS9 ``BILLNO`` is that number (truncated); until then it is the
+    internal ``cn_billno``. Notes with no vendor date are absent, so the caller
+    keeps ``PIMAS.BILLDATE``.
+    """
+    wanted = {(str(a or "").strip(), str(b or "").strip()) for a, b in keys}
+    wanted = {(a, b) for a, b in wanted if a and b}
+    if not wanted:
+        return {}
+    nums = sorted({b for _, b in wanted})
+    vendors = sorted({a for a, _ in wanted})
+    out: dict[tuple[str, str], str] = {}
+    cols = "vendor_acctno,cn_billno,vendor_cn_no,vendor_cn_date"
+
+    def read(query):
+        for row in query.execute().data or []:
+            _take_cn_date(out, wanted, row)
+
+    # Exact PARTS9 numbers, including a vendor code stored with padding.
+    for col in ("cn_billno", "vendor_cn_no"):
+        for start in range(0, len(nums), _BILLNOS_PER_QUERY):
+            read(
+                client.schema("hq_receive")
+                .from_("credit_notes")
+                .select(cols)
+                .in_(col, nums[start : start + _BILLNOS_PER_QUERY])
+                .in_("status", _LIVE_CN_STATUSES)
+            )
+    # Overlay may keep the full vendor number while PARTS9 holds the truncated one.
+    for start in range(0, len(vendors), _VENDORS_PER_QUERY):
+        batch = vendors[start : start + _VENDORS_PER_QUERY]
+        offset = 0
+        while True:
+            resp = (
+                client.schema("hq_receive")
+                .from_("credit_notes")
+                .select(cols)
+                .in_("vendor_acctno", batch)
+                .in_("status", _LIVE_CN_STATUSES)
+                .order("credit_note_id")
+                .range(offset, offset + _CN_PAGE - 1)
+                .execute()
+            )
+            rows = list(resp.data or [])
+            if not rows:
+                break
+            offset += len(rows)
+            for row in rows:
+                _take_cn_date(out, wanted, row)
     return out
 
 
