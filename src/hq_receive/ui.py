@@ -605,6 +605,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
     <div id="hdAmendLog" style="margin-top:12px;font-size:13px"></div>
     <div class="bar" style="margin-top:12px;justify-content:flex-end">
       <button type="button" id="hdResume" hidden>ทำรายการต่อ</button>
+      <button type="button" id="hdBillno" hidden>แก้เลขที่บิล</button>
       <button type="button" id="hdUnlock" hidden>ปลดล็อกแก้ไข</button>
       <button type="button" id="hdLock" hidden>ล็อกกลับ (ไม่แก้)</button>
       <button type="button" id="hdReturn" hidden>คืน / เคลม</button>
@@ -2953,6 +2954,25 @@ async function unlockThenEdit(receiptId){
   showBanner('ปลดล็อกแล้ว — กำลังเปิดหน้าคีย์เพื่อแก้ไข');
   await resumeEditing(receiptId);
 }
+/* Vendor bill number only: no unlock; the KBN stays and credit notes / claims follow. */
+async function editVendorBillno(r){
+  const old = String(r.vendor_billno || r.pimas_billno || '').trim();
+  const raw = window.prompt('เลขที่บิลเจ้าหนี้ที่ถูกต้อง (เดิม ' + old + ')', old);
+  if(raw == null) return;
+  const next = normalizeVendorBillno(raw);
+  if(!next){ showBanner('กรอกเลขที่บิลเจ้าหนี้', true); return; }
+  if(next === old && next === String(r.pimas_billno || '').trim()){ showBanner('เลขที่บิลเหมือนเดิม', true); return; }
+  const cut = scrubVendorBillnoRaw(raw).length > VENDOR_BILLNO_MAX ? '\n(ตัดเหลือ 13 ตัวท้าย)' : '';
+  if(!window.confirm('แก้เลขที่บิล ' + old + ' → ' + next + cut
+    + '\n\nเลข ' + (r.kcw_billno || 'KBN') + ' ยอดเงิน และสต็อกไม่เปลี่ยน · ใบลดหนี้/เคลมของบิลนี้จะอ้างอิงเลขใหม่')) return;
+  const data = await api('/receipts/' + encodeURIComponent(r.receipt_id) + '/vendor-billno', {
+    method:'POST', body: JSON.stringify({vendor_billno: next}),
+  });
+  if(!data.dry_run && state.amendId === r.receipt_id) resetToVendorSelect();
+  el('historyDlg').close();
+  showBanner((data.dry_run ? [] : ['แก้เลขที่บิลแล้ว · ' + next]).concat(data.warnings||[]).join(' · '), !!(data.warnings||[]).length);
+  await loadHistory().catch(()=>{});
+}
 async function lockEditing(receiptId){
   if(!window.confirm('ล็อกบิลกลับเป็นรับเข้าแล้วโดยไม่บันทึกการแก้ไข?')) return;
   await api('/receipts/' + encodeURIComponent(receiptId) + '/lock', {method:'POST', body:'{}'});
@@ -4468,6 +4488,8 @@ async function openHistoryDetail(r){
   el('hdResume').onclick = ()=> (editing || data.can_resume_edit
     ? resumeEditing(h.receipt_id || r.receipt_id)
     : resumeDraft(h.receipt_id || r.receipt_id)).catch(err=> showBanner(err.message||String(err), true));
+  el('hdBillno').hidden = !data.can_edit_billno;
+  el('hdBillno').onclick = ()=> editVendorBillno(h).catch(err=> showBanner(err.message||String(err), true));
   el('hdUnlock').hidden = !data.can_unlock;
   el('hdUnlock').onclick = ()=> unlockThenEdit(h.receipt_id || r.receipt_id).catch(err=> showBanner(err.message||String(err), true));
   el('hdLock').hidden = !data.can_lock;

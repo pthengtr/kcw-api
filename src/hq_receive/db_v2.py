@@ -1413,10 +1413,13 @@ def amend_refused_message(status: str, *, has_confirmed_at: bool = False) -> str
     )
 
 
-def claim_amend(receipt_id: str, *, actor: str) -> dict[str, Any]:
+def claim_amend(
+    receipt_id: str, *, actor: str, from_status: str = "editing"
+) -> dict[str, Any]:
     """Atomically move editing → confirming so two edits cannot overlap.
 
     Soft-unlock (confirmed → editing) is required first; direct amend from confirmed is refused.
+    A bill-number-only edit needs no unlock and claims from the status it read.
     """
     rid = str(receipt_id or "").strip()
     _require_supabase_active(receipt_id=rid)
@@ -1424,7 +1427,7 @@ def claim_amend(receipt_id: str, *, actor: str) -> dict[str, Any]:
         row = _MEMORY.get(rid)
         if not row:
             raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
-        if row.get("status") != "editing":
+        if row.get("status") != from_status:
             raise HqReceiveError(
                 "not_amendable",
                 amend_refused_message(
@@ -1442,7 +1445,7 @@ def claim_amend(receipt_id: str, *, actor: str) -> dict[str, Any]:
         _table(client, "receipts")
         .update({"status": "confirming", "updated_by": actor, "updated_at": _now()})
         .eq("receipt_id", rid)
-        .eq("status", "editing")
+        .eq("status", from_status)
         .execute()
     )
     if not updated:
@@ -1463,22 +1466,22 @@ def claim_amend(receipt_id: str, *, actor: str) -> dict[str, Any]:
     return updated
 
 
-def release_amend_claim(receipt_id: str, *, actor: str) -> None:
-    """Back to editing after an edit that failed *before* PARTS9 changed."""
+def release_amend_claim(receipt_id: str, *, actor: str, to_status: str = "editing") -> None:
+    """Back to the claimed-from status after an edit that failed *before* PARTS9 changed."""
     import logging
 
     rid = str(receipt_id or "").strip()
     if rid in _MEMORY or _use_memory():
         row = _MEMORY.get(rid)
         if row and row.get("status") == "confirming":
-            row["status"] = "editing"
+            row["status"] = to_status
             row["updated_by"] = actor
             row["updated_at"] = _now()
         return
     try:
         client = get_hq_receive_supabase_client()
         _table(client, "receipts").update(
-            {"status": "editing", "updated_by": actor, "updated_at": _now()}
+            {"status": to_status, "updated_by": actor, "updated_at": _now()}
         ).eq("receipt_id", rid).eq("status", "confirming").execute()
     except Exception:
         logger.exception(
@@ -1591,11 +1594,13 @@ def amend_receipt(
     receipt_id: str,
     *,
     body: dict[str, Any],
-    lines: list[dict[str, Any]],
+    lines: list[dict[str, Any]] | None,
     audit: dict[str, Any],
     actor: str,
 ) -> dict[str, Any]:
     """Persist an amendment on a receipt held in the amend claim (status confirming).
+
+    ``lines=None`` is a header-only edit: line rows and header discounts are left untouched.
 
     The audit row (before/after snapshot) is written first so the history exists even if a
     later step fails. ``amendment_id`` must be stable across retries of the same edit so
@@ -1622,11 +1627,12 @@ def amend_receipt(
         "parts9": audit.get("parts9") or {},
         "sticker_increase": bool(audit.get("sticker_increase")),
     }
-    used = {int(ln.get("line_no")) for ln in lines if ln.get("line_no")}
+    header_only = lines is None
+    used = {int(ln.get("line_no")) for ln in lines or [] if ln.get("line_no")}
     next_no = (max(used) if used else 0) + 10
     line_rows: list[dict[str, Any]] = []
     seen: set[int] = set()
-    for ln in lines:
+    for ln in lines or []:
         no = int(ln.get("line_no") or 0)
         if not no or no in seen:
             no = next_no
@@ -1649,9 +1655,10 @@ def amend_receipt(
         else:
             _MEMORY_AMENDMENTS.insert(0, row_audit)
         row.update(patch)
-        if body.get("header_discounts") or row.get("header_discounts"):
-            row["header_discounts"] = body.get("header_discounts")
-        row["lines"] = line_rows
+        if not header_only:
+            if body.get("header_discounts") or row.get("header_discounts"):
+                row["header_discounts"] = body.get("header_discounts")
+            row["lines"] = line_rows
         _MEMORY[rid] = row
         out = dict(row)
         out["_storage"] = "memory"
@@ -1667,17 +1674,19 @@ def amend_receipt(
         existing = _first(
             _table(client, "receipts").select("*").eq("receipt_id", rid).limit(1).execute()
         )
-        if body.get("header_discounts") or existing.get("header_discounts"):
+        if not header_only and (body.get("header_discounts") or existing.get("header_discounts")):
             patch["header_discounts"] = body.get("header_discounts")
         updated = _first(_table(client, "receipts").update(patch).eq("receipt_id", rid).execute())
         if not updated:
             raise HqReceiveError("supabase_write_failed", "ไม่พบใบรับสินค้าในฐานข้อมูลใหม่ระหว่างบันทึกการแก้ไข")
-        replace_receipt_lines(client, rid, line_rows)
+        if not header_only:
+            replace_receipt_lines(client, rid, line_rows)
     except HqReceiveError:
         raise
     except Exception as exc:
         raise HqReceiveError("supabase_write_failed", f"บันทึกการแก้ไขลงฐานข้อมูลใหม่ไม่สำเร็จ: {exc}") from exc
-    updated["lines"] = line_rows
+    if not header_only:
+        updated["lines"] = line_rows
     updated["_storage"] = "supabase"
     return updated
 

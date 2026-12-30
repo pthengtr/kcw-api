@@ -27,6 +27,7 @@ from src.hq_receive.access import (
 from src.hq_receive.service import (
     adopt_legacy_bill,
     amend_receipt,
+    change_vendor_billno,
     calc_payload,
     cancel_credit_note,
     cancel_receipt,
@@ -127,6 +128,11 @@ class AmendBody(ReceiptBody):
 
 
 class UnlockBody(BaseModel):
+    reason: str = ""
+
+
+class VendorBillnoBody(BaseModel):
+    vendor_billno: str = ""
     reason: str = ""
 
 
@@ -1080,6 +1086,20 @@ def api_amend(request: Request, receipt_id: str, body: AmendBody):
             body.model_dump(),
             actor=_actor(ident),
             allow_paid=can_amend_paid_bill(getattr(ident, "line_user_id", None)),
+        )
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/receipts/{receipt_id}/vendor-billno")
+def api_change_vendor_billno(request: Request, receipt_id: str, body: VendorBillnoBody):
+    """Correct only the vendor bill number — any signed-in user, no unlock."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return change_vendor_billno(
+            receipt_id, body.vendor_billno, actor=_actor(ident), reason=body.reason
         )
     except Exception as exc:
         return _err(exc)
