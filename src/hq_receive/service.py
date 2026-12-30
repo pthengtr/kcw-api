@@ -55,6 +55,7 @@ from src.hq_receive.writers.receive_amend import (
     amend_vendor_receive,
     becomes_vat_bill,
     plan_amend,
+    rename_vendor_receive,
     resolve_apmas_vendor,
 )
 from src.hq_receive.writers.receive_pimas import post_vendor_receive
@@ -686,8 +687,9 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
             )
         except Exception:  # noqa: BLE001 - detail flags are informational
             tax_matched = False
-    # Unlock is the only edit entry for committed bills (admin/exec). After unlock,
-    # staff resume key-in and save via amend. Direct can_amend on confirmed is false.
+    # Unlock is the only edit entry for committed bills (admin/exec), except the vendor
+    # bill number, which any user may correct. After unlock, staff resume key-in and
+    # save via amend. Direct can_amend on confirmed is false.
     # Claim-receive overlay receipts are barcode/putaway only — never unlock/return/claim.
     return {
         "receipt": receipt,
@@ -699,6 +701,12 @@ def history_detail_payload(receipt_id: str) -> dict[str, Any]:
         "can_unlock": (
             confirmed
             and not claim_recv
+            and bool(str(receipt.get("pimas_billno") or "").strip())
+        ),
+        "can_edit_billno": (
+            (confirmed or editing)
+            and not claim_recv
+            and not tax_matched
             and bool(str(receipt.get("pimas_billno") or "").strip())
         ),
         "can_resume_edit": editing and not claim_recv,
@@ -1140,7 +1148,8 @@ def _assert_amend_links(receipt_id: str, old: dict[str, Any], new_lines: list[di
     if cn:
         raise HqReceiveError(
             "amend_credit_note",
-            f"บิลนี้มีใบลดหนี้ {cn.get('cn_billno')} — แก้ไขบิลไม่ได้ (ใบลดหนี้อ้างอิงยอดบิลเดิม)",
+            f"บิลนี้มีใบลดหนี้ {cn.get('cn_billno')} — แก้ไขบิลไม่ได้ (ใบลดหนี้อ้างอิงยอดบิลเดิม) "
+            'ถ้าต้องการแก้เฉพาะเลขที่บิล ใช้ปุ่ม "แก้เลขที่บิล" ในรายละเอียดบิล',
         )
     if db_v2.list_tax_allocations(receipt_id=receipt_id):
         raise HqReceiveError(
@@ -1409,31 +1418,8 @@ def amend_receipt(
     )
     # Retarget claim/CN source refs when PARTS9 BILLNO changed or overlay BN* was healed.
     if identity_changed:
-        try:
-            db.retarget_source_pimas_billno(old_pimas, new_pimas)
-        except Exception:
-            logger.warning(
-                "retarget source_pimas_billno after amend failed %s → %s",
-                old_pimas,
-                new_pimas,
-                exc_info=True,
-            )
-    # Best-effort: keep VAT invoice/receipt files when date, pay method, or bill no changes.
-    try:
-        from src.hq_receive.vat_evidence import rekey_vat_evidence_after_amend
-
-        rekey_vat_evidence_after_amend(
-            old_receipt=old,
-            new_receipt=new_receipt,
-            pimas_billno=new_pimas,
-            old_pimas_billno=old_pimas if renamed else None,
-        )
-    except Exception:
-        logger.warning(
-            "vat evidence rekey after amend failed for %s",
-            new_pimas,
-            exc_info=True,
-        )
+        _retarget_child_docs(old_pimas, new_pimas)
+    _rekey_vat_evidence(old, new_receipt, new_pimas, old_pimas if renamed else None)
     warnings = list(result.get("warnings") or [])
     # Costs left alone (newer purchase / other bill) already carry the writer's own warning.
     for c in result.get("cost_applied", result.get("cost_changes")) or []:
@@ -1477,11 +1463,126 @@ def amend_receipt(
     }
 
 
+def _retarget_child_docs(old_pimas: str, new_pimas: str) -> None:
+    try:
+        db.retarget_source_pimas_billno(old_pimas, new_pimas)
+    except Exception:
+        logger.warning(
+            "retarget source_pimas_billno after amend failed %s → %s",
+            old_pimas,
+            new_pimas,
+            exc_info=True,
+        )
+
+
+def _rekey_vat_evidence(
+    old: dict[str, Any], new: dict[str, Any], new_pimas: str, old_pimas: str | None
+) -> None:
+    """Best-effort: keep VAT invoice/receipt files when date, pay method, or bill no changes."""
+    try:
+        from src.hq_receive.vat_evidence import rekey_vat_evidence_after_amend
+
+        rekey_vat_evidence_after_amend(
+            old_receipt=old,
+            new_receipt=new,
+            pimas_billno=new_pimas,
+            old_pimas_billno=old_pimas,
+        )
+    except Exception:
+        logger.warning("vat evidence rekey after amend failed for %s", new_pimas, exc_info=True)
+
+
+def change_vendor_billno(
+    receipt_id: str, vendor_billno: str, *, actor: str, reason: str = ""
+) -> dict[str, Any]:
+    """Correct only the vendor bill number of a received bill (no unlock, any user).
+
+    The KBN is the bill's identity and never changes. Credit notes and claims follow the
+    new number, so they do not block this. Paid, pay-noted, tax-matched and closed-period
+    bills are still refused.
+    """
+    from src.hq_receive import db_v2
+
+    rid = str(receipt_id or "").strip()
+    old = db.get_receipt(rid)
+    status = str(old.get("status") or "")
+    if status not in {"confirmed", "editing"} or db.is_claim_receive_receipt(old):
+        raise HqReceiveError("not_amendable", "แก้เลขที่บิลได้เฉพาะบิลซื้อที่รับเข้าแล้ว")
+    new_no = clean_vendor_billno(vendor_billno)
+    if not new_no:
+        raise HqReceiveError("missing_vendor_billno", "กรอกเลขที่บิลเจ้าหนี้")
+    old_pimas = str(old.get("pimas_billno") or "").strip()
+    if new_no == clean_vendor_billno(old.get("vendor_billno")) and new_no == old_pimas:
+        raise HqReceiveError("no_changes", "เลขที่บิลเหมือนเดิม")
+    if db_v2.list_tax_allocations(receipt_id=rid):
+        raise HqReceiveError(
+            "amend_tax_matched", "บิลนี้จับคู่กับใบกำกับภาษีแล้ว — แก้เลขที่บิลไม่ได้"
+        )
+    acct = str(old.get("vendor_acctno") or "").strip()
+    dup = db_v2.find_duplicate_vendor_bill(acct, new_no)
+    if dup and str(dup.get("receipt_id") or "") != rid:
+        raise HqReceiveError(
+            "duplicate_vendor_bill",
+            f"บิลเจ้าหนี้ {new_no} รับเข้าแล้วที่ใบ "
+            f"{dup.get('short_id') or dup.get('receipt_id')} ({acct}) — ไม่บันทึกซ้ำ",
+        )
+
+    new = {**old, "vendor_billno": new_no, "doc_no": new_no, "pimas_billno": new_no}
+    changes = amendment_changes(old, new)
+    claimed = False
+    if get_hq_receive_settings().write_enabled:
+        db_v2.assert_amendment_log_ready()
+        db_v2.claim_amend(rid, actor=actor, from_status=status)
+        claimed = True
+    try:
+        result = rename_vendor_receive(old, new_no)
+    except Exception:
+        if claimed:
+            db_v2.release_amend_claim(rid, actor=actor, to_status=status)
+        raise
+    if result.get("dry_run"):
+        return {
+            "receipt": old,
+            "dry_run": True,
+            "changes": changes,
+            "warnings": ["Dry-run: ยังไม่เขียน PARTS9 และยังไม่บันทึกการแก้ไข"],
+        }
+
+    saved = _save_amendment_with_retry(
+        rid,
+        body={"vendor_billno": new_no, "doc_no": new_no, "pimas_billno": new_no},
+        lines=None,
+        audit={
+            "pimas_billno": new_no,
+            "reason": str(reason or "").strip()[:200] or "แก้เลขที่บิลเจ้าหนี้",
+            "changes": changes,
+            "before": _receipt_snapshot(old),
+            "after": _receipt_snapshot(new),
+            "parts9": {
+                "old_pimas_billno": old_pimas,
+                "pimas_billno": new_no,
+                "vendor_billno_renamed": True,
+            },
+        },
+        actor=actor,
+        billno=new_no,
+    )
+    _retarget_child_docs(old_pimas, new_no)
+    _rekey_vat_evidence(old, new, new_no, old_pimas)
+    warnings: list[str] = []
+    left = db.find_active_credit_note_for_source(old_pimas)
+    if left and str(left.get("receipt_id") or "") == rid:
+        warnings.append(
+            f"ใบลดหนี้ {left.get('cn_billno')} ยังอ้างอิงเลขเดิม {old_pimas} ในระบบใหม่ — กรุณาแจ้งทีมไอที"
+        )
+    return {"receipt": saved, "dry_run": False, "changes": changes, "warnings": warnings}
+
+
 def _save_amendment_with_retry(
     receipt_id: str,
     *,
     body: dict[str, Any],
-    lines: list[dict[str, Any]],
+    lines: list[dict[str, Any]] | None,
     audit: dict[str, Any],
     actor: str,
     billno: str,

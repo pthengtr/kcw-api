@@ -586,10 +586,13 @@ def _rename_purchase_billno(
     old_billno: str,
     new_billno: str,
     acctno: str,
+    lines: list[dict[str, Any]] | None = None,
 ) -> None:
     """Rename purchase ``BILLNO`` on PIMAS/PIDET and retarget ICLOW.RCVDNO + child PO.
 
     Mirrors vendor CN/DN stamp: PIDET first, then PIMAS. Does not touch NOTENO/NOTEDATE.
+    ``lines``: the posted lines, used to find this bill's own PO rows when the old number
+    is longer than RCVDNO and another bill can carry the same left-12 stamp.
     """
     old_bn = str(old_billno or "").strip()
     new_bn = str(new_billno or "").strip()
@@ -651,17 +654,32 @@ def _rename_purchase_billno(
     old_rcvd = rcvdno_for_billno(old_bn)
     new_rcvd = rcvdno_for_billno(new_bn)
     if old_rcvd and new_rcvd and old_rcvd != new_rcvd:
+        own_sql = ""
+        own_params: dict[str, Any] = {}
+        if old_rcvd != old_bn:  # truncated: D-O-261200111 and D-O-261200113 share a stamp
+            ids = sorted({int(ln["iclow_id"]) for ln in lines or [] if ln.get("iclow_id")})
+            if ids:
+                own_sql = f"AND CONVERT(bigint, ID) IN ({', '.join(str(i) for i in ids)})"
+            else:
+                own_sql = """AND LTRIM(RTRIM(CONVERT(nvarchar(40), BCODE))) IN (
+                        SELECT LTRIM(RTRIM(CONVERT(nvarchar(40), d.BCODE)))
+                        FROM dbo.PIDET d
+                        WHERE LTRIM(RTRIM(d.BILLNO)) = :new_bn
+                          AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(d.BILLTYPE,'')))) = :bt
+                      )"""
+                own_params = {"new_bn": new_bn, "bt": BILLTYPE}
         try:
             conn.execute(
                 text(
-                    """
+                    f"""
                     UPDATE dbo.ICLOW
                     SET RCVDNO = :new_rcvd
                     WHERE LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(RCVDNO,'')))) = :old_rcvd
                       AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(RECEIVED,'')))) = 'Y'
+                      {own_sql}
                     """
                 ),
-                {"new_rcvd": new_rcvd, "old_rcvd": old_rcvd},
+                {"new_rcvd": new_rcvd, "old_rcvd": old_rcvd, **own_params},
             )
         except Exception as exc:
             raise HqReceiveError(
@@ -677,9 +695,10 @@ def _rename_purchase_billno(
                 UPDATE dbo.PIMAS
                 SET PO = :new_bn
                 WHERE LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(PO,'')))) = :old_bn
+                  AND (:a = '' OR LTRIM(RTRIM(COALESCE(ACCTNO,''))) IN (:a, ''))
                 """
             ),
-            {"new_bn": new_bn[:15], "old_bn": old_bn},
+            {"new_bn": new_bn[:15], "old_bn": old_bn, "a": acct},
         )
     except Exception as exc:
         raise HqReceiveError(
@@ -802,6 +821,76 @@ def _move_product_vendor(
 # --------------------------------------------------------------------------
 # Live write
 # --------------------------------------------------------------------------
+
+
+def rename_vendor_receive(receipt: dict[str, Any], new_billno: str) -> dict[str, Any]:
+    """Change only the vendor bill number of a posted purchase (one transaction).
+
+    The KBN in ``REMARKS``, money, stock, cost and PO quantities are not written, so a bill
+    with a credit note or claim is fine: its ``PO`` follows in ``_rename_purchase_billno``.
+    """
+    new_bn = clean_vendor_billno(new_billno)
+    overlay_billno = str(receipt.get("pimas_billno") or "").strip()
+    if not new_bn:
+        raise HqReceiveError("missing_vendor_billno", "กรอกเลขที่บิลเจ้าหนี้")
+    if not overlay_billno or overlay_billno == "(preview)":
+        raise HqReceiveError("missing_billno", "บิลนี้ไม่มีเลขที่บิลในระบบเก่า — แก้ไขไม่ได้")
+    assert_not_period_locked(receipt.get("receive_date"))
+    out = {"pimas_billno": new_bn, "old_pimas_billno": overlay_billno}
+    if not get_hq_receive_settings().write_enabled:
+        return {**out, "status": "dry_run", "dry_run": True}
+
+    acctno = str(receipt.get("vendor_acctno") or "").strip()
+    kcw_id = str(receipt.get("kcw_billno") or "").strip()
+    try:
+        with writer_engine_for_branch("hq").begin() as conn:
+            head = _lock_amend_pimas_header(
+                conn,
+                overlay_billno=overlay_billno,
+                vendor_billno=str(receipt.get("vendor_billno") or ""),
+                kcw_billno=kcw_id,
+                acctno=acctno,
+            )
+            if not head:
+                raise HqReceiveError(
+                    "pimas_missing",
+                    f"ไม่พบบิล {overlay_billno} ในระบบเก่า — แก้ไขไม่ได้ กรุณาแจ้งทีมไอที",
+                )
+            assert_pimas_amendable(
+                head,
+                old_noteno=clean_text(receipt.get("vendor_billno"), NOTENO_COL_LEN),
+                acctno=acctno,
+            )
+            head_day = head.get("BILLDATE")
+            assert_not_period_locked(
+                head_day.date() if isinstance(head_day, datetime) else head_day
+            )
+            billno = str(head.get("BILLNO") or "").strip()
+            if _is_legacy_parts9_bn(billno, kcw_id):
+                raise HqReceiveError(
+                    "legacy_bill_shape",
+                    "บิลรูปแบบเก่า (เลข BN) แก้เฉพาะเลขที่บิลไม่ได้ — ให้ admin/exec ปลดล็อกแก้ไขบิล",
+                )
+            _rename_purchase_billno(
+                conn,
+                old_billno=billno,
+                new_billno=new_bn,
+                acctno=acctno,
+                lines=receipt.get("lines") or [],
+            )
+    except HqReceiveError:
+        raise
+    except (ProgrammingError, DBAPIError) as exc:
+        hint = transfer_write_permission_hint(exc, branch="hq", tables="PIMAS/PIDET/ICLOW")
+        if hint:
+            raise HqReceiveError("permission_denied", hint) from exc
+        logger.exception("HQ receive vendor bill rename failed (rolled back)")
+        raise HqReceiveError(
+            "sql_error",
+            f"แก้เลขที่บิลในระบบเก่าไม่สำเร็จ: {sql_error_reason(exc)}. ยังไม่มีการแก้ไขใดๆ "
+            "ลองใหม่ได้ หากยังไม่ได้ให้แจ้งทีมไอที",
+        ) from exc
+    return {**out, "status": "renamed", "dry_run": False}
 
 
 def amend_vendor_receive(
@@ -1078,7 +1167,11 @@ def amend_vendor_receive(
             # Rename while the row still has the old ACCTNO (PIDET filter uses old).
             if rename_billno:
                 _rename_purchase_billno(
-                    conn, old_billno=billno, new_billno=effective_billno, acctno=old_acctno
+                    conn,
+                    old_billno=billno,
+                    new_billno=effective_billno,
+                    acctno=old_acctno,
+                    lines=old_lines,
                 )
 
             # Legacy BN*: keep BILLNO; refresh NOTENO only when it still holds the old invoice
