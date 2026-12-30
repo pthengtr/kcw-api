@@ -1,5 +1,5 @@
 [Unit]
-Description=Push yesterday TAR-CNTAR net to LINE (peung / prefer bot v2)
+Description=Push yesterday TAR net to LINE and follow up unconfirmed HQ/SYP transfers
 
 [Service]
 Type=oneshot
