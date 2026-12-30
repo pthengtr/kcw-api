@@ -1590,6 +1590,41 @@ def replace_receipt_lines(client: Any, receipt_id: str, line_rows: list[dict[str
             _table(client, "lines").delete().eq("line_id", lid).execute()
 
 
+def _amendment_row(receipt_id: str, audit: dict[str, Any], actor: str) -> dict[str, Any]:
+    return {
+        "amendment_id": str(audit.get("amendment_id") or "").strip() or str(_uuid.uuid4()),
+        "receipt_id": receipt_id,
+        "pimas_billno": audit.get("pimas_billno"),
+        "amended_by": (actor or "")[:80],
+        "amended_at": audit.get("amended_at") or _now(),
+        "reason": audit.get("reason"),
+        "changes": normalize_amendment_changes(audit.get("changes")),
+        "before": audit.get("before") or {},
+        "after": audit.get("after") or {},
+        "parts9": audit.get("parts9") or {},
+        "sticker_increase": bool(audit.get("sticker_increase")),
+    }
+
+
+def _remember_amendment(row_audit: dict[str, Any]) -> None:
+    for i, prev in enumerate(_MEMORY_AMENDMENTS):
+        if prev.get("amendment_id") == row_audit["amendment_id"]:
+            _MEMORY_AMENDMENTS[i] = row_audit
+            return
+    _MEMORY_AMENDMENTS.insert(0, row_audit)
+
+
+def record_amendment(receipt_id: str, audit: dict[str, Any], *, actor: str) -> None:
+    """Add a ประวัติการแก้ไข row without touching the receipt (its credit note was edited)."""
+    row_audit = _amendment_row(receipt_id, audit, actor)
+    if _use_memory():
+        _remember_amendment(row_audit)
+        return
+    _table(get_hq_receive_supabase_client(), "receipt_amendments").upsert(
+        row_audit, on_conflict="amendment_id"
+    ).execute()
+
+
 def amend_receipt(
     receipt_id: str,
     *,
@@ -1613,20 +1648,7 @@ def amend_receipt(
     from src.hq_receive.db import _line_row
 
     rid = str(receipt_id or "").strip()
-    amendment_id = str(audit.get("amendment_id") or "").strip() or str(_uuid.uuid4())
-    row_audit = {
-        "amendment_id": amendment_id,
-        "receipt_id": rid,
-        "pimas_billno": audit.get("pimas_billno"),
-        "amended_by": (actor or "")[:80],
-        "amended_at": audit.get("amended_at") or _now(),
-        "reason": audit.get("reason"),
-        "changes": normalize_amendment_changes(audit.get("changes")),
-        "before": audit.get("before") or {},
-        "after": audit.get("after") or {},
-        "parts9": audit.get("parts9") or {},
-        "sticker_increase": bool(audit.get("sticker_increase")),
-    }
+    row_audit = _amendment_row(rid, audit, actor)
     header_only = lines is None
     used = {int(ln.get("line_no")) for ln in lines or [] if ln.get("line_no")}
     next_no = (max(used) if used else 0) + 10
@@ -1648,12 +1670,7 @@ def amend_receipt(
         row = _MEMORY.get(rid)
         if not row:
             raise HqReceiveError("not_found", "ไม่พบใบรับสินค้า")
-        for i, prev in enumerate(_MEMORY_AMENDMENTS):
-            if str(prev.get("amendment_id") or "") == amendment_id:
-                _MEMORY_AMENDMENTS[i] = row_audit
-                break
-        else:
-            _MEMORY_AMENDMENTS.insert(0, row_audit)
+        _remember_amendment(row_audit)
         row.update(patch)
         if not header_only:
             if body.get("header_discounts") or row.get("header_discounts"):

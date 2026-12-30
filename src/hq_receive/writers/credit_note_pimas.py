@@ -608,6 +608,51 @@ def post_claim_credit_note(
     }
 
 
+def _move_pidet_billno(
+    conn,
+    *,
+    old_billno: str,
+    new_billno: str,
+    acctno: str,
+    doc_label: str,
+    duplicate_code: str,
+) -> None:
+    """Refuse a taken ``BILLNO``, then move the document's PIDET lines to it."""
+    clash = conn.execute(
+        text(
+            """
+            SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO
+            FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
+            WHERE LTRIM(RTRIM(BILLNO)) = :b
+            """
+        ),
+        {"b": new_billno},
+    ).mappings().first()
+    if clash:
+        raise HqReceiveError(
+            duplicate_code,
+            f"เลขที่{doc_label}เจ้าหนี้ {new_billno} มีในระบบเก่าแล้ว",
+        )
+
+    # Rename PIDET first (FK-style BILLNO link), then PIMAS. Never touch NOTENO.
+    # Scope by BILLNO + ACCTNO when possible (duplicate BILLNO across vendors exists).
+    conn.execute(
+        text(
+            """
+            UPDATE dbo.PIDET
+            SET BILLNO = :new_bn
+            WHERE LTRIM(RTRIM(BILLNO)) = :old_bn
+              AND (
+                :a = ''
+                OR LTRIM(RTRIM(COALESCE(ACCTNO,''))) = :a
+                OR LTRIM(RTRIM(COALESCE(ACCTNO,''))) = ''
+              )
+            """
+        ),
+        {"new_bn": new_billno, "old_bn": old_billno, "a": acctno},
+    )
+
+
 def stamp_vendor_doc_billno(
     conn,
     *,
@@ -706,38 +751,13 @@ def stamp_vendor_doc_billno(
         )
         return old_billno
 
-    clash = conn.execute(
-        text(
-            """
-            SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO
-            FROM dbo.PIMAS WITH (UPDLOCK, HOLDLOCK)
-            WHERE LTRIM(RTRIM(BILLNO)) = :b
-            """
-        ),
-        {"b": new_billno},
-    ).mappings().first()
-    if clash:
-        raise HqReceiveError(
-            duplicate_code,
-            f"เลขที่{doc_label}เจ้าหนี้ {new_billno} มีในระบบเก่าแล้ว",
-        )
-
-    # Rename PIDET first (FK-style BILLNO link), then PIMAS. Never touch NOTENO.
-    # Scope by BILLNO + ACCTNO when possible (duplicate BILLNO across vendors exists).
-    conn.execute(
-        text(
-            """
-            UPDATE dbo.PIDET
-            SET BILLNO = :new_bn
-            WHERE LTRIM(RTRIM(BILLNO)) = :old_bn
-              AND (
-                :a = ''
-                OR LTRIM(RTRIM(COALESCE(ACCTNO,''))) = :a
-                OR LTRIM(RTRIM(COALESCE(ACCTNO,''))) = ''
-              )
-            """
-        ),
-        {"new_bn": new_billno, "old_bn": old_billno, "a": old_acct},
+    _move_pidet_billno(
+        conn,
+        old_billno=old_billno,
+        new_billno=new_billno,
+        acctno=old_acct,
+        doc_label=doc_label,
+        duplicate_code=duplicate_code,
     )
     res = conn.execute(
         text(
@@ -842,6 +862,7 @@ def _lock_return_credit_note(
               LTRIM(RTRIM(BILLNO)) AS BILLNO,
               BILLDATE,
               LTRIM(RTRIM(COALESCE(ACCTNO,''))) AS ACCTNO,
+              LTRIM(RTRIM(COALESCE(REMARKS,''))) AS REMARKS,
               LTRIM(RTRIM(COALESCE(NOTENO,''))) AS NOTENO,
               LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(PAID,'')))) AS PAID,
               LTRIM(RTRIM(CONVERT(nvarchar(40), COALESCE(VOUCNO2,'')))) AS VOUCNO2,
@@ -869,6 +890,8 @@ def _lock_return_credit_note(
 
 
 def _cn_refuse_suffix(action: str) -> str:
+    if action == "rename":
+        return "แก้เลขที่ใบลดหนี้ไม่ได้"
     return "ยกเลิกใบลดหนี้ไม่ได้" if action == "cancel" else "เปลี่ยนเป็นเคลมไม่ได้"
 
 
@@ -909,6 +932,100 @@ def assert_return_credit_note_cancelable(
             f"ใบลดหนี้นี้ผ่านรายการบัญชี/ปิดงวดในระบบเก่าแล้ว — {refuse}",
         )
     assert_not_period_locked(row.get("BILLDATE"))
+
+
+def _rename_vendor_cn(
+    conn, *, cn_billno: str, old_billno: str, new_billno: str, vendor_acctno: str
+) -> dict[str, Any]:
+    internal = str(cn_billno or "").strip().upper()
+    try:
+        row = _lock_return_credit_note(
+            conn, cn_billno=old_billno, vendor_acctno=vendor_acctno
+        )
+    except HqReceiveError as exc:
+        if exc.code != "cn_not_found":
+            raise
+        # An earlier try can commit here while the overlay save fails. The KCCN stamp
+        # proves the row is this credit note, so the retry only finishes the overlay.
+        try:
+            row = _lock_return_credit_note(
+                conn, cn_billno=new_billno, vendor_acctno=vendor_acctno
+            )
+        except HqReceiveError:
+            row = {}
+        if not internal or parse_internal_docno_from_remarks(row.get("REMARKS")) != internal:
+            raise HqReceiveError(
+                "cn_not_found",
+                f"ไม่พบใบลดหนี้ {old_billno} ของเจ้าหนี้ {vendor_acctno} ในระบบเก่า — "
+                "แก้เลขไม่ได้ กรุณาแจ้งทีมไอที",
+            ) from exc
+        return row
+    stamped = parse_internal_docno_from_remarks(row.get("REMARKS"))
+    if stamped and stamped != internal:
+        raise HqReceiveError(
+            "cn_mismatch",
+            f"เลข {old_billno} ในระบบเก่าเป็นของ {stamped} ไม่ใช่ {cn_billno} — "
+            "แก้เลขไม่ได้ กรุณาแจ้งทีมไอที",
+        )
+    assert_return_credit_note_cancelable(row, cn_billno=old_billno, action="rename")
+    old = str(row.get("BILLNO") or "").strip()
+    acct = str(row.get("ACCTNO") or "").strip()
+    _move_pidet_billno(
+        conn,
+        old_billno=old,
+        new_billno=new_billno,
+        acctno=acct,
+        doc_label="ใบลดหนี้",
+        duplicate_code="duplicate_vendor_cn",
+    )
+    res = conn.execute(
+        text(
+            """
+            UPDATE dbo.PIMAS
+            SET BILLNO = :new_bn
+            WHERE LTRIM(RTRIM(BILLNO)) = :old_bn
+              AND LTRIM(RTRIM(COALESCE(ACCTNO,''))) = :a
+            """
+        ),
+        {"new_bn": new_billno, "old_bn": old, "a": acct},
+    )
+    if res.rowcount != 1:
+        raise HqReceiveError(
+            "cn_rename_failed", f"เปลี่ยนเลขที่ใบลดหนี้ {old} → {new_billno} ไม่สำเร็จ"
+        )
+    return row
+
+
+def rename_vendor_credit_note(
+    *, cn_billno: str, old_billno: str, new_billno: str, vendor_acctno: str
+) -> dict[str, Any]:
+    """Correct the vendor number of a filled KCCN/7KCCN (``BILLNO`` only, one transaction).
+
+    The row is found by its *current* vendor number and creditor. The KCCN in
+    ``REMARKS``, money, stock and the link to the purchase bill are not written.
+    """
+    if not get_hq_receive_settings().write_enabled:
+        return {"status": "dry_run", "dry_run": True}
+    try:
+        with writer_engine_for_branch("hq").begin() as conn:
+            row = _rename_vendor_cn(
+                conn,
+                cn_billno=cn_billno,
+                old_billno=old_billno,
+                new_billno=new_billno,
+                vendor_acctno=vendor_acctno,
+            )
+    except HqReceiveError:
+        raise
+    except (ProgrammingError, DBAPIError) as exc:
+        from src.hq_receive.writers.receive_pimas import friendly_sql_error
+
+        hint = transfer_write_permission_hint(exc, branch="hq", tables="PIMAS/PIDET")
+        if hint:
+            raise HqReceiveError("permission_denied", hint) from exc
+        logger.exception("HQ credit-note vendor number rename failed (rolled back)")
+        raise HqReceiveError("sql_error", friendly_sql_error(exc)) from exc
+    return {"status": "renamed", "dry_run": False, "billdate": row.get("BILLDATE")}
 
 
 def cancel_return_credit_note(

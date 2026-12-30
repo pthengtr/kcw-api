@@ -28,6 +28,7 @@ from src.hq_receive.service import (
     adopt_legacy_bill,
     amend_receipt,
     change_vendor_billno,
+    change_vendor_credit_note,
     calc_payload,
     cancel_credit_note,
     cancel_receipt,
@@ -210,6 +211,10 @@ class StickerBody(BaseModel):
 class VendorCnBody(BaseModel):
     vendor_cn_no: str = ""
     vendor_cn_date: str | None = None
+
+
+class EditVendorCnBody(VendorCnBody):
+    reason: str = ""
 
 
 class ReturnToClaimBody(BaseModel):
@@ -843,6 +848,26 @@ def api_credit_note_vendor_doc(
             vendor_cn_no=body.vendor_cn_no,
             vendor_cn_date=body.vendor_cn_date,
             actor=_actor(ident),
+        )
+    except Exception as exc:
+        return _err(exc)
+
+
+@router.post("/api/credit-notes/{credit_note_id}/vendor-doc/edit")
+def api_change_vendor_credit_note(
+    request: Request, credit_note_id: str, body: EditVendorCnBody
+):
+    """Correct a saved vendor credit-note number/date — any signed-in user."""
+    ident, err = _require_api(request)
+    if err is not None:
+        return err
+    try:
+        return change_vendor_credit_note(
+            credit_note_id,
+            vendor_cn_no=body.vendor_cn_no,
+            vendor_cn_date=body.vendor_cn_date,
+            actor=_actor(ident),
+            reason=body.reason,
         )
     except Exception as exc:
         return _err(exc)
