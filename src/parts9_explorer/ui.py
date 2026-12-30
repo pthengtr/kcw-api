@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 
 from src.parts9_explorer.product_form import PRODUCT_FORM_CSS, PRODUCT_FORM_JS
@@ -189,28 +190,58 @@ main {
 }
 @media (min-width:880px) {
   main {
-    /* Flexible list/detail: list fills leftover; detail scales with viewport (~32–42%). */
-    grid-template-columns:minmax(0,1fr) clamp(280px, 38vw, 560px);
-    height:calc(100vh - var(--hdr-h, 8.5rem));
+    /* Product search: list 70 / detail 30 by default; applySplit() sets the user's own ratio. */
+    grid-template-columns:minmax(0,var(--list-fr,70fr)) 9px minmax(0,var(--detail-fr,30fr));
+    /* Subtract the launcher strip too, or the page itself scrolls and the table head slides under the header. */
+    height:calc(100vh - var(--hdr-h, 8.5rem) - var(--kcw-shell-h, 0px));
     min-height:0;
   }
+  /* Documents / AP read their tables in the detail pane, so they keep the wider detail. */
+  main.docs-view { grid-template-columns:minmax(0,1fr) clamp(280px, 38vw, 560px); }
   main.detail-collapsed { grid-template-columns:1fr; }
   main.detail-collapsed .detail { display:none; }
+  .pane-split {
+    display:block; cursor:col-resize; touch-action:none; position:relative; border-right:1px solid var(--line);
+  }
+  .pane-split::after {
+    content:""; position:absolute; top:50%; left:3px; width:3px; height:2.6rem; margin-top:-1.3rem;
+    border-radius:3px; background:var(--muted); opacity:.55;
+  }
+  .pane-split:hover, .pane-split:focus-visible, .pane-split.on { background:var(--acc-soft); outline:none; }
+  main.docs-view .pane-split, main.detail-collapsed .pane-split { display:none; }
   main.detail-collapsed .list { border-right:0; }
-  .list { border-right:1px solid var(--line); overflow:auto; min-height:0; min-width:0; }
+  .list { overflow:auto; min-height:0; min-width:0; }
+  main.docs-view .list { border-right:1px solid var(--line); }
   .detail { overflow:auto; min-height:0; min-width:0; }
 }
+@media (max-width:879px) { .pane-split { display:none; } }
 .list, .detail { padding:.5rem .7rem 1.25rem; }
-.detail { background:var(--detail-bg); }
+main:not(.docs-view) .list { padding-top:0; }  /* the sticky toolbar starts at the pane edge */
+.detail { background:var(--detail-bg); container:detail / inline-size; }
+body.col-dragging { cursor:col-resize; user-select:none; -webkit-user-select:none; }
 @media (max-width:879px) {
   .detail { border-top:1px solid var(--line); }
 }
 .list-toolbar {
   display:flex; align-items:center; justify-content:space-between; gap:.5rem;
-  margin:0 0 .35rem; position:sticky; top:0; z-index:3;
-  background:var(--bg); padding:.1rem 0 .25rem;
+  /* Fixed height: the sticky table head sits right under it (top: --list-bar-h). */
+  --list-bar-h:2.4rem; height:var(--list-bar-h);
+  margin:0; position:sticky; top:0; z-index:3; background:var(--bg);
 }
-.list-toolbar .meta { margin:0; }
+.list-toolbar .meta { margin:0; white-space:nowrap; }
+.list-toolbar button { white-space:nowrap; font-size:.74rem; padding:.28rem .55rem; }
+.col-menu {
+  position:fixed; z-index:30; width:15rem; max-width:calc(100vw - 16px); overflow:auto;
+  background:var(--card); border:1px solid var(--line); border-radius:.65rem; padding:.7rem .8rem;
+  box-shadow:0 10px 28px rgba(16,24,40,.22);
+}
+.col-menu[hidden] { display:none; }
+.col-menu strong { font-size:.88rem; }
+.col-menu label { display:flex; align-items:center; gap:.5rem; font-size:.86rem; padding:.28rem 0; cursor:pointer; }
+.col-menu label.locked { color:var(--muted); cursor:default; }
+.col-menu input { width:1.05rem; height:1.05rem; margin:0; }
+.col-menu p { margin:.35rem 0 .5rem; font-size:.74rem; line-height:1.4; color:var(--muted); }
+.col-menu button { width:100%; }
 .detail-toggle { display:none; font-size:.74rem; padding:.3rem .5rem; white-space:nowrap; }
 @media (min-width:880px) { .detail-toggle { display:inline-flex; } }
 .card {
@@ -236,14 +267,17 @@ main {
   /* Avoid overflow-x here — it makes this wrap the sticky scrollport so th top:1.6rem covers row 1. */
   display:none; width:100%; max-width:100%; min-width:0;
 }
-.results-cards { display:flex; flex-direction:column; gap:.35rem; }
+.results-cards { display:flex; flex-direction:column; gap:.35rem; margin-top:.1rem; }
 @media (min-width:880px) {
   .results-table-wrap { display:block; }
   .results-cards { display:none; }
+  /* Pane too narrow for the chosen columns: cards, never a crushed or sideways-scrolling table. */
+  .list.as-cards .results-table-wrap { display:none; }
+  .list.as-cards .results-cards { display:flex; }
 }
 .results-table {
-  /* min-width = sum of fixed cols + name floor so table-layout:fixed never crushes เบอร์แท้/โรงงาน/HQ/SYP. */
-  width:100%; min-width:62rem; border-collapse:separate; border-spacing:0; font-size:.78rem;
+  /* Always exactly the pane width; applyCols() shares it out (th width = var(--w-<column>)). */
+  width:100%; border-collapse:separate; border-spacing:0; font-size:.78rem;
   table-layout:fixed;
 }
 .results-table th, .results-table td {
@@ -251,10 +285,18 @@ main {
   line-height:1.3;
 }
 .results-table th {
-  position:sticky; top:1.6rem; z-index:2;
+  position:sticky; top:2.4rem; z-index:2;
   background:var(--bg); color:var(--muted); font-weight:500; font-size:.7rem;
-  letter-spacing:.01em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  letter-spacing:.01em; vertical-align:bottom;
 }
+/* Drag the line between two heads to resize them. On the left edge: รหัสสินค้า is always first. */
+.results-table .col-grip {
+  position:absolute; left:-5px; top:0; bottom:0; width:10px; cursor:col-resize; touch-action:none; z-index:1;
+}
+.results-table .col-grip::after { content:""; position:absolute; left:4px; top:20%; bottom:20%; width:1px; background:var(--line); }
+.results-table .col-grip:hover::after, .results-table .col-grip.on::after { left:3px; top:0; bottom:0; width:3px; background:var(--acc); }
+.hide-descr [data-c=descr], .hide-model [data-c=model], .hide-brand [data-c=brand], .hide-pcode [data-c=pcode],
+.hide-mcode [data-c=mcode], .hide-price [data-c=price], .hide-qty_hq [data-c=qty_hq], .hide-qty_syp [data-c=qty_syp] { display:none; }
 .results-table th.sortable { cursor:pointer; user-select:none; }
 .results-table th.sortable:hover { color:var(--text); }
 .results-table th.sortable .sort-ico { display:inline-block; margin-left:.3rem; opacity:.35; font-size:.7rem; }
@@ -282,25 +324,14 @@ main {
   background:var(--acc-soft);
 }
 .results-table tbody tr.result-sel.active td:first-child { box-shadow:inset 3px 0 0 var(--acc); }
-/* Fixed widths only (min-width is ignored under table-layout:fixed). Name takes leftover. */
-.results-table .col-code { width:7.5rem; }
-.results-table .col-name { width:auto; }
-.results-table .col-model { width:5.5rem; }
-.results-table .col-brand { width:4.5rem; }
-.results-table .col-pcode { width:8rem; }
-.results-table .col-mcode { width:8.5rem; }
-.results-table .col-price { width:4.75rem; }
-.results-table .col-stock { width:7rem; }
-/* Wrap up to ~2 lines without changing td display — webkit-box on td breaks table columns. */
+/* Long text wraps in full; rows grow instead of clipping. */
 .results-table .cell-code, .results-table .cell-name,
 .results-table .cell-model, .results-table .cell-brand,
-.results-table .cell-pcode, .results-table .cell-mcode,
-.results-table .cell-clip {
-  overflow:hidden; word-break:break-word; overflow-wrap:anywhere;
-  max-height:2.7em; /* 2 × line-height 1.35; keeps table-cell layout intact */
+.results-table .cell-pcode, .results-table .cell-mcode {
+  word-break:break-word; overflow-wrap:anywhere;
 }
 .results-table .cell-code { font-weight:500; }
-.results-table .cell-name { font-weight:400; max-height:4.4em; } /* room for remarks hit line */
+.results-table .cell-name { font-weight:400; }
 .results-table .cell-pcode, .results-table .cell-mcode {
   font-variant-numeric:tabular-nums; font-weight:400;
 }
@@ -309,7 +340,7 @@ main {
   white-space:nowrap;
 }
 .results-table .cell-stock {
-  font-variant-numeric:tabular-nums; font-weight:400; white-space:normal; overflow:hidden;
+  font-variant-numeric:tabular-nums; font-weight:400; white-space:normal; overflow-wrap:anywhere;
 }
 .results-table .cell-stock .qty { display:block; font-size:.82rem; font-weight:500; }
 .results-table .cell-stock .loc {
@@ -352,12 +383,12 @@ main {
 }
 .card.compact .card-name {
   grid-column:1 / -1; font-size:.84rem; font-weight:400; margin:0;
-  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; line-height:1.3;
+  overflow-wrap:anywhere; line-height:1.3;
 }
 .card.compact .c-meta { font-size:.72rem; color:var(--muted); line-height:1.35; min-width:0; }
 .card.compact .c-remark, .results-table .cell-remark {
   font-size:.72rem; color:var(--muted); line-height:1.35; margin-top:.12rem;
-  max-height:2.7em; overflow:hidden; word-break:break-word; overflow-wrap:anywhere;
+  word-break:break-word; overflow-wrap:anywhere;
 }
 .card.compact .c-remark mark, .results-table .cell-remark mark,
 .remark-hit mark {
@@ -714,6 +745,14 @@ input[type=search]:focus, #q:focus, select:focus, textarea:focus {
   .pi-syp { align-items:flex-start; flex-direction:column; }
   .pi-syp .pi-metric { min-width:0; width:100%; }
 }
+/* 7-column cost tables in a narrow detail pane: each row becomes labelled values that wrap. */
+@container detail (max-width:560px) {
+  .pi-kpis { grid-template-columns:1fr 1fr; }
+  .wide-table thead { display:none; }
+  .wide-table tr { display:flex; flex-wrap:wrap; gap:.1rem .8rem; padding:.45rem .2rem; border-bottom:1px solid var(--line); }
+  .wide-table td, .wide-table td.num { display:block; border:0; padding:0; text-align:left; overflow-wrap:anywhere; }
+  .wide-table td::before { content:attr(data-l) " "; color:var(--muted); font-size:.7rem; }
+}
 .linkish { color:var(--acc); cursor:pointer; text-decoration:underline; background:none; border:0; padding:0; font:inherit; }
 h2 { font-size:1.15rem; margin:.15rem 0 .4rem; }
 h3 { font-size:.95rem; margin:1rem 0 .35rem; color:var(--heading); }
@@ -840,8 +879,10 @@ h3 { font-size:.95rem; margin:1rem 0 .35rem; color:var(--heading); }
 </header>
 <main id="mainPane" class="shell">
   <section class="list" id="list"><div class="empty">เลือกประเภทด้านบน แล้วพิมพ์ค้นหา</div></section>
+  <div class="pane-split" id="paneSplit" role="separator" aria-orientation="vertical" aria-label="ปรับความกว้างตารางและรายละเอียด" title="ลากเพื่อปรับความกว้างสองฝั่ง" tabindex="0"></div>
   <section class="detail" id="detail"></section>
 </main>
+<div class="col-menu" id="colMenu" role="dialog" aria-label="ตั้งค่าคอลัมน์" hidden></div>
 <div id="copyToast" role="status" aria-live="polite" hidden></div>
 <div id="photo-overlay" hidden>
   <button type="button" id="photo-close">ปิด</button>
@@ -930,9 +971,11 @@ function sortTh(key, label, cls) {
   const st = parseSort($("sort") ? $("sort").value : "");
   const on = st.key === key;
   const ico = on ? (st.dir === "asc" ? "▲" : "▼") : "↕";
-  return "<th class='sortable"+(on ? " sorted" : "")+" "+cls+"' data-sort='"+key+"' tabindex='0' role='button'"
+  return "<th class='sortable"+(on ? " sorted" : "")+" "+cls+"' data-sort='"+key+"' data-c='"+key+"' tabindex='0' role='button'"
+    +" style='width:var(--w-"+key+")'"
     +" aria-sort='"+(on ? (st.dir === "asc" ? "ascending" : "descending") : "none")+"'"
-    +" title='คลิกเพื่อเรียงลำดับ'>"+label+"<span class='sort-ico'>"+ico+"</span></th>";
+    +" title='คลิกเพื่อเรียงลำดับ'>"+label+"<span class='sort-ico'>"+ico+"</span>"
+    +(key === "bcode" ? "" : "<span class='col-grip' data-grip='"+key+"' title='ลากเพื่อปรับความกว้าง'></span>")+"</th>";
 }
 function toggleProductSort(key) {
   const inp = $("sort");
@@ -1225,47 +1268,50 @@ function markActiveResult(i) {
   const legacy = document.getElementById("c"+i);
   if (legacy) legacy.classList.add("active");
 }
+// Long lists ("CXZ,FVM240,EXZ275") wrap after a separator instead of inside a code.
+function wrapText(s) { return esc(s).replace(/[,/+]/g, "$&<wbr>"); }
 function productRowHtml(p, i) {
   const s = productStockFields(p);
   const priceTxt = s.price1 != null ? Number(s.price1).toLocaleString("th-TH") : "—";
   const remHtml = remarksHitHtml(p);
-  const nameCell = esc(p.descr||"—") + (remHtml || "");
+  const nameCell = wrapText(p.descr||"—") + (remHtml || "");
   return "<tr class='result-sel' data-pi='"+i+"' onclick='showP("+i+")'>"
-    +"<td class='cell-code'><div class='code-line'><span class='code-txt' title='"+esc(p.bcode||"")+"'>"+esc(p.bcode)+"</span>"
+    +"<td data-c='bcode' class='cell-code'><div class='code-line'><span class='code-txt' title='"+esc(p.bcode||"")+"'>"+esc(p.bcode)+"</span>"
     +copyBtnHtml(p.bcode)+(p.do_not_restock ? noRestockIconHtml() : "")+"</div></td>"
-    +"<td class='cell-name' title='"+esc(p.descr||"")+"'>"+nameCell+"</td>"
-    +"<td class='cell-clip cell-model' title='"+esc(p.model||"")+"'>"+esc(p.model||"")+"</td>"
-    +"<td class='cell-clip cell-brand' title='"+esc(p.brand||"")+"'>"+esc(p.brand||"")+"</td>"
-    +"<td class='cell-pcode' title='"+esc(p.pcode||"")+"'>"+esc(p.pcode||"")+"</td>"
-    +"<td class='cell-mcode' title='"+esc(p.mcode||"")+"'>"+esc(p.mcode||"")+"</td>"
-    +"<td class='num cell-price'>"+priceTxt+"</td>"
-    +"<td class='cell-stock'>"+stockCellHtml(s.qtyHq, s.locHq, s.unit)+"</td>"
-    +"<td class='cell-stock'>"+stockCellHtml(s.qtySyp, s.locSyp, s.unit)+"</td>"
+    +"<td data-c='descr' class='cell-name' title='"+esc(p.descr||"")+"'>"+nameCell+"</td>"
+    +"<td data-c='model' class='cell-model' title='"+esc(p.model||"")+"'>"+wrapText(p.model)+"</td>"
+    +"<td data-c='brand' class='cell-brand' title='"+esc(p.brand||"")+"'>"+wrapText(p.brand)+"</td>"
+    +"<td data-c='pcode' class='cell-pcode' title='"+esc(p.pcode||"")+"'>"+wrapText(p.pcode)+"</td>"
+    +"<td data-c='mcode' class='cell-mcode' title='"+esc(p.mcode||"")+"'>"+wrapText(p.mcode)+"</td>"
+    +"<td data-c='price' class='num cell-price'>"+priceTxt+"</td>"
+    +"<td data-c='qty_hq' class='cell-stock'>"+stockCellHtml(s.qtyHq, s.locHq, s.unit)+"</td>"
+    +"<td data-c='qty_syp' class='cell-stock'>"+stockCellHtml(s.qtySyp, s.locSyp, s.unit)+"</td>"
     +"</tr>";
 }
 function productCardHtml(p, i) {
   const s = productStockFields(p);
   const metaBits = [];
-  if (p.model) metaBits.push(p.model);
-  if (p.brand) metaBits.push(p.brand);
+  if (p.model && colOn("model")) metaBits.push(p.model);
+  if (p.brand && colOn("brand")) metaBits.push(p.brand);
   const codes = [];
-  if (p.pcode) codes.push("แท้ "+p.pcode);
-  if (p.mcode) codes.push("โรงงาน "+p.mcode);
-  let stock = compactStockHtml("HQ", s.qtyHq, s.locHq, s.unit)
-    + compactStockHtml("SYP", s.qtySyp, s.locSyp, s.unit);
-  if (!stock && p.qtyoh2 != null) {
+  if (p.pcode && colOn("pcode")) codes.push("แท้ "+p.pcode);
+  if (p.mcode && colOn("mcode")) codes.push("โรงงาน "+p.mcode);
+  const stockHq = compactStockHtml("HQ", s.qtyHq, s.locHq, s.unit);
+  const stockSyp = compactStockHtml("SYP", s.qtySyp, s.locSyp, s.unit);
+  let stock = (colOn("qty_hq") ? stockHq : "") + (colOn("qty_syp") ? stockSyp : "");
+  if (!stockHq && !stockSyp && p.qtyoh2 != null) {
     stock = "<div><span class='lbl'>คงเหลือ</span> "+esc(qty(p.qtyoh2)+(s.unit ? " "+s.unit : ""))+"</div>";
   }
   // Keep "ราคาขาย 1" label for list price (PRICE1) so staff recognize the field.
   // Mobile card: label + amount on separate lines (small muted / bold larger), right-aligned.
-  const priceHtml = s.price1 != null
+  const priceHtml = !colOn("price") ? "" : s.price1 != null
     ? "<div class='c-price'><span class='c-price-lbl'>ราคาขาย 1</span>"
       +"<span class='c-price-val'>"+Number(s.price1).toLocaleString("th-TH")+" บาท</span></div>"
     : "<div class='c-price'>—</div>";
   return "<button type='button' class='card compact result-sel' data-pi='"+i+"' id='c"+i+"' onclick='showP("+i+")'>"
     +"<div class='c-head'><strong>"+esc(p.bcode)+"</strong>"+copyBtnHtml(p.bcode, "span")
     +(p.do_not_restock ? noRestockIconHtml() : "")+"</div>"
-    +"<div class='card-name'>"+esc(p.descr||"—")+"</div>"
+    +(colOn("descr") ? "<div class='card-name'>"+esc(p.descr||"—")+"</div>" : "")
     +"<div class='c-meta'>"
     +(metaBits.length ? esc(metaBits.join(" · ")) : "")
     +(metaBits.length && codes.length ? "<br/>" : "")
@@ -1298,7 +1344,153 @@ function listToolbarHtml(nProducts) {
   const reset = sortLbl
     ? "<button type='button' class='sort-reset' id='sortReset' title='กลับเป็นเรียงแบบตรงที่สุด'>เรียง "+esc(sortLbl)+" · ✕ ตรงที่สุด</button>"
     : "";
-  return "<div class='list-toolbar'><div class='meta' id='listCount'>"+esc(label)+"</div>"+reset+"</div>";
+  return "<div class='list-toolbar'><div class='meta' id='listCount'>"+esc(label)+"</div>"+reset
+    +"<button type='button' id='colBtn' aria-haspopup='dialog'>⚙ ตั้งค่าคอลัมน์</button></div>";
+}
+// Product list layout: shown columns, their widths and the two-pane ratio, remembered per user.
+// w = share of the table at the default 70%, min = px below which the text gets hard to read.
+const COLS = [
+  {k:"bcode", label:"รหัสสินค้า", w:120, min:118, locked:true},
+  {k:"descr", label:"ชื่อสินค้า", w:178, min:110},
+  {k:"model", label:"รุ่น", w:116, min:62},
+  {k:"brand", label:"ยี่ห้อ", w:66, min:54},
+  {k:"pcode", label:"เบอร์แท้", w:102, min:74},
+  {k:"mcode", label:"เบอร์โรงงาน", w:96, min:74},
+  {k:"price", label:"ราคาขาย", w:72, min:70},
+  {k:"qty_hq", label:"สต็อก HQ", w:80, min:66},
+  {k:"qty_syp", label:"สต็อก SYP", w:80, min:66},
+];
+const LAYOUT_KEY = "kcw.parts9.layout.v1:" + __USER_KEY__;
+const SPLIT_DEFAULT = 70, SPLIT_PX = 9, DETAIL_MIN_PX = 280, SCROLLBAR_PX = 17;
+let layout = loadLayout();
+function loadLayout() {
+  const out = {split: SPLIT_DEFAULT, hidden: [], w: {}};
+  try {
+    const d = JSON.parse(localStorage.getItem(LAYOUT_KEY)) || {};
+    if (d.split >= 20 && d.split <= 90) out.split = d.split;
+    COLS.forEach(c => {
+      if (!c.locked && Array.isArray(d.hidden) && d.hidden.includes(c.k)) out.hidden.push(c.k);
+      if (d.w && d.w[c.k] > 0 && isFinite(d.w[c.k])) out.w[c.k] = d.w[c.k];
+    });
+  } catch (e) {}
+  return out;
+}
+function saveLayout() {
+  try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(layout)); } catch (e) {}
+}
+function colOn(k) { return !layout.hidden.includes(k); }
+function shownCols() { return COLS.filter(c => colOn(c.k)); }
+function colShare(c) { return layout.w[c.k] || c.w; }
+function colsMinPx() { return shownCols().reduce((sum, c) => sum + c.min, 0); }
+function listPadPx() {
+  const st = getComputedStyle($("list"));
+  return parseFloat(st.paddingLeft) + parseFloat(st.paddingRight);
+}
+// Share the room between the shown columns, lifting any that would fall below its minimum.
+function fitCols(room) {
+  const px = {};
+  let rest = shownCols();
+  for (;;) {
+    const sum = rest.reduce((t, c) => t + colShare(c), 0);
+    const small = rest.filter(c => colShare(c) / sum * room < c.min);
+    if (!small.length || small.length === rest.length) {
+      rest.forEach(c => { px[c.k] = colShare(c) / sum * room; });
+      return px;
+    }
+    small.forEach(c => { px[c.k] = c.min; room -= c.min; });
+    rest = rest.filter(c => !small.includes(c));
+  }
+}
+function applyCols() {
+  const list = $("list");
+  COLS.forEach(c => list.classList.toggle("hide-"+c.k, !colOn(c.k)));
+  if (!list.clientWidth) return;
+  const room = list.clientWidth - listPadPx();
+  list.classList.toggle("as-cards", room < colsMinPx());
+  const px = fitCols(room);
+  Object.keys(px).forEach(k => list.style.setProperty("--w-"+k, (px[k] / room * 100).toFixed(3)+"%"));
+}
+// Keep both panes readable: the table gets its minimum when the screen can afford it.
+function clampSplit(listPx, total) {
+  const max = total - DETAIL_MIN_PX;
+  const need = colsMinPx() + listPadPx() + SCROLLBAR_PX;
+  return Math.min(Math.max(listPx, need <= max ? need : 0), max);
+}
+function applySplit() {
+  const main = $("mainPane");
+  const total = main.clientWidth - SPLIT_PX;
+  if (!(total > 0) || isMobileLayout()) return;
+  const listPx = clampSplit(total * layout.split / 100, total);
+  main.style.setProperty("--list-fr", listPx+"fr");
+  main.style.setProperty("--detail-fr", (total - listPx)+"fr");
+  $("paneSplit").setAttribute("aria-valuenow", Math.round(listPx / total * 100));
+}
+function applyLayout() { applySplit(); applyCols(); }
+function moveSplit(listPx) {
+  const total = $("mainPane").clientWidth - SPLIT_PX;
+  layout.split = Math.min(90, Math.max(20, clampSplit(listPx, total) / total * 100));
+  applyLayout();
+}
+// Follow the pointer until released; done() saves.
+function dragX(e, grip, move) {
+  e.preventDefault();
+  const x0 = e.clientX;
+  const onMove = (ev) => move(ev.clientX - x0);
+  const end = () => {
+    grip.removeEventListener("pointermove", onMove);
+    grip.classList.remove("on");
+    document.body.classList.remove("col-dragging");
+    saveLayout();
+  };
+  grip.setPointerCapture(e.pointerId);
+  grip.classList.add("on");
+  document.body.classList.add("col-dragging");
+  grip.addEventListener("pointermove", onMove);
+  grip.addEventListener("lostpointercapture", end, {once: true});
+}
+// Moving a line only trades width between its two columns, so the table never outgrows the pane.
+function startColDrag(e, grip) {
+  const cols = shownCols();
+  const at = cols.findIndex(c => c.k === grip.dataset.grip);
+  if (at < 1) return;
+  const px = fitCols($("list").clientWidth - listPadPx());
+  const left = cols[at - 1], right = cols[at];
+  const l0 = px[left.k], r0 = px[right.k];
+  // Same scale as before, so hidden columns come back at their old proportion.
+  const scale = cols.reduce((t, c) => t + colShare(c), 0) / cols.reduce((t, c) => t + px[c.k], 0);
+  dragX(e, grip, (dx) => {
+    const d = Math.min(Math.max(dx, left.min - l0), r0 - right.min);
+    cols.forEach(c => { layout.w[c.k] = px[c.k] * scale; });
+    layout.w[left.k] = (l0 + d) * scale;
+    layout.w[right.k] = (r0 - d) * scale;
+    applyCols();
+  });
+}
+function drawColMenu() {
+  $("colMenu").innerHTML = "<strong>แสดงคอลัมน์</strong>"
+    +COLS.map(c => "<label"+(c.locked ? " class='locked'" : "")+"><input type='checkbox' data-col='"+c.k+"'"
+      +(colOn(c.k) ? " checked" : "")+(c.locked ? " disabled" : "")+"/>"+esc(c.label)+"</label>").join("")
+    +"<p>ลากเส้นแบ่งที่หัวตารางหรือแถบกลางจอเพื่อปรับความกว้าง ระบบจำค่าของคุณไว้ในเครื่องนี้</p>"
+    +"<button type='button' id='colReset'>คืนค่าเริ่มต้น</button>";
+}
+function openColMenu(btn) {
+  const menu = $("colMenu");
+  drawColMenu();
+  menu.hidden = false;
+  const r = btn.getBoundingClientRect();
+  const top = Math.max(8, Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 8));
+  menu.style.top = top+"px";
+  menu.style.maxHeight = (window.innerHeight - 16)+"px";
+  menu.style.left = Math.max(8, r.right - menu.offsetWidth)+"px";
+}
+function closeColMenu() { $("colMenu").hidden = true; }
+function columnsChanged() {
+  saveLayout();
+  applyLayout();
+  const cards = document.querySelector("#list .results-cards");
+  if (!cards) return;
+  cards.innerHTML = ITEMS.map((p, i) => productCardHtml(p, i)).join("");
+  if (detailCtx.idx != null) markActiveResult(detailCtx.idx);
 }
 let detailCollapsed = false;
 const DETAIL_COLLAPSE_KEY = "kcw.parts9.detailCollapsed";
@@ -1422,12 +1614,17 @@ function resetCodeSizeForm() {
   const panel = $("codeSizePanel");
   if (panel) panel.setAttribute("aria-hidden", "true");
 }
+function setDocsView(on) {
+  $("mainPane").classList.toggle("docs-view", on);
+  applyLayout();
+}
 function toggleSearchChrome() {
   const main = document.querySelector(".search-main");
   const panel = $("codeSizePanel");
   const q = $("q");
   if (!main || !panel || !q) return;
   main.classList.toggle("mode-product", isProductMode());
+  setDocsView(!isProductMode());
   if (isCodeSizeMode()) {
     main.classList.add("mode-code-size");
     panel.setAttribute("aria-hidden", "false");
@@ -1598,6 +1795,7 @@ function render(data, opts) {
     $("detail").innerHTML = "";
     return;
   }
+  setDocsView(!products.length);
   let html = "";
   if (products.length) html += listToolbarHtml(products.length);
   if (SUMMARY && KIND === "iclow") {
@@ -1933,13 +2131,13 @@ function renderFifo(fifo) {
   if (windowLabel) meta += " · " + windowLabel;
   if (p.qtyoh2_stale) meta += " · QTYOH2 ไม่ตรงบัญชี";
   if (fifo.rebuilt_at) meta += " · สร้างเมื่อ " + fifo.rebuilt_at;
-  const yearRows = yearly.map(row => "<tr><td>"+esc(row.year)+"</td>"
-    +"<td class='num'>"+moneyOrDash(row.unit_cost)+"</td>"
-    +"<td class='num'>"+qtyOrDash(row.units)+"</td>"
-    +"<td class='num'>"+moneyOrDash(row.ext_cost)+"</td>"
-    +"<td class='num'>"+sharePct(row.uncosted_share)+"</td>"
-    +"<td class='num'>"+vsPct(row.vs_costlast_pct)+"</td>"
-    +"<td class='num'>"+vsPct(row.vs_costavg_pct)+"</td></tr>").join("");
+  const yearRows = yearly.map(row => "<tr><td data-l='ปี'>"+esc(row.year)+"</td>"
+    +"<td class='num' data-l='ต้นทุน FIFO'>"+moneyOrDash(row.unit_cost)+"</td>"
+    +"<td class='num' data-l='จำนวนขาย HQ'>"+qtyOrDash(row.units)+"</td>"
+    +"<td class='num' data-l='ต้นทุนรวม'>"+moneyOrDash(row.ext_cost)+"</td>"
+    +"<td class='num' data-l='ไม่มีต้นทุน'>"+sharePct(row.uncosted_share)+"</td>"
+    +"<td class='num' data-l='เทียบล่าสุด'>"+vsPct(row.vs_costlast_pct)+"</td>"
+    +"<td class='num' data-l='เทียบซื้อ 12 ด.'>"+vsPct(row.vs_costavg_pct)+"</td></tr>").join("");
   const bench = fifo.benchmarks || {};
   const vsHand = bench.vs_on_hand || {};
   const benchRows = [
@@ -1976,7 +2174,7 @@ function renderFifo(fifo) {
     +"<table><thead><tr><th>ต้นทุนเดิม</th><th class='num'>ต่อหน่วย</th><th class='num'>เทียบ FIFO คงเหลือ</th></tr></thead><tbody>"
     +benchRows+"</tbody></table>"
     +"<p class='meta'>เทียบ FIFO = (FIFO − ต้นทุนเดิม) / ต้นทุนเดิม</p>"
-    +"<table><thead><tr><th>ปี</th><th class='num'>ต้นทุน FIFO</th><th class='num'>จำนวนขาย HQ</th><th class='num'>ต้นทุนรวม</th><th class='num'>ไม่มีต้นทุน</th><th class='num'>เทียบล่าสุด</th><th class='num'>เทียบซื้อ 12 ด.</th></tr></thead><tbody>"
+    +"<table class='wide-table'><thead><tr><th>ปี</th><th class='num'>ต้นทุน FIFO</th><th class='num'>จำนวนขาย HQ</th><th class='num'>ต้นทุนรวม</th><th class='num'>ไม่มีต้นทุน</th><th class='num'>เทียบล่าสุด</th><th class='num'>เทียบซื้อ 12 ด.</th></tr></thead><tbody>"
     +yearRows+"</tbody></table>"
     +shared+"</section>";
 }
@@ -2762,18 +2960,18 @@ function salesRowsHtml(data, limit) {
   const costNote = CAN_SEE_COST
     ? "<p class='meta' style='margin:0 0 .45rem'>กำไรใช้ต้นทุน ณ วันที่ขาย (ซื้อล่าสุดก่อนวันขาย) ไม่ใช่ต้นทุนล่าสุดบนสินค้า</p>"
     : "";
-  return costNote+"<table class='hist-table'><thead><tr>"
+  return costNote+"<table class='hist-table"+(CAN_SEE_COST ? " wide-table" : "")+"'><thead><tr>"
     +"<th>วันที่</th><th>เลขบิล</th><th>ลูกค้า</th><th class='num'>จำนวน</th><th class='num'>ราคาขาย</th>"
     +(CAN_SEE_COST ? "<th class='num'>ต้นทุน</th><th class='num'>กำไร</th>" : "")
     +"</tr></thead><tbody>"
     +view.map(row => "<tr>"
-      +"<td>"+esc(row.billdate || "—")+"</td>"
-      +"<td><button type='button' class='bill-link' data-bill-kind='sales' data-billno='"+esc(row.billno || "")+"'>"+esc(row.billno || "—")+"</button></td>"
-      +"<td>"+esc(partyLabel(row))+"</td>"
-      +"<td class='num'>"+esc(histQty(row.qty))+"</td>"
-      +"<td class='num'>"+esc(histMoney(row.price))+"</td>"
+      +"<td data-l='วันที่'>"+esc(row.billdate || "—")+"</td>"
+      +"<td data-l='เลขบิล'><button type='button' class='bill-link' data-bill-kind='sales' data-billno='"+esc(row.billno || "")+"'>"+esc(row.billno || "—")+"</button></td>"
+      +"<td data-l='ลูกค้า'>"+esc(partyLabel(row))+"</td>"
+      +"<td class='num' data-l='จำนวน'>"+esc(histQty(row.qty))+"</td>"
+      +"<td class='num' data-l='ราคาขาย'>"+esc(histMoney(row.price))+"</td>"
       +(CAN_SEE_COST
-        ? "<td class='num'>"+esc(histMoney(row.cost))+"</td><td class='num'>"+esc(histMoney(row.profit))+"</td>"
+        ? "<td class='num' data-l='ต้นทุน'>"+esc(histMoney(row.cost))+"</td><td class='num' data-l='กำไร'>"+esc(histMoney(row.profit))+"</td>"
         : "")
       +"</tr>").join("")
     +"</tbody></table>"+histMoreBtn(rows.length, view.length);
@@ -2793,21 +2991,21 @@ function billDetailHtml(data) {
   const showCost = CAN_SEE_COST && data.kind === "sales";
   const showBuyPrice = CAN_SEE_COST || data.kind === "sales";
   const body = lines.length
-    ? "<table class='hist-table'><thead><tr><th>รหัส</th><th>รายละเอียด</th><th class='num'>จำนวน</th>"
+    ? "<table class='hist-table"+(showCost ? " wide-table" : "")+"'><thead><tr><th>รหัส</th><th>รายละเอียด</th><th class='num'>จำนวน</th>"
       +(showBuyPrice ? "<th class='num'>"+(data.kind === "sales" ? "ราคา" : "ทุน/หน่วย")+"</th><th class='num'>รวม</th>" : "")
       +(showCost ? "<th class='num'>ต้นทุน</th><th class='num'>กำไร</th>" : "")
       +"</tr></thead><tbody>"
       +lines.map(line => {
         const on = focus && String(line.bcode || "") === focus ? " style='background:var(--inset)'" : "";
         const moneyCols = showBuyPrice
-          ? "<td class='num'>"+esc(histMoney(data.kind === "sales" ? line.price : line.unit_cost))+"</td><td class='num'>"+esc(histMoney(line.amount))+"</td>"
+          ? "<td class='num' data-l='ราคา'>"+esc(histMoney(data.kind === "sales" ? line.price : line.unit_cost))+"</td><td class='num' data-l='รวม'>"+esc(histMoney(line.amount))+"</td>"
           : "";
         const extra = showCost
-          ? "<td class='num'>"+esc(histMoney(line.cost))+"</td><td class='num'>"+esc(histMoney(line.profit))+"</td>"
+          ? "<td class='num' data-l='ต้นทุน'>"+esc(histMoney(line.cost))+"</td><td class='num' data-l='กำไร'>"+esc(histMoney(line.profit))+"</td>"
           : "";
-        return "<tr"+on+"><td><button class='linkish' data-jump='product' data-q='"+esc(line.bcode || "")+"'>"+esc(line.bcode || "—")+"</button></td>"
-          +"<td>"+esc(line.detail || "")+"</td>"
-          +"<td class='num'>"+esc(histQty(line.qty))+(line.ui ? " "+esc(line.ui) : "")+"</td>"
+        return "<tr"+on+"><td data-l='รหัส'><button class='linkish' data-jump='product' data-q='"+esc(line.bcode || "")+"'>"+esc(line.bcode || "—")+"</button></td>"
+          +"<td data-l='รายละเอียด'>"+esc(line.detail || "")+"</td>"
+          +"<td class='num' data-l='จำนวน'>"+esc(histQty(line.qty))+(line.ui ? " "+esc(line.ui) : "")+"</td>"
           +moneyCols+extra+"</tr>";
       }).join("")
       +"</tbody></table>"
@@ -3292,7 +3490,17 @@ $("category").addEventListener("change", () => {
   updateSearchSummary();
   if (currentQuery()) go();
 });
+$("list").addEventListener("pointerdown", (e) => {
+  const grip = e.target.closest && e.target.closest(".col-grip");
+  if (grip && e.button === 0) startColDrag(e, grip);
+});
 $("list").addEventListener("click", (e) => {
+  if (e.target.closest && e.target.closest(".col-grip")) return;  // resizing must not sort
+  const colBtn = e.target.closest && e.target.closest("#colBtn");
+  if (colBtn) {
+    if ($("colMenu").hidden) openColMenu(colBtn); else closeColMenu();
+    return;
+  }
   const th = e.target.closest && e.target.closest("th[data-sort]");
   if (th) { toggleProductSort(th.dataset.sort); return; }
   if (e.target.closest && e.target.closest("#sortReset")) resetProductSort();
@@ -3301,6 +3509,40 @@ $("list").addEventListener("keydown", (e) => {
   const th = e.target.closest && e.target.closest("th[data-sort]");
   if (th && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggleProductSort(th.dataset.sort); }
 });
+$("colMenu").addEventListener("change", (e) => {
+  const k = e.target.dataset.col;
+  if (!k) return;
+  layout.hidden = layout.hidden.filter(x => x !== k);
+  if (!e.target.checked) layout.hidden.push(k);
+  columnsChanged();
+});
+$("colMenu").addEventListener("click", (e) => {
+  if (!e.target.closest("#colReset")) return;
+  layout = {split: SPLIT_DEFAULT, hidden: [], w: {}};
+  drawColMenu();
+  columnsChanged();
+});
+document.addEventListener("pointerdown", (e) => {
+  if (!e.target.closest("#colMenu") && !e.target.closest("#colBtn")) closeColMenu();
+});
+$("paneSplit").addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  const w0 = $("list").offsetWidth;
+  dragX(e, $("paneSplit"), (dx) => moveSplit(w0 + dx));
+});
+$("paneSplit").addEventListener("keydown", (e) => {
+  const step = {ArrowLeft: -20, ArrowRight: 20}[e.key];
+  if (!step) return;
+  e.preventDefault();
+  moveSplit($("list").offsetWidth + step);
+  saveLayout();
+});
+if (window.ResizeObserver) {
+  const watch = new ResizeObserver(applyLayout);
+  watch.observe($("mainPane"));
+  watch.observe($("list"));
+  new ResizeObserver(syncHdrHeight).observe($("hdr"));
+}
 $("code1").addEventListener("change", () => {
   renderSizeFields($("code1").value);
   if (codeSizeValid()) scheduleGo();
@@ -3436,7 +3678,7 @@ function openNewProductDlg(opts) {
 const newProductBtn = $("newProductBtn");
 if (newProductBtn) newProductBtn.addEventListener("click", () => openNewProductDlg());
 document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Escape") closePhoto();
+  if (ev.key === "Escape") { closePhoto(); closeColMenu(); }
 });
 </script>
 </body>
@@ -3457,7 +3699,10 @@ def page(
     probes: dict,
     can_see_cost: bool = False,
     can_delete_product: bool = False,
+    user_key: str = "",
 ) -> str:
+    # Opaque per-user suffix for browser-stored layout; several staff share one PC.
+    layout_user = hashlib.sha256(user_key.encode("utf-8")).hexdigest()[:16]
     hq = probes.get("hq") or {}
     syp = probes.get("syp") or {}
     return (
@@ -3466,6 +3711,7 @@ def page(
         .replace("__CODE1_LABELS_JSON__", json.dumps(CODE1_LABELS, ensure_ascii=False))
         .replace("__SIZE_LABELS_JSON__", json.dumps(SIZE_LABELS, ensure_ascii=False))
         .replace("__CATEGORY_LABELS_JSON__", json.dumps(CATEGORY_LABELS, ensure_ascii=False))
+        .replace("__USER_KEY__", json.dumps(layout_user))
         .replace("__USER__", user_name or "")
         .replace("__HQSEL__", "selected" if site.lower()=="hq" else "")
         .replace("__SYPSEL__", "selected" if site.lower()=="syp" else "")

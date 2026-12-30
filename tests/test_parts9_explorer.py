@@ -815,12 +815,10 @@ def test_explorer_page_shows_location_bits():
     assert "cell-price" in html
     assert "cell-pcode" in html
     assert "cell-mcode" in html
-    assert "min-width:62rem" in html
-    assert ".results-table .col-pcode { width:8rem; }" in html
-    assert ".results-table .col-mcode { width:8.5rem; }" in html
-    assert ".results-table .col-stock { width:7rem; }" in html
-    # 2-line clip via max-height — never display:-webkit-box on td (breaks columns).
-    assert "max-height:2.7em" in html
+    # The table is always exactly as wide as its pane, and long text wraps instead of being clipped.
+    assert "min-width:62rem" not in html
+    assert "minmax(0,var(--list-fr,70fr)) 9px minmax(0,var(--detail-fr,30fr))" in html
+    assert "max-height:2.7em" not in html
     assert "display:-webkit-box" not in html
     assert "display:block; color:var(--muted)" in html
     # Stock location must wrap fully — never ellipsis-clipped.
