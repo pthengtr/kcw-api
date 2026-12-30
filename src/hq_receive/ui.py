@@ -605,7 +605,7 @@ dialog h3{margin:0 0 10px;font-size:16px}
     <div id="hdAmendLog" style="margin-top:12px;font-size:13px"></div>
     <div class="bar" style="margin-top:12px;justify-content:flex-end">
       <button type="button" id="hdResume" hidden>ทำรายการต่อ</button>
-      <button type="button" id="hdBillno" hidden>แก้เลขที่บิล</button>
+      <button type="button" id="hdBillno" hidden>แก้ไขข้อมูลเอกสาร</button>
       <button type="button" id="hdUnlock" hidden>ปลดล็อกแก้ไข</button>
       <button type="button" id="hdLock" hidden>ล็อกกลับ (ไม่แก้)</button>
       <button type="button" id="hdReturn" hidden>คืน / เคลม</button>
@@ -2964,23 +2964,33 @@ function failFromHistoryDlg(err){
   el('historyDlg').close();
   showBanner(err.message||String(err), true);
 }
-/* Vendor bill number only: no unlock; the KBN stays and credit notes / claims follow. */
+/* Vendor bill number and date: no unlock; KBN, money, stock, receive date and payment stay. */
 async function editVendorBillno(r){
   const old = String(r.vendor_billno || r.pimas_billno || '').trim();
   const raw = window.prompt('เลขที่บิลเจ้าหนี้ที่ถูกต้อง (เดิม ' + old + ')', old);
   if(raw == null) return;
   const next = normalizeVendorBillno(raw);
   if(!next) throw new Error('กรอกเลขที่บิลเจ้าหนี้');
-  if(next === old && next === String(r.pimas_billno || '').trim()) throw new Error('เลขที่บิลเหมือนเดิม');
+  const oldDate = isoToDmy(r.vendor_bill_date);
+  const rawDate = window.prompt('วันที่บิลเจ้าหนี้ วว/ดด/ปปปป (ไม่แก้ให้กดตกลง)', oldDate);
+  if(rawDate == null) return;
+  const iso = dmyToIso(rawDate);
+  if(iso === undefined || iso === null) throw new Error('วันที่บิลเจ้าหนี้ไม่ถูกต้อง — ใช้รูปแบบ วว/ดด/ปปปป');
+  const newDate = isoToDmy(iso) || oldDate;
+  if(next === old && next === String(r.pimas_billno || '').trim() && newDate === oldDate){
+    throw new Error('เลขที่บิลและวันที่บิลเหมือนเดิม');
+  }
   const cut = scrubVendorBillnoRaw(raw).length > VENDOR_BILLNO_MAX ? '\n(ตัดเหลือ 13 ตัวท้าย)' : '';
-  if(!window.confirm('แก้เลขที่บิล ' + old + ' → ' + next + cut
-    + '\n\nเลข ' + (r.kcw_billno || 'KBN') + ' ยอดเงิน และสต็อกไม่เปลี่ยน · ใบลดหนี้/เคลมของบิลนี้จะอ้างอิงเลขใหม่')) return;
+  if(!window.confirm((next === old ? 'เลขที่บิล ' + old + ' (ไม่เปลี่ยน)' : 'แก้เลขที่บิล ' + old + ' → ' + next + cut)
+    + (newDate === oldDate ? '' : '\nวันที่บิล ' + (oldDate || '-') + ' → ' + newDate)
+    + '\n\nเลข ' + (r.kcw_billno || 'KBN') + ' วันที่รับสินค้า ยอดเงิน VAT สต็อก ต้นทุน และการวางบิล/ชำระเงินไม่เปลี่ยน'
+    + ' · ใบวางบิล ใบสำคัญจ่าย ใบลดหนี้ และรายงานภาษีจะอ้างอิงข้อมูลใหม่')) return;
   const data = await api('/receipts/' + encodeURIComponent(r.receipt_id) + '/vendor-billno', {
-    method:'POST', body: JSON.stringify({vendor_billno: next}),
+    method:'POST', body: JSON.stringify({vendor_billno: next, vendor_bill_date: iso}),
   });
   if(!data.dry_run && state.amendId === r.receipt_id) resetToVendorSelect();
   el('historyDlg').close();
-  showBanner((data.dry_run ? [] : ['แก้เลขที่บิลแล้ว · ' + next]).concat(data.warnings||[]).join(' · '), !!(data.warnings||[]).length);
+  showBanner((data.dry_run ? [] : ['แก้ข้อมูลเอกสารแล้ว · ' + next + (newDate ? ' · ' + newDate : '')]).concat(data.warnings||[]).join(' · '), !!(data.warnings||[]).length);
   await loadHistory().catch(()=>{});
 }
 /* Vendor credit-note number/date only: the KCCN, money and stock stay. */

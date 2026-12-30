@@ -335,6 +335,24 @@ def assert_pimas_amendable(
         )
 
 
+def assert_pimas_vendor_doc_editable(row: dict[str, Any], *, acctno: str) -> None:
+    """Vendor bill no./date may change after billing or payment; money and stamps stay.
+
+    Still refused: canceled bill, creditor mismatch, posted / closed period.
+    """
+    if _flag(row.get("CANCELED")) == "Y":
+        raise HqReceiveError("pimas_canceled", "บิลนี้ถูกยกเลิกในระบบเก่าแล้ว แก้ไขไม่ได้")
+    if str(row.get("ACCTNO") or "").strip() != acctno:
+        raise HqReceiveError(
+            "pimas_out_of_sync", "เจ้าหนี้ของบิลในระบบเก่าไม่ตรงกับระบบใหม่ — แก้ไขไม่ได้ กรุณาแจ้งทีมไอที"
+        )
+    if any(_flag(row.get(k)) == "Y" for k in ("POSTED1", "POSTED2", "DONE")):
+        raise HqReceiveError(
+            "period_closed",
+            "บิลนี้ผ่านรายการบัญชี/ปิดงวดในระบบเก่าแล้ว — แก้ไขไม่ได้",
+        )
+
+
 def _ce_day(value: Any) -> str:
     try:
         return normalize_keyed_ce_date(value, error_code="bad_date", error_label="วันที่") or ""
@@ -823,11 +841,19 @@ def _move_product_vendor(
 # --------------------------------------------------------------------------
 
 
-def rename_vendor_receive(receipt: dict[str, Any], new_billno: str) -> dict[str, Any]:
-    """Change only the vendor bill number of a posted purchase (one transaction).
+def rename_vendor_receive(
+    receipt: dict[str, Any],
+    new_billno: str,
+    *,
+    vendor_bill_date: str | None = None,
+) -> dict[str, Any]:
+    """Correct vendor bill number (and check dates) of a posted purchase.
 
-    The KBN in ``REMARKS``, money, stock, cost and PO quantities are not written, so a bill
-    with a credit note or claim is fine: its ``PO`` follows in ``_rename_purchase_billno``.
+    The KBN in ``REMARKS``, money, stock, cost, receive date (``PIMAS.BILLDATE``),
+    pay-note stamp and payment voucher are not written. A bill with a credit note
+    or claim is fine: its ``PO`` follows in ``_rename_purchase_billno``. Paid and
+    pay-noted bills stay billed/paid; only a closed period still blocks the edit.
+    ``vendor_bill_date`` lives in the overlay; PARTS9 keeps the goods-receive date.
     """
     new_bn = clean_vendor_billno(new_billno)
     overlay_billno = str(receipt.get("pimas_billno") or "").strip()
@@ -835,7 +861,12 @@ def rename_vendor_receive(receipt: dict[str, Any], new_billno: str) -> dict[str,
         raise HqReceiveError("missing_vendor_billno", "กรอกเลขที่บิลเจ้าหนี้")
     if not overlay_billno or overlay_billno == "(preview)":
         raise HqReceiveError("missing_billno", "บิลนี้ไม่มีเลขที่บิลในระบบเก่า — แก้ไขไม่ได้")
-    assert_not_period_locked(receipt.get("receive_date"))
+    new_date = str(vendor_bill_date or receipt.get("vendor_bill_date") or "").strip()[:10]
+    assert_not_period_locked(
+        receipt.get("receive_date"),
+        receipt.get("vendor_bill_date"),
+        new_date,
+    )
     out = {"pimas_billno": new_bn, "old_pimas_billno": overlay_billno}
     if not get_hq_receive_settings().write_enabled:
         return {**out, "status": "dry_run", "dry_run": True}
@@ -856,28 +887,28 @@ def rename_vendor_receive(receipt: dict[str, Any], new_billno: str) -> dict[str,
                     "pimas_missing",
                     f"ไม่พบบิล {overlay_billno} ในระบบเก่า — แก้ไขไม่ได้ กรุณาแจ้งทีมไอที",
                 )
-            assert_pimas_amendable(
-                head,
-                old_noteno=clean_text(receipt.get("vendor_billno"), NOTENO_COL_LEN),
-                acctno=acctno,
-            )
+            assert_pimas_vendor_doc_editable(head, acctno=acctno)
             head_day = head.get("BILLDATE")
             assert_not_period_locked(
                 head_day.date() if isinstance(head_day, datetime) else head_day
             )
             billno = str(head.get("BILLNO") or "").strip()
-            if _is_legacy_parts9_bn(billno, kcw_id):
-                raise HqReceiveError(
-                    "legacy_bill_shape",
-                    "บิลรูปแบบเก่า (เลข BN) แก้เฉพาะเลขที่บิลไม่ได้ — ให้ admin/exec ปลดล็อกแก้ไขบิล",
+            if new_bn.upper() != billno.upper():
+                if _is_legacy_parts9_bn(billno, kcw_id):
+                    raise HqReceiveError(
+                        "legacy_bill_shape",
+                        "บิลรูปแบบเก่า (เลข BN) แก้เฉพาะเลขที่บิลไม่ได้ — ให้ admin/exec ปลดล็อกแก้ไขบิล",
+                    )
+                _rename_purchase_billno(
+                    conn,
+                    old_billno=billno,
+                    new_billno=new_bn,
+                    acctno=acctno,
+                    lines=receipt.get("lines") or [],
                 )
-            _rename_purchase_billno(
-                conn,
-                old_billno=billno,
-                new_billno=new_bn,
-                acctno=acctno,
-                lines=receipt.get("lines") or [],
-            )
+            else:
+                new_bn = billno
+                out["pimas_billno"] = billno
     except HqReceiveError:
         raise
     except (ProgrammingError, DBAPIError) as exc:
@@ -887,7 +918,7 @@ def rename_vendor_receive(receipt: dict[str, Any], new_billno: str) -> dict[str,
         logger.exception("HQ receive vendor bill rename failed (rolled back)")
         raise HqReceiveError(
             "sql_error",
-            f"แก้เลขที่บิลในระบบเก่าไม่สำเร็จ: {sql_error_reason(exc)}. ยังไม่มีการแก้ไขใดๆ "
+            f"แก้ข้อมูลเอกสารในระบบเก่าไม่สำเร็จ: {sql_error_reason(exc)}. ยังไม่มีการแก้ไขใดๆ "
             "ลองใหม่ได้ หากยังไม่ได้ให้แจ้งทีมไอที",
         ) from exc
     return {**out, "status": "renamed", "dry_run": False}

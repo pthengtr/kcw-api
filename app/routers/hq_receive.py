@@ -134,6 +134,7 @@ class UnlockBody(BaseModel):
 
 class VendorBillnoBody(BaseModel):
     vendor_billno: str = ""
+    vendor_bill_date: str = ""
     reason: str = ""
 
 
@@ -1118,13 +1119,17 @@ def api_amend(request: Request, receipt_id: str, body: AmendBody):
 
 @router.post("/api/receipts/{receipt_id}/vendor-billno")
 def api_change_vendor_billno(request: Request, receipt_id: str, body: VendorBillnoBody):
-    """Correct only the vendor bill number — any signed-in user, no unlock."""
+    """Correct vendor bill number and/or date — any signed-in user, no unlock."""
     ident, err = _require_api(request)
     if err is not None:
         return err
     try:
         return change_vendor_billno(
-            receipt_id, body.vendor_billno, actor=_actor(ident), reason=body.reason
+            receipt_id,
+            body.vendor_billno,
+            actor=_actor(ident),
+            reason=body.reason,
+            vendor_bill_date=body.vendor_bill_date,
         )
     except Exception as exc:
         return _err(exc)
