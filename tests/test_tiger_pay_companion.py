@@ -821,7 +821,16 @@ def test_companion_ui_and_bills_route():
         assert ui.status_code == 200
         assert "Tiger Pay Companion" in ui.text
         assert 'lang="th"' in ui.text
-        assert "ส่งเงินสด" in ui.text
+        assert "ส่งเข้าตู้" in ui.text
+        assert "เงินสด / โอนบิล VAT ผ่านตู้" in ui.text
+        assert "รับชำระและยืนยันยอดผ่านตู้ Tiger" in ui.text
+        assert "QR ออนไลน์ (บิลทั่วไป)" in ui.text
+        assert "สร้าง QR รับชำระเงินออนไลน์" in ui.text
+        assert "คืนเงิน / CN" in ui.text
+        assert "คืนเงินลูกค้าผ่านตู้ Tiger" in ui.text
+        assert "โอนตรง / แนบสลิป" in ui.text
+        assert "ตรวจสอบหลักฐานการโอน" in ui.text
+        assert "เงินสดเข้าตู้" not in ui.text
         assert "ส่ง QR" in ui.text
         assert 'id="qrDialog"' in ui.text
         assert "Request" in ui.text

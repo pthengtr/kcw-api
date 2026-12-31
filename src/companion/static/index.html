@@ -163,6 +163,7 @@
       flex: 0 0 auto;
     }
     .header-copy { min-width: 0; flex: 1 1 auto; }
+    .header-copy .muted { overflow-wrap: anywhere; }
     .header-actions {
       display: flex;
       align-items: center;
@@ -408,7 +409,7 @@
     .hub-tile-top {
       display: flex;
       width: 100%;
-      align-items: center;
+      align-items: flex-start;
       justify-content: space-between;
       gap: 0.75rem;
     }
@@ -416,12 +417,18 @@
       font-size: 1.12rem;
       font-weight: 700;
       color: var(--text);
+      min-width: 0;
+      flex: 1 1 auto;
+      line-height: 1.35;
+      overflow-wrap: anywhere;
     }
     .hub-tile-sub {
       color: var(--muted);
       font-size: 0.86rem;
       font-weight: 400;
       line-height: 1.4;
+      width: 100%;
+      overflow-wrap: anywhere;
     }
     .hub-tile-badge {
       font-size: 0.78rem;
@@ -448,8 +455,9 @@
     .mode-bar[data-process="qr"] { box-shadow: inset 0 -2px 0 var(--qr-phone); }
     .mode-bar[data-process="cn"] { box-shadow: inset 0 -2px 0 var(--warn); }
     .mode-bar[data-process="transfer"] { box-shadow: inset 0 -2px 0 var(--request); }
-    .mode-bar-title { font-weight: 700; font-size: 0.98rem; }
-    .mode-bar-sub { color: var(--muted); font-size: 0.82rem; }
+    .mode-bar > div { min-width: 0; }
+    .mode-bar-title { font-weight: 700; font-size: 0.98rem; overflow-wrap: anywhere; }
+    .mode-bar-sub { color: var(--muted); font-size: 0.82rem; overflow-wrap: anywhere; }
     .mode-block-chip {
       display: inline-flex;
       align-items: center;
@@ -1163,7 +1171,7 @@
         <svg class="icon icon-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/></svg>
         KCW Tiger Pay Companion
       </h1>
-      <div class="muted" id="headerSubtitle">เลือกเมนูการชำระ — เงินสด / QR ออนไลน์ / CN</div>
+      <div class="muted" id="headerSubtitle">เลือกเมนูรับชำระ — ตู้ Tiger / QR ออนไลน์ / คืนเงิน / โอนตรง</div>
     </div>
     <div class="header-actions">
       <button class="btn-back" id="backBtn" type="button" hidden aria-label="กลับเมนู">กลับเมนู</button>
@@ -1177,35 +1185,35 @@
   </header>
   <div id="message"></div>
   <section class="hub-view" id="hubView" aria-label="เมนู Companion">
-    <p class="hub-intro">แยกตามที่ Part9 เลือก: เงินสด (CASHAMT) เข้าตู้ · โอน/เช็ค (CHKAMT) เป็น QR ออนไลน์ · CN จ่ายคืนที่ตู้ · โอนนอกระบบ แนบสลิป</p>
+    <p class="hub-intro">เงินสดและโอนบิล VAT ส่งผ่านตู้ Tiger · บิลทั่วไปใช้ QR ออนไลน์ · คืนเงินลูกค้าที่ตู้ · โอนตรงแล้วแนบสลิป</p>
     <div class="hub-tiles">
       <button type="button" class="hub-tile hub-tile-cash" data-process="cash">
         <div class="hub-tile-top">
-          <span class="hub-tile-title">เงินสดเข้าตู้</span>
+          <span class="hub-tile-title">เงินสด / โอนบิล VAT ผ่านตู้</span>
           <span class="hub-tile-badge" id="hubBadgeCash">—</span>
         </div>
-        <span class="hub-tile-sub">บิลที่ Part9 เลือกเงินสด — ส่งเข้าตู้ Tiger</span>
+        <span class="hub-tile-sub">รับชำระและยืนยันยอดผ่านตู้ Tiger</span>
       </button>
       <button type="button" class="hub-tile hub-tile-qr" data-process="qr">
         <div class="hub-tile-top">
-          <span class="hub-tile-title">QR ออนไลน์</span>
+          <span class="hub-tile-title">QR ออนไลน์ (บิลทั่วไป)</span>
           <span class="hub-tile-badge" id="hubBadgeQr">—</span>
         </div>
-        <span class="hub-tile-sub">บิลโอน/เช็คจาก Part9 — QR Tiger backoffice</span>
+        <span class="hub-tile-sub">สร้าง QR รับชำระเงินออนไลน์</span>
       </button>
       <button type="button" class="hub-tile hub-tile-cn" data-process="cn">
         <div class="hub-tile-top">
-          <span class="hub-tile-title">CN / คืนเงิน</span>
+          <span class="hub-tile-title">คืนเงิน / CN</span>
           <span class="hub-tile-badge" id="hubBadgeCn">—</span>
         </div>
-        <span class="hub-tile-sub">สร้าง voucher จ่ายคืนเงินสดที่ตู้</span>
+        <span class="hub-tile-sub">คืนเงินลูกค้าผ่านตู้ Tiger</span>
       </button>
       <button type="button" class="hub-tile hub-tile-transfer" data-process="transfer">
         <div class="hub-tile-top">
-          <span class="hub-tile-title">โอนนอกระบบ</span>
+          <span class="hub-tile-title">โอนตรง / แนบสลิป</span>
           <span class="hub-tile-badge" id="hubBadgeTransfer">—</span>
         </div>
-        <span class="hub-tile-sub">โอนเข้าบัญชีโดยตรง (ไม่ผ่านตู้/QR ออนไลน์) — แนบสลิป AI ตรวจยอด</span>
+        <span class="hub-tile-sub">ตรวจสอบหลักฐานการโอน</span>
       </button>
     </div>
   </section>
@@ -1213,8 +1221,8 @@
     <section class="panel bills-panel">
       <div class="mode-bar" id="modeBar" data-process="cash">
         <div>
-          <div class="mode-bar-title" id="modeBarTitle">เงินสดเข้าตู้</div>
-          <div class="mode-bar-sub" id="modeBarSub">ส่งบิลไปตู้ — รอลูกค้าใส่เงิน</div>
+          <div class="mode-bar-title" id="modeBarTitle">เงินสด / โอนบิล VAT ผ่านตู้</div>
+          <div class="mode-bar-sub" id="modeBarSub">รับชำระและยืนยันยอดผ่านตู้ Tiger</div>
         </div>
       </div>
       <h2>
@@ -1301,7 +1309,7 @@
     <section class="panel timeline-panel" id="transferHistoryPanel" hidden>
       <h2>
         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        ประวัติโอนนอกระบบ
+        ประวัติโอนตรง
       </h2>
       <form class="xfer-search" id="xferSearchForm">
         <input id="xferQ" type="search" placeholder="เลขบิล / ยอด / เลขอ้างอิง / ผู้บันทึก" autocomplete="off" spellcheck="false" />
@@ -1323,31 +1331,31 @@
     const PROCESS_MODES = ["cash", "qr", "cn", "transfer"];
     const PROCESS_META = {
       cash: {
-        title: "เงินสดเข้าตู้",
-        sub: "บิล Part9 ที่เลือกเงินสด (CASHAMT) — ส่งเข้าตู้",
-        header: "เงินสด → ตู้ Tiger",
-        billsTitle: "บิลเงินสดจาก Part9",
-        emptyTimeline: "ยังไม่มีรายการชำระ กด「ส่งเงินสด」",
+        title: "เงินสด / โอนบิล VAT ผ่านตู้",
+        sub: "รับชำระและยืนยันยอดผ่านตู้ Tiger",
+        header: "เงินสด / โอนบิล VAT ผ่านตู้",
+        billsTitle: "บิลรับชำระผ่านตู้ Tiger",
+        emptyTimeline: "ยังไม่มีรายการชำระ กด「ส่งเข้าตู้」",
       },
       qr: {
-        title: "QR ออนไลน์",
-        sub: "บิล Part9 โอน/เช็ค (CHKAMT) — QR backoffice",
-        header: "QR ออนไลน์ → Tiger backoffice",
-        billsTitle: "บิลโอน/เช็คจาก Part9",
+        title: "QR ออนไลน์ (บิลทั่วไป)",
+        sub: "สร้าง QR รับชำระเงินออนไลน์",
+        header: "QR ออนไลน์ (บิลทั่วไป)",
+        billsTitle: "บิลทั่วไปสำหรับ QR ออนไลน์",
         emptyTimeline: "ยังไม่มี QR กด「สร้าง QR ออนไลน์」",
       },
       cn: {
-        title: "CN / คืนเงิน",
-        sub: "สร้าง voucher จ่ายคืนเงินสดที่ตู้",
-        header: "CN / คืนเงิน → ตู้ Tiger",
-        billsTitle: "บิล CN / คืนเงิน",
+        title: "คืนเงิน / CN",
+        sub: "คืนเงินลูกค้าผ่านตู้ Tiger",
+        header: "คืนเงิน / CN ผ่านตู้ Tiger",
+        billsTitle: "บิลคืนเงิน / CN",
         emptyTimeline: "ยังไม่มี voucher กด「สร้าง voucher / จ่ายคืน」",
       },
       transfer: {
-        title: "โอนนอกระบบ",
-        sub: "โอนเข้าบัญชีโดยตรง — แนบสลิป ระบบ AI ตรวจยอดกับบิล",
-        header: "โอนนอกระบบ → แนบสลิป",
-        billsTitle: "บิลจาก Part9 (เงินสด / เช็ค)",
+        title: "โอนตรง / แนบสลิป",
+        sub: "ตรวจสอบหลักฐานการโอน",
+        header: "โอนตรง / แนบสลิป",
+        billsTitle: "บิลสำหรับโอนตรง",
         emptyTimeline: "ยังไม่ได้บันทึก กด「แนบสลิปโอน」",
       },
     };
@@ -2150,19 +2158,19 @@
     function crossModeBlockChip(bill) {
       const kind = attemptKind(bill);
       if (kind === "cloud_qr") {
-        return `<span class="mode-block-chip">กำลังชำระ QR ออนไลน์ — เปิดเมนู QR</span>`;
+        return `<span class="mode-block-chip">กำลังชำระ QR ออนไลน์ — เปิดเมนู QR ออนไลน์</span>`;
       }
       if (kind === "cash") {
-        return `<span class="mode-block-chip">กำลังชำระเงินสดที่ตู้ — เปิดเมนูเงินสด</span>`;
+        return `<span class="mode-block-chip">กำลังรับชำระที่ตู้ — เปิดเมนูเงินสด / โอนบิล VAT</span>`;
       }
       if (kind === "qr") {
         return `<span class="mode-block-chip">QR หน้าตู้ (เลิกใช้ในเมนูนี้) — ยกเลิกจากประวัติได้เมื่อเปิดรายการเดิม</span>`;
       }
       if (kind === "voucher") {
-        return `<span class="mode-block-chip">กำลังคืนเงิน CN — เปิดเมนู CN</span>`;
+        return `<span class="mode-block-chip">กำลังคืนเงิน CN — เปิดเมนูคืนเงิน / CN</span>`;
       }
       if (kind === "external_transfer") {
-        return `<span class="mode-block-chip">บันทึกโอนนอกระบบแล้ว — เปิดเมนูโอนนอกระบบ</span>`;
+        return `<span class="mode-block-chip">บันทึกโอนตรงแล้ว — เปิดเมนูโอนตรง</span>`;
       }
       return `<span class="mode-block-chip">รายการอื่นกำลังดำเนินการ</span>`;
     }
@@ -2260,7 +2268,7 @@
       const meta = PROCESS_META[state.processMode];
       if (subtitle) {
         subtitle.textContent = onHub
-          ? "เลือกเมนูการชำระ — เงินสด / QR ออนไลน์ / CN"
+          ? "เลือกเมนูรับชำระ — ตู้ Tiger / QR ออนไลน์ / คืนเงิน / โอนตรง"
           : (meta?.header || "");
       }
       if (!onHub && meta) {
@@ -2597,7 +2605,7 @@
           || actionBlocked(cashLoading) || cashLoading;
         const cashLabel = cashLoading
           ? busyLabel("cash")
-          : `${ICONS.send}<span class="btn-text-full"> ส่งเงินสด</span><span class="btn-text-short"> ส่งเงินสด</span>`;
+          : `${ICONS.send}<span class="btn-text-full"> ส่งเข้าตู้</span><span class="btn-text-short"> ส่งเข้าตู้</span>`;
         const cashBusyAttr = cashLoading ? ` class="btn-send btn-busy" aria-busy="true"` : ` class="btn-send"`;
         if (bill.payment_attempt_active && kind === "cash") {
           return `
@@ -3267,7 +3275,7 @@
       xfer.current = null;
       xfer.busy = false;
       openTransferDialogShell({
-        title: "สลิปโอนนอกระบบ",
+        title: "สลิปโอนตรง",
         bill,
         amount: bill ? bill.amount : null,
       });
@@ -3279,9 +3287,9 @@
         const t = data.external_transfer;
         xfer.current = t;
         document.getElementById("transferDialogTitle").textContent = t.status === "cancelled"
-          ? "สลิปโอนนอกระบบ"
+          ? "สลิปโอนตรง"
           : (t.admin_confirmed || t.admin_confirmed_at) ? "แอดมินตรวจสอบแล้ว"
-          : t.flagged ? "สลิปโอนนอกระบบ — รอตรวจ" : "สลิปโอนนอกระบบ";
+          : t.flagged ? "สลิปโอนตรง — รอตรวจ" : "สลิปโอนตรง";
         document.getElementById("transferDialogBill").textContent = `บิล ${t.pos_bill_number}`;
         document.getElementById("transferDialogAmount").textContent = `฿${formatAmount(t.bill_amount)}`;
         document.getElementById("transferResult").innerHTML = externalTransferCardHtml(t);
@@ -3340,7 +3348,7 @@
         xfer.transferId = t.id;
         xfer.current = t;
         document.getElementById("transferDialogTitle").textContent = t.flagged
-          ? "บันทึกแล้ว — รอตรวจสลิป" : "บันทึกโอนนอกระบบแล้ว";
+          ? "บันทึกแล้ว — รอตรวจสลิป" : "บันทึกโอนตรงแล้ว";
         document.getElementById("transferResult").innerHTML = externalTransferCardHtml(t);
         status.textContent = "";
         xfer.busy = false;
