@@ -1239,11 +1239,15 @@ def search_legacy_bills_payload(
     )
 
 
-def adopt_legacy_bill(pimas_billno: str, *, actor: str) -> dict[str, Any]:
+def adopt_legacy_bill(
+    pimas_billno: str, *, actor: str, vendor_acctno: str = ""
+) -> dict[str, Any]:
     """Import one PARTS9 purchase, claim, or return bill into overlay (selected only)."""
     from src.hq_receive.legacy_adopt import adopt_legacy_pimas
 
-    return adopt_legacy_pimas(pimas_billno, actor=actor)
+    return adopt_legacy_pimas(
+        pimas_billno, actor=actor, vendor_acctno=vendor_acctno
+    )
 
 
 def amend_receipt(

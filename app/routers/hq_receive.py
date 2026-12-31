@@ -140,6 +140,7 @@ class VendorBillnoBody(BaseModel):
 
 class AdoptBody(BaseModel):
     pimas_billno: str = ""
+    vendor_acctno: str = ""
 
 
 class ReturnLineBody(BaseModel):
@@ -1095,7 +1096,11 @@ def api_adopt_legacy(request: Request, body: AdoptBody):
             status_code=403,
         )
     try:
-        return adopt_legacy_bill(body.pimas_billno, actor=_actor(ident))
+        return adopt_legacy_bill(
+            body.pimas_billno,
+            actor=_actor(ident),
+            vendor_acctno=body.vendor_acctno,
+        )
     except Exception as exc:
         return _err(exc)
 

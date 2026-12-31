@@ -211,12 +211,12 @@ def live(monkeypatch):
     monkeypatch.setattr(db, "_table", lambda client, name: FakeCreditNoteTable())
     monkeypatch.setattr(db, "get_receipt", lambda rid: copy.deepcopy(db_v2._MEMORY[rid]))
     # Credit note as it is in PARTS9.
-    monkeypatch.setattr(legacy_adopt, "_fetch_pimas_header", lambda conn, bn: {
+    monkeypatch.setattr(legacy_adopt, "_fetch_pimas_header", lambda conn, bn, acctno="": {
         "BILLNO": bn, "ACCTNO": "7PB", "ACCTNAME": "เดชณรงค์", "BILLTYPE": "2", "BOOKNO": "5", "JOURMODE": "1",
         "BILLDATE": datetime(2025, 12, 24), "BEFORETAX": -5600.0, "TAX": -392.0, "AFTERTAX": -5992.0, "VAT": 7,
         "PO": fix.BILLNO, "REMARKS": "12/01/2569##0275555000306",
     })
-    monkeypatch.setattr(legacy_adopt, "_fetch_pidet_rows", lambda conn, bn: (
+    monkeypatch.setattr(legacy_adopt, "_fetch_pidet_rows", lambda conn, bn, acctno="", billdate=None: (
         [{"line_no": 10, "bcode": fix.BCODE, "qty": -2.0, "cost": 2800.0, "unit_cost": 2800.0, "amount": -5600.0}],
         "คืนเนื่องจาก รั่ว",
     ))
