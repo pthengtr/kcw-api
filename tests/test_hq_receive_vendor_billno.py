@@ -234,7 +234,8 @@ def test_truncated_stamp_rename_is_limited_to_this_bill(memory, monkeypatch, bil
     if known_po_line:
         assert "CONVERT(bigint, ID) IN (55)" in sql
     else:
-        assert "FROM dbo.PIDET d" in sql and params["new_bn"] == "D-O-261200999"
+        assert "FROM dbo.PIDET d" in sql and params["own_bn"] == "D-O-261200999"
+        assert "VENDOR" in sql
 
 
 def test_any_user_may_call_it_without_unlock_rights(monkeypatch):

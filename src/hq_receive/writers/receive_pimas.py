@@ -74,23 +74,42 @@ def friendly_sql_error(exc: BaseException) -> str:
     )
 
 
-def _pimas_by_billno(conn, vendor_doc: str, *, lock: bool = False) -> dict[str, Any] | None:
+def _pimas_by_billno(
+    conn, vendor_doc: str, *, lock: bool = False, acctno: str = ""
+) -> dict[str, Any] | None:
     hint = "WITH (UPDLOCK, HOLDLOCK)" if lock else "WITH (NOLOCK)"
-    row = conn.execute(
+    acct = str(acctno or "").strip()
+    acct_sql = " AND LTRIM(RTRIM(ACCTNO)) = :a" if acct else ""
+    params: dict[str, Any] = {"n": vendor_doc, "bt": BILLTYPE}
+    if acct:
+        params["a"] = acct
+    top = "" if acct else "TOP 1 "
+    result = conn.execute(
         text(
             f"""
-            SELECT TOP 1 LTRIM(RTRIM(BILLNO)) AS BILLNO,
+            SELECT {top}LTRIM(RTRIM(BILLNO)) AS BILLNO,
                    LTRIM(RTRIM(ACCTNO)) AS ACCTNO,
                    AFTERTAX, BILLDATE
             FROM dbo.PIMAS {hint}
             WHERE LTRIM(RTRIM(BILLNO)) = :n
               AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
               AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
+              {acct_sql}
             """
         ),
-        {"n": vendor_doc, "bt": BILLTYPE},
-    ).mappings().first()
-    return dict(row) if row else None
+        params,
+    ).mappings()
+    if not acct:
+        # Post-time duplicate check: any live BILLNO collision still blocks the insert.
+        row = result.first()
+        return dict(row) if row else None
+    found = [dict(r) for r in result.all()]
+    if not found:
+        return None
+    # Same creditor reused the invoice number — do not guess which bill this is.
+    if len(found) > 1:
+        return None
+    return found[0]
 
 
 def _pimas_by_legacy_noteno(
@@ -132,7 +151,7 @@ def find_posted_vendor_receive(
         return None
     engine = writer_engine_for_branch("hq")
     with engine.connect() as conn:
-        taken = _pimas_by_billno(conn, doc, lock=False)
+        taken = _pimas_by_billno(conn, doc, lock=False, acctno=str(acctno or "").strip())
         if taken:
             return {
                 "pimas_billno": str(taken.get("BILLNO") or "").strip(),
@@ -213,6 +232,10 @@ def latest_stock_purchase(conn, bcode: str) -> dict[str, Any] | None:
              AND m.BILLDATE = d.BILLDATE
              AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(m.BILLTYPE, ''))))
                = LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(d.BILLTYPE, ''))))
+             AND (
+                   LTRIM(RTRIM(COALESCE(d.ACCTNO, ''))) = ''
+                OR LTRIM(RTRIM(d.ACCTNO)) = LTRIM(RTRIM(m.ACCTNO))
+             )
             WHERE LTRIM(RTRIM(d.BCODE)) = :bcode
               AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(d.CANCELED, '')))) <> 'Y'
               AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(m.CANCELED, '')))) <> 'Y'
