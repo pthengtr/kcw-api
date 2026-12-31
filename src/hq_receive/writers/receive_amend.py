@@ -43,6 +43,13 @@ total qty per product stay the same — see ``assert_paid_edit_neutral``. Only
 ``PIMAS.LINES`` / ``DISCOUNT`` are written on the header; the voucher, paid flag
 and pay-note stamp are never touched.
 
+A Kacc9 cash stamp (``PAID`` / ``CASHAMT`` / ``CHKAMT``) with no ``VOUCNO2`` is not
+a voucher payment. LINE admin/exec may correct the pay method on that bill when
+the rest of the edit is money-neutral and the bill is not on a pay note. The
+writer then clears the stamp, writes the new ``BOOKNO`` / ``CASHED`` / ``DUEAMT``,
+and leaves the bill unpaid so pay-notes can settle it. A bill with ``VOUCNO2``
+still refuses a pay-method change.
+
 Refused (nothing written): any other edit of a paid bill, pay-noted bill, posted or closed period,
 canceled bill, credit-note bills, or when PARTS9 ``AFTERTAX`` matches neither
 the overlay bill being edited nor the amended totals. When PARTS9 was already
@@ -303,6 +310,26 @@ def pimas_is_paid(row: dict[str, Any]) -> bool:
     )
 
 
+def pimas_voucher_no(row: dict[str, Any]) -> str:
+    return str(row.get("VOUCNO2") or "").strip()
+
+
+def pimas_is_stamp_paid(row: dict[str, Any]) -> bool:
+    """Paid only by a Kacc9 cash stamp — no payment voucher on the bill."""
+    return pimas_is_paid(row) and not pimas_voucher_no(row)
+
+
+def normalize_receive_pay_method(value: Any) -> str:
+    raw = str(value or "credit").strip().lower()
+    return "cash" if raw in {"cash", "ชำระสด", "สด"} else "credit"
+
+
+def pimas_on_pay_note(row: dict[str, Any], *, old_noteno: str) -> bool:
+    """NOTENO is a pay-note stamp when it is set and is not the stored supplier invoice."""
+    current = str(row.get("NOTENO") or "").strip()
+    return bool(current) and current != str(old_noteno or "").strip()
+
+
 def assert_pimas_amendable(
     row: dict[str, Any], *, old_noteno: str, acctno: str, allow_paid: bool = False
 ) -> None:
@@ -369,6 +396,7 @@ def assert_paid_edit_neutral(
     jourmode: str,
     billdate: datetime,
     renames_bill: bool,
+    allow_pay_method: bool = False,
 ) -> None:
     """A paid bill may only change in ways that leave payment, VAT and stock as they are.
 
@@ -395,7 +423,11 @@ def assert_paid_edit_neutral(
         changed.append("เลขที่บิล")
     if differs("doc_type") or _flag(head.get("JOURMODE")) != jourmode:
         changed.append("ประเภทเอกสาร")
-    if str(old_receipt.get("pay_method") or "credit") != str(new_receipt.get("pay_method") or "credit"):
+    if (
+        not allow_pay_method
+        and normalize_receive_pay_method(old_receipt.get("pay_method"))
+        != normalize_receive_pay_method(new_receipt.get("pay_method"))
+    ):
         changed.append("วิธีชำระ")
     if _day(head.get("BILLDATE")) != billdate.date():
         changed.append("วันที่รับ")
@@ -937,6 +969,8 @@ def amend_vendor_receive(
     ``known_jm0``: tax invoices the caller checked and found to cover other bills. Any
     other invoice that may cover this bill stops it from becoming a VAT bill.
     ``allow_paid``: the operator may edit a paid bill, limited to money-neutral changes.
+    A stamp-only paid bill (no ``VOUCNO2``) may also change pay method; the false
+    payment stamp is cleared and the bill is left unpaid.
     """
     plan = plan_amend(old_receipt, new_receipt)
     settings = get_hq_receive_settings()
@@ -1011,6 +1045,7 @@ def amend_vendor_receive(
     vendor_changes: list[dict[str, Any]] = []
     healed_pimas = False
     paid_bill: dict[str, str] | None = None
+    payment_stamp_cleared: dict[str, Any] | None = None
     engine = writer_engine_for_branch("hq")
     try:
         with engine.begin() as conn:
@@ -1041,7 +1076,13 @@ def amend_vendor_receive(
             assert_pimas_amendable(
                 head, old_noteno=old_noteno, acctno=old_acctno, allow_paid=allow_paid
             )
-            if pimas_is_paid(head):
+            pay_method_changed = normalize_receive_pay_method(
+                old_receipt.get("pay_method")
+            ) != normalize_receive_pay_method(new_receipt.get("pay_method"))
+            correct_stamp = (
+                allow_paid and pimas_is_stamp_paid(head) and pay_method_changed
+            )
+            if pimas_is_paid(head) and not correct_stamp:
                 assert_paid_edit_neutral(
                     head,
                     old_receipt,
@@ -1052,12 +1093,41 @@ def amend_vendor_receive(
                     renames_bill=rename_billno,
                 )
                 paid_bill = {
-                    "voucno": str(head.get("VOUCNO2") or "").strip(),
+                    "voucno": pimas_voucher_no(head),
                     "noteno": str(head.get("NOTENO") or "").strip(),
                 }
                 warnings.append(
                     f"บิลนี้ชำระแล้ว{' (' + paid_bill['voucno'] + ')' if paid_bill['voucno'] else ''} "
                     "— แก้เฉพาะรายการ ยอดเงินและการชำระไม่เปลี่ยน"
+                )
+            elif correct_stamp:
+                if pimas_on_pay_note(head, old_noteno=old_noteno):
+                    note = str(head.get("NOTENO") or "").strip()
+                    raise HqReceiveError(
+                        "payable_noted",
+                        f"บิลนี้ถูกผูกกับใบวางบิล/ใบชำระ ({note}) แล้ว — "
+                        "แก้ไขไม่ได้ (ยกเลิกใบวางบิลก่อน)",
+                    )
+                assert_paid_edit_neutral(
+                    head,
+                    old_receipt,
+                    new_receipt,
+                    plan,
+                    jourmode=jourmode,
+                    billdate=billdate,
+                    renames_bill=rename_billno,
+                    allow_pay_method=True,
+                )
+                payment_stamp_cleared = {
+                    "paid": _flag(head.get("PAID")),
+                    "cashamt": _num(head.get("CASHAMT")),
+                    "chkamt": _num(head.get("CHKAMT")),
+                    "from": normalize_receive_pay_method(old_receipt.get("pay_method")),
+                    "to": normalize_receive_pay_method(new_receipt.get("pay_method")),
+                }
+                warnings.append(
+                    "แก้วิธีชำระแล้ว — ล้างสถานะชำระที่คีย์ไว้โดยยังไม่มีใบสำคัญจ่าย "
+                    "บิลกลับเป็นยังไม่ชำระ ถ้าจ่ายเงินไปแล้วจริงให้แจ้งฝ่ายบัญชี"
                 )
             new_acctname = clean_text(
                 new_receipt.get("vendor_name") or old_receipt.get("vendor_name") or new_acctno,
@@ -1282,6 +1352,25 @@ def amend_vendor_receive(
                     "pimas_update_failed",
                     f"แก้ไขหัวบิล {effective_billno} ในระบบเก่าไม่สำเร็จ",
                 )
+            if payment_stamp_cleared is not None:
+                cleared = conn.execute(
+                    text(
+                        """
+                        UPDATE dbo.PIMAS
+                        SET PAID = 'N', PAYSTAT = '', CASHAMT = 0, CHKAMT = 0,
+                            VOUCNO2 = '', VOUCDATE2 = NULL
+                        WHERE LTRIM(RTRIM(BILLNO)) = :bn
+                          AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
+                          AND ISNULL(LTRIM(RTRIM(COALESCE(VOUCNO2,''))), '') = ''
+                        """
+                    ),
+                    {"bn": effective_billno, "bt": BILLTYPE},
+                )
+                if cleared.rowcount != 1:
+                    raise HqReceiveError(
+                        "pimas_update_failed",
+                        f"ล้างสถานะชำระของบิล {effective_billno} ไม่สำเร็จ — บิลอาจถูกออกใบสำคัญจ่ายแล้ว",
+                    )
 
             # ---- PIDET rows by LINE (update / insert / soft-cancel surplus) ----
             by_line = {int(r["LINE"]): r for r in rows}
@@ -1600,6 +1689,7 @@ def amend_vendor_receive(
         "cost_changes": applied_cost or plan["cost_changes"],
         "cost_applied": applied_cost,
         "paid_bill": paid_bill,
+        "payment_stamp_cleared": payment_stamp_cleared,
         "po_changes": plan["po_changes"],
         "vendor_changes": vendor_changes,
         "warnings": warnings,

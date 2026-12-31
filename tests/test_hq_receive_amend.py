@@ -2211,3 +2211,165 @@ def test_router_passes_the_savers_paid_right(monkeypatch):
     monkeypatch.setattr(router, "amend_receipt", lambda rid, body, **kw: seen.update(kw) or {})
     router.api_amend(None, "r1", router.AmendBody())
     assert seen == {"actor": "x", "allow_paid": True}
+
+
+# ------------------------------------------- stamp-only paid bill: correct pay method
+
+
+def _stamp_paid_bill(memory, *, pay_method="cash", **conn_over):
+    """Kacc9 cash stamp: PAID/CASHAMT set, no voucher. Example: 7NSTG IV 69120113."""
+    payload = _payload(pay_method=pay_method, vendor_billno="IV 69120113")
+    rid = service.create_draft(payload, actor="t")["receipt_id"]
+    memory.mark_confirmed(
+        rid, kcw_billno="KBN691201302", pimas_billno="IV 69120113", actor="t", dry_run=False
+    )
+    old = db_v2.unlock_receipt(rid, actor="t", reason="แก้การชำระ")
+    plan = plan_receive(old)
+    over = {
+        "BILLNO": "IV 69120113",
+        "BILLDATE": datetime(2026, 12, 1),
+        "JOURMODE": "1",
+        "BEFORETAX": plan["beforetax"],
+        "TAX": plan["tax"],
+        "AFTERTAX": plan["aftertax"],
+        "PAID": "Y",
+        "VOUCNO2": "",
+        "CASHAMT": plan["aftertax"],
+        "CHKAMT": 0,
+        "NOTENO": "",
+        **conn_over,
+    }
+    return old, _conn_for(old, **over)
+
+
+def test_admin_corrects_a_cash_stamp_to_credit(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old, conn = _stamp_paid_bill(memory)
+    _wire_writer(monkeypatch, conn)
+    out = service.amend_receipt(
+        old["receipt_id"],
+        _edit_payload(old, pay_method="credit", reason="คีย์ชำระสดผิด"),
+        actor="Cartoon",
+        allow_paid=True,
+    )
+    assert out["dry_run"] is False
+    ((_, header),) = conn.sql("SET JOURMODE = :jourmode, JOURDATE = :billdate, BILLDATE = :billdate, BOOKNO")
+    assert header["bookno"] == receive_amend.BOOKNO_CREDIT
+    assert header["cashed"] == "N"
+    assert header["dueamt"] == pytest.approx(float(old["net"]))
+    ((_, cleared),) = conn.sql("SET PAID = 'N'")
+    assert cleared["bn"] == "IV 69120113"
+    assert memory.get_receipt(old["receipt_id"])["pay_method"] == "credit"
+    assert any("ล้างสถานะชำระ" in w for w in out["warnings"])
+    (audit,) = db_v2.list_amendments(old["receipt_id"])
+    assert audit["parts9"]["paid_bill"] is None
+    assert audit["parts9"]["payment_stamp_cleared"]["from"] == "cash"
+    assert audit["parts9"]["payment_stamp_cleared"]["to"] == "credit"
+    assert audit["parts9"]["payment_stamp_cleared"]["cashamt"] == pytest.approx(float(old["net"]))
+
+
+def test_admin_corrects_a_cheque_stamp_to_cash_shape(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old, conn = _stamp_paid_bill(memory, pay_method="credit", CASHAMT=0, CHKAMT=267.5, PAID="Y")
+    _wire_writer(monkeypatch, conn)
+    service.amend_receipt(
+        old["receipt_id"],
+        _edit_payload(old, pay_method="cash", reason="คีย์ลงบัญชีผิด"),
+        actor="Cartoon",
+        allow_paid=True,
+    )
+    ((_, header),) = conn.sql("SET JOURMODE = :jourmode, JOURDATE = :billdate, BILLDATE = :billdate, BOOKNO")
+    assert header["bookno"] == receive_amend.BOOKNO_CASH
+    assert header["cashed"] == "Y" and header["dueamt"] == 0
+    assert conn.sql("SET PAID = 'N'")
+
+
+def test_staff_cannot_correct_a_cash_stamp(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old, conn = _stamp_paid_bill(memory)
+    _wire_writer(monkeypatch, conn)
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(
+            old["receipt_id"],
+            _edit_payload(old, pay_method="credit", reason="คีย์ชำระสดผิด"),
+            actor="staff",
+        )
+    assert e.value.code == "payable_paid"
+    assert not conn.sql("UPDATE dbo.")
+
+
+def test_stamp_correction_still_refuses_a_money_change(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old, conn = _stamp_paid_bill(memory)
+    _wire_writer(monkeypatch, conn)
+    payload = _edit_payload(old, pay_method="credit", reason="คีย์ชำระสดผิด")
+    payload["lines"][0]["line_total"] = 200
+    payload["bill_net"] = None
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(old["receipt_id"], payload, actor="Cartoon", allow_paid=True)
+    assert e.value.code == "paid_edit_not_neutral" and "ยอดสุทธิ" in e.value.message
+    assert not conn.sql("UPDATE dbo.")
+
+
+def test_stamp_correction_refuses_a_pay_note(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old, conn = _stamp_paid_bill(memory, NOTENO="PN-77")
+    _wire_writer(monkeypatch, conn)
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(
+            old["receipt_id"],
+            _edit_payload(old, pay_method="credit", reason="คีย์ชำระสดผิด"),
+            actor="Cartoon",
+            allow_paid=True,
+        )
+    assert e.value.code == "payable_noted"
+    assert not conn.sql("UPDATE dbo.")
+
+
+def test_stamp_paid_line_edit_keeps_the_stamp_when_pay_method_stays(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old, conn = _stamp_paid_bill(memory)
+    _wire_writer(monkeypatch, conn)
+    service.amend_receipt(
+        old["receipt_id"],
+        _edit_payload(old, pay_method="cash", reason="แก้หมายเหตุ", notes="ตรวจแล้ว"),
+        actor="Cartoon",
+        allow_paid=True,
+    )
+    ((sql, _),) = conn.sql("UPDATE dbo.PIMAS")
+    assert sql.startswith("UPDATE dbo.PIMAS SET LINES = :lines, DISCOUNT = :discount WHERE")
+    assert not conn.sql("SET PAID = 'N'")
+
+
+def test_voucher_paid_bill_still_refuses_a_pay_method_change(memory, monkeypatch):
+    _enabled(monkeypatch)
+    old, conn = _stamp_paid_bill(memory, VOUCNO2="P6912-004", CASHAMT=0, PAID="Y")
+    _wire_writer(monkeypatch, conn)
+    with pytest.raises(HqReceiveError) as e:
+        service.amend_receipt(
+            old["receipt_id"],
+            _edit_payload(old, pay_method="credit", reason="คีย์ชำระสดผิด"),
+            actor="Cartoon",
+            allow_paid=True,
+        )
+    assert e.value.code == "paid_edit_not_neutral" and "วิธีชำระ" in e.value.message
+    assert not conn.sql("UPDATE dbo.")
+
+
+def test_unpaid_cash_bill_can_change_pay_method_without_the_paid_right(memory, monkeypatch):
+    _enabled(monkeypatch)
+    payload = _payload(pay_method="cash")
+    rid = service.create_draft(payload, actor="t")["receipt_id"]
+    memory.mark_confirmed(rid, kcw_billno=BILLNO, pimas_billno=BILLNO, actor="t", dry_run=False)
+    old = db_v2.unlock_receipt(rid, actor="t", reason="แก้การชำระ")
+    conn = _conn_for(old)
+    _wire_writer(monkeypatch, conn)
+    service.amend_receipt(
+        old["receipt_id"],
+        _edit_payload(old, pay_method="credit", reason="คีย์ชำระสดผิด"),
+        actor="staff",
+    )
+    ((_, header),) = conn.sql("SET JOURMODE = :jourmode, JOURDATE = :billdate, BILLDATE = :billdate, BOOKNO")
+    assert header["bookno"] == receive_amend.BOOKNO_CREDIT and header["cashed"] == "N"
+    assert not conn.sql("SET PAID = 'N'")
+    assert memory.get_receipt(old["receipt_id"])["pay_method"] == "credit"
