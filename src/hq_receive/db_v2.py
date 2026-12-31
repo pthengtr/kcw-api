@@ -394,16 +394,18 @@ def list_vendor_po_groups() -> dict[str, str]:
         return dict(_MEMORY_VENDOR_PO_GROUPS)
 
 
-def po_vendor_pool(acctno: str) -> list[str]:
+def po_vendor_pool(acctno: str, groups: dict[str, str] | None = None) -> list[str]:
     """Vendors whose open ICLOW/PO may be pulled when billing ``acctno``.
 
     Always includes ``acctno`` itself. Siblings come only from explicit
     ``hq_receive.vendor_po_groups`` rows sharing the same ``group_key``.
+    Pass ``groups`` to reuse one lookup while indexing many overlay bills.
     """
     key = (acctno or "").strip().upper()
     if not key:
         return []
-    groups = list_vendor_po_groups()
+    if groups is None:
+        groups = list_vendor_po_groups()
     group = groups.get(key)
     if not group:
         return [key]

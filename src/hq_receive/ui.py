@@ -3248,7 +3248,7 @@ async function loadLegacyBills({page} = {}){
       }
       if(!window.confirm(msg)) return;
       try{
-        const res = await api('/legacy-bills/adopt', {method:'POST', body: JSON.stringify({pimas_billno: b.pimas_billno})});
+        const res = await api('/legacy-bills/adopt', {method:'POST', body: JSON.stringify({pimas_billno: b.pimas_billno, vendor_acctno: b.vendor_acctno || ''})});
         if(res.kind === 'claim'){
           showBanner('นำเข้าบิลเคลมแล้ว · ' + (res.wn_billno || bn) + ' · ดูที่รอจัดการ → เคลมสินค้า');
         }else if(res.kind === 'return'){

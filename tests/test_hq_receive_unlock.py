@@ -299,7 +299,12 @@ def test_search_legacy_skips_overlaid_newest_window(monkeypatch):
             sql_s = str(statement)
             if "CREATE TABLE" in sql_s.upper() or "DROP TABLE" in sql_s.upper():
                 return SimpleNamespace(rowcount=0)
-            visible = [r for r in rows if str(r["BILLNO"]).upper() not in overlaid]
+            visible = [
+                r
+                for r in rows
+                if ("V1", str(r["BILLNO"]).upper())
+                not in {("V1", bn) for bn in overlaid}
+            ]
             if "COUNT(*)" in sql_s.replace(" ", "").upper() or "COUNT(*)" in sql_s.upper():
                 return SimpleNamespace(scalar=lambda: len(visible))
             off = int((params or {}).get("off") or 0)
@@ -314,7 +319,11 @@ def test_search_legacy_skips_overlaid_newest_window(monkeypatch):
         def __exit__(self, *a):
             return False
 
-    monkeypatch.setattr(legacy_adopt, "_overlay_pimas_keys", lambda: overlaid)
+    monkeypatch.setattr(
+        legacy_adopt,
+        "_overlay_adopted_vendor_keys",
+        lambda **k: {("V1", bn) for bn in overlaid},
+    )
     monkeypatch.setattr(
         legacy_adopt,
         "writer_engine_for_branch",
@@ -448,18 +457,21 @@ def test_search_keeps_siblings_sharing_pay_note_noteno(monkeypatch):
             sql_s = str(statement)
             if "CREATE TABLE" in sql_s.upper() or "DROP TABLE" in sql_s.upper():
                 return SimpleNamespace(rowcount=0)
-            # Mirror SQL: hide when BILLNO in overlay; NOTENO match only for BN*.
+            # Mirror SQL: hide when this creditor's BILLNO is already imported.
+            # Shared pay-note NOTENO must not hide a sibling invoice.
             visible = []
             for r in rows:
                 bn = str(r["BILLNO"]).upper()
+                acct = str(r.get("ACCTNO") or "").strip().upper()
                 note = str(r.get("NOTENO") or "").strip().upper()
-                if bn in overlaid:
+                if (acct, bn) in overlaid or bn in overlaid:
                     continue
-                if bn.startswith("BN") and note and note in overlaid:
+                if bn.startswith("BN") and note and ((acct, note) in overlaid or note in overlaid):
                     continue
                 visible.append(r)
             if "NOT EXISTS" in sql_s.upper():
                 assert "LIKE 'BN%'" in sql_s
+                assert "ov_acctno" in sql_s
             if "COUNT(*)" in sql_s.replace(" ", "").upper() or "COUNT(*)" in sql_s.upper():
                 return SimpleNamespace(scalar=lambda: len(visible))
             off = int((params or {}).get("off") or 0)
@@ -473,7 +485,15 @@ def test_search_keeps_siblings_sharing_pay_note_noteno(monkeypatch):
         def __exit__(self, *a):
             return False
 
-    monkeypatch.setattr(legacy_adopt, "_overlay_pimas_keys", lambda: overlaid)
+    monkeypatch.setattr(
+        legacy_adopt,
+        "_overlay_adopted_vendor_keys",
+        lambda **k: {
+            (acct, bn)
+            for bn in overlaid
+            for acct in ("7KTC", "7CMT", "CRRK", "7STATE")
+        },
+    )
     monkeypatch.setattr(
         legacy_adopt,
         "writer_engine_for_branch",
@@ -536,7 +556,11 @@ def test_adopt_maps_pimas_pidet(memory, monkeypatch):
                 stamped.append(params)
                 return SimpleNamespace(rowcount=1)
             if "FROM dbo.PIMAS" in sql:
-                return SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: header))
+                return SimpleNamespace(
+                    mappings=lambda: SimpleNamespace(
+                        first=lambda: header, all=lambda: [header]
+                    )
+                )
             if "FROM dbo.PIDET" in sql:
                 return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: lines))
             raise AssertionError(sql)
@@ -559,7 +583,10 @@ def test_adopt_maps_pimas_pidet(memory, monkeypatch):
         lambda branch: _Engine(),
     )
     monkeypatch.setattr("src.hq_receive.legacy_adopt._overlay_pimas_keys", lambda: set())
-    monkeypatch.setattr("src.hq_receive.legacy_adopt._find_overlay_by_pimas", lambda bn: None)
+    monkeypatch.setattr(
+        "src.hq_receive.legacy_adopt._find_overlay_by_pimas",
+        lambda bn, acctno="": None,
+    )
     monkeypatch.setattr("src.hq_receive.legacy_adopt._find_overlay_by_kcw", lambda bn: None)
     monkeypatch.setattr(db_v2, "max_kcw_bn_seq", lambda prefix: 0)
 
@@ -650,7 +677,9 @@ def test_adopt_siblings_sharing_pay_note_noteno(memory, monkeypatch):
             if "FROM dbo.PIMAS" in sql:
                 bn = str(params.get("bn") or current["bn"])
                 return SimpleNamespace(
-                    mappings=lambda: SimpleNamespace(first=lambda: headers[bn])
+                    mappings=lambda: SimpleNamespace(
+                        first=lambda: headers[bn], all=lambda: [headers[bn]]
+                    )
                 )
             if "FROM dbo.PIDET" in sql:
                 return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: lines))
@@ -749,7 +778,11 @@ def test_adopt_reuses_kbn_from_remarks(memory, monkeypatch):
                 stamped.append(params)
                 return SimpleNamespace(rowcount=1)
             if "FROM dbo.PIMAS" in sql:
-                return SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: header))
+                return SimpleNamespace(
+                    mappings=lambda: SimpleNamespace(
+                        first=lambda: header, all=lambda: [header]
+                    )
+                )
             if "FROM dbo.PIDET" in sql:
                 return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: lines))
             raise AssertionError(sql)
@@ -771,7 +804,10 @@ def test_adopt_reuses_kbn_from_remarks(memory, monkeypatch):
         "src.hq_receive.legacy_adopt.writer_engine_for_branch",
         lambda branch: _Engine(),
     )
-    monkeypatch.setattr("src.hq_receive.legacy_adopt._find_overlay_by_pimas", lambda bn: None)
+    monkeypatch.setattr(
+        "src.hq_receive.legacy_adopt._find_overlay_by_pimas",
+        lambda bn, acctno="": None,
+    )
     monkeypatch.setattr("src.hq_receive.legacy_adopt._find_overlay_by_kcw", lambda bn: None)
 
     out = adopt_legacy_pimas("V69120998", actor="admin")
@@ -876,7 +912,11 @@ def test_adopt_refuses_when_vendor_bill_already_confirmed(memory, monkeypatch):
         def execute(self, *a, **k):
             sql = str(a[0]) if a else ""
             if "FROM dbo.PIMAS" in sql:
-                return SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: header))
+                return SimpleNamespace(
+                    mappings=lambda: SimpleNamespace(
+                        first=lambda: header, all=lambda: [header]
+                    )
+                )
             if "FROM dbo.PIDET" in sql:
                 return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: lines))
             raise AssertionError(sql)
@@ -943,7 +983,11 @@ def _engine_with_header_lines(header: dict, lines: list[dict], stamped: list | N
                 stamped.append(params)
                 return SimpleNamespace(rowcount=1)
             if "FROM dbo.PIMAS" in sql:
-                return SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: header))
+                return SimpleNamespace(
+                    mappings=lambda: SimpleNamespace(
+                        first=lambda: header, all=lambda: [header]
+                    )
+                )
             if "FROM dbo.PIDET" in sql:
                 return SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: lines))
             raise AssertionError(sql)

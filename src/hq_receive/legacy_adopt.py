@@ -97,6 +97,33 @@ def resolve_search_kind(q: str = "", kind: str | None = None) -> str:
     return "purchase"
 
 
+def _acct_key(value: Any) -> str:
+    return str(value or "").strip().upper()
+
+
+def _bill_key(value: Any) -> str:
+    return str(value or "").strip().upper()
+
+
+def _vendor_pool(acctno: str, groups: dict[str, str] | None = None) -> list[str]:
+    """Exact creditor plus explicit VAT-pair siblings (KCY/7KCY), never a bare leading 7."""
+    key = _acct_key(acctno)
+    if not key:
+        return []
+    pool = [_acct_key(a) for a in db_v2.po_vendor_pool(key, groups)]
+    return [a for a in pool if a] or [key]
+
+
+def _same_vendor(left: Any, right: Any) -> bool:
+    a = _acct_key(left)
+    b = _acct_key(right)
+    if not a or not b:
+        return a == b
+    if a == b:
+        return True
+    return a in _vendor_pool(b) or b in _vendor_pool(a)
+
+
 def _add_overlay_purchase_keys(keys: set[str], row: dict[str, Any]) -> None:
     """Collect PARTS9 BILLNO + vendor invoice keys for one live overlay receipt.
 
@@ -112,6 +139,26 @@ def _add_overlay_purchase_keys(keys: set[str], row: dict[str, Any]) -> None:
         bn = str(row.get(field) or "").strip()
         if bn:
             keys.add(bn.upper())
+
+
+def _add_overlay_vendor_bill_keys(
+    keys: set[tuple[str, str]],
+    row: dict[str, Any],
+    *,
+    fields: tuple[str, ...],
+    groups: dict[str, str] | None = None,
+) -> None:
+    """Index overlay bill keys under the receipt creditor and its VAT-pair accounts."""
+    if str(row.get("status") or "") == "canceled":
+        return
+    acct = _acct_key(row.get("vendor_acctno"))
+    members = _vendor_pool(acct, groups) if acct else [""]
+    for field in fields:
+        bn = _bill_key(row.get(field))
+        if not bn:
+            continue
+        for member in members:
+            keys.add((member, bn))
 
 
 def _overlay_pimas_keys() -> set[str]:
@@ -134,7 +181,7 @@ def _overlay_pimas_keys() -> set[str]:
                 db._table(client, "receipts")  # noqa: SLF001
                 # Include vendor_billno / kcw_billno so renamed PARTS9 BILLNOs
                 # still match overlay after legacy BN* posts.
-                .select("pimas_billno,vendor_billno,kcw_billno,status")
+                .select("vendor_acctno,pimas_billno,vendor_billno,kcw_billno,status")
                 .range(start, start + page - 1)
                 .execute()
             )
@@ -142,6 +189,39 @@ def _overlay_pimas_keys() -> set[str]:
                 break
             for r in rows:
                 _add_overlay_purchase_keys(keys, r)
+            if len(rows) < page:
+                break
+            start += page
+    except Exception:
+        pass
+    return keys
+
+
+def _overlay_purchase_vendor_keys() -> set[tuple[str, str]]:
+    """(creditor, bill) keys already on overlay purchases, including VAT-pair accounts."""
+    keys: set[tuple[str, str]] = set()
+    fields = ("pimas_billno", "vendor_billno", "kcw_billno")
+    groups = db_v2.list_vendor_po_groups()
+    for store in (db_v2._MEMORY, db._MEMORY):  # noqa: SLF001
+        for row in store.values():
+            _add_overlay_vendor_bill_keys(keys, row, fields=fields, groups=groups)
+    if db._use_memory():  # noqa: SLF001
+        return keys
+    try:
+        client = db.get_hq_receive_supabase_client()
+        start = 0
+        page = 1000
+        while True:
+            rows = db._rows(  # noqa: SLF001
+                db._table(client, "receipts")  # noqa: SLF001
+                .select("vendor_acctno,pimas_billno,vendor_billno,kcw_billno,status")
+                .range(start, start + page - 1)
+                .execute()
+            )
+            if not rows:
+                break
+            for r in rows:
+                _add_overlay_vendor_bill_keys(keys, r, fields=fields, groups=groups)
             if len(rows) < page:
                 break
             start += page
@@ -183,6 +263,36 @@ def _overlay_claim_wn_keys() -> set[str]:
     return keys
 
 
+def _overlay_claim_vendor_keys() -> set[tuple[str, str]]:
+    keys: set[tuple[str, str]] = set()
+    groups = db_v2.list_vendor_po_groups()
+    for row in db._MEMORY_CLAIMS.values():  # noqa: SLF001
+        _add_overlay_vendor_bill_keys(keys, row, fields=("wn_billno",), groups=groups)
+    if db._use_memory():  # noqa: SLF001
+        return keys
+    try:
+        client = db.get_hq_receive_supabase_client()
+        start = 0
+        page = 1000
+        while True:
+            rows = db._rows(  # noqa: SLF001
+                db._table(client, "claims")  # noqa: SLF001
+                .select("vendor_acctno,wn_billno,status")
+                .range(start, start + page - 1)
+                .execute()
+            )
+            if not rows:
+                break
+            for r in rows:
+                _add_overlay_vendor_bill_keys(keys, r, fields=("wn_billno",), groups=groups)
+            if len(rows) < page:
+                break
+            start += page
+    except Exception:
+        pass
+    return keys
+
+
 def _overlay_cn_keys() -> set[str]:
     keys: set[str] = set()
     for row in db._MEMORY_CREDIT_NOTES.values():  # noqa: SLF001
@@ -216,6 +326,36 @@ def _overlay_cn_keys() -> set[str]:
     return keys
 
 
+def _overlay_cn_vendor_keys() -> set[tuple[str, str]]:
+    keys: set[tuple[str, str]] = set()
+    groups = db_v2.list_vendor_po_groups()
+    for row in db._MEMORY_CREDIT_NOTES.values():  # noqa: SLF001
+        _add_overlay_vendor_bill_keys(keys, row, fields=("cn_billno",), groups=groups)
+    if db._use_memory():  # noqa: SLF001
+        return keys
+    try:
+        client = db.get_hq_receive_supabase_client()
+        start = 0
+        page = 1000
+        while True:
+            rows = db._rows(  # noqa: SLF001
+                db._table(client, "credit_notes")  # noqa: SLF001
+                .select("vendor_acctno,cn_billno,status")
+                .range(start, start + page - 1)
+                .execute()
+            )
+            if not rows:
+                break
+            for r in rows:
+                _add_overlay_vendor_bill_keys(keys, r, fields=("cn_billno",), groups=groups)
+            if len(rows) < page:
+                break
+            start += page
+    except Exception:
+        pass
+    return keys
+
+
 def _overlay_adopted_keys(*, kind: str) -> set[str]:
     """BILLNOs already imported for the search kind (prevents duplicate listing)."""
     if kind == "purchase":
@@ -226,6 +366,21 @@ def _overlay_adopted_keys(*, kind: str) -> set[str]:
         return _overlay_cn_keys()
     # all
     return _overlay_pimas_keys() | _overlay_claim_wn_keys() | _overlay_cn_keys()
+
+
+def _overlay_adopted_vendor_keys(*, kind: str) -> set[tuple[str, str]]:
+    """Creditor + bill keys already imported. Same BILLNO on another creditor stays visible."""
+    if kind == "purchase":
+        return _overlay_purchase_vendor_keys()
+    if kind == "claim":
+        return _overlay_claim_vendor_keys()
+    if kind == "return":
+        return _overlay_cn_vendor_keys()
+    return (
+        _overlay_purchase_vendor_keys()
+        | _overlay_claim_vendor_keys()
+        | _overlay_cn_vendor_keys()
+    )
 
 
 def _billtype_clause(kind: str, params: dict[str, Any]) -> str:
@@ -335,7 +490,7 @@ def search_legacy_pimas(
     page = max(1, int(page or 1))
     size = max(1, min(int(page_size if limit is None else limit or 30), 50))
     offset = (page - 1) * size
-    overlaid = _overlay_adopted_keys(kind=resolved)
+    overlaid = _overlay_adopted_vendor_keys(kind=resolved)
     engine = writer_engine_for_branch("hq")
     params: dict[str, Any] = {"off": offset, "lim": size}
     clauses = [
@@ -358,18 +513,20 @@ def search_legacy_pimas(
     # Column must not be named billno — SQL Server resolves unqualified BILLNO to the
     # inner column (case-insensitive) and NOT EXISTS would match every outer row.
     if overlaid:
-        # Exclude by current PARTS9 BILLNO (invoice or BN*). Only treat NOTENO as
-        # a vendor-invoice key on legacy BN* rows — shared pay-note NOTENO must
-        # not hide sibling bills that use the same ใบวางบิล.
+        # Exclude by creditor + current PARTS9 BILLNO. The same invoice number on
+        # another creditor is a different bill. Only treat NOTENO as a vendor-invoice
+        # key on legacy BN* rows — shared pay-note NOTENO must not hide siblings.
         where = (
             f"{where} AND NOT EXISTS ("
             f"SELECT 1 FROM {_OVERLAY_TMP} AS o "
-            "WHERE o.ov_billno = UPPER(LTRIM(RTRIM(BILLNO))) "
+            "WHERE o.ov_acctno = UPPER(LTRIM(RTRIM(COALESCE(ACCTNO,'')))) "
+            "AND ("
+            "o.ov_billno = UPPER(LTRIM(RTRIM(BILLNO))) "
             "OR ("
             "UPPER(LTRIM(RTRIM(BILLNO))) LIKE 'BN%' "
             "AND LTRIM(RTRIM(COALESCE(NOTENO,''))) <> '' "
             "AND o.ov_billno = UPPER(LTRIM(RTRIM(NOTENO)))"
-            "))"
+            ")))"
         )
     cols = """
                LTRIM(RTRIM(BILLNO)) AS BILLNO,
@@ -410,8 +567,10 @@ def search_legacy_pimas(
             conn.execute(drop_tmp)
             conn.execute(
                 text(
-                    f"CREATE TABLE {_OVERLAY_TMP} "
-                    "(ov_billno nvarchar(40) NOT NULL PRIMARY KEY)"
+                    f"CREATE TABLE {_OVERLAY_TMP} ("
+                    "ov_acctno nvarchar(20) NOT NULL, "
+                    "ov_billno nvarchar(40) NOT NULL, "
+                    "PRIMARY KEY (ov_acctno, ov_billno))"
                 )
             )
             raw_conn = conn.connection.driver_connection
@@ -419,8 +578,8 @@ def search_legacy_pimas(
             try:
                 cursor.fast_executemany = True
                 cursor.executemany(
-                    f"INSERT INTO {_OVERLAY_TMP} (ov_billno) VALUES (?)",
-                    [(k,) for k in sorted(overlaid)],
+                    f"INSERT INTO {_OVERLAY_TMP} (ov_acctno, ov_billno) VALUES (?, ?)",
+                    [(acct, bn) for acct, bn in sorted(overlaid)],
                 )
             finally:
                 cursor.close()
@@ -439,11 +598,20 @@ def search_legacy_pimas(
     }
 
 
-def _fetch_pimas_header(conn, billno: str) -> dict[str, Any]:
-    row = conn.execute(
+def _fetch_pimas_header(conn, billno: str, acctno: str = "") -> dict[str, Any]:
+    """Load one PARTS9 header. BILLNO alone is not unique across creditors."""
+    bn = str(billno or "").strip()
+    acct = str(acctno or "").strip()
+    params: dict[str, Any] = {"bn": bn}
+    acct_sql = ""
+    if acct:
+        acct_sql = " AND LTRIM(RTRIM(ACCTNO)) = :acct"
+        params["acct"] = acct
+    rows = conn.execute(
         text(
-            """
-            SELECT TOP 1
+            f"""
+            SELECT
+                   LTRIM(RTRIM(CONVERT(nvarchar(40), ID))) AS ID,
                    LTRIM(RTRIM(BILLNO)) AS BILLNO,
                    LTRIM(RTRIM(ACCTNO)) AS ACCTNO,
                    LTRIM(RTRIM(COALESCE(ACCTNAME,''))) AS ACCTNAME,
@@ -460,15 +628,27 @@ def _fetch_pimas_header(conn, billno: str) -> dict[str, Any]:
                    LTRIM(RTRIM(COALESCE(REMARKS,''))) AS REMARKS
             FROM dbo.PIMAS WITH (NOLOCK)
             WHERE LTRIM(RTRIM(BILLNO)) = :bn
+            {acct_sql}
             """
         ),
-        {"bn": billno},
-    ).mappings().first()
-    if not row:
-        raise HqReceiveError("pimas_missing", f"ไม่พบบิล {billno} ในระบบเก่า")
-    if str(row.get("CANCELED") or "").strip().upper() == "Y":
-        raise HqReceiveError("pimas_canceled", f"บิล {billno} ถูกยกเลิกในระบบเก่าแล้ว")
-    return dict(row)
+        params,
+    ).mappings().all()
+    live = [dict(r) for r in rows if str(r.get("CANCELED") or "").strip().upper() != "Y"]
+    if not rows:
+        label = f"{acct} {bn}".strip()
+        raise HqReceiveError("pimas_missing", f"ไม่พบบิล {label} ในระบบเก่า")
+    if not live:
+        raise HqReceiveError("pimas_canceled", f"บิล {bn} ถูกยกเลิกในระบบเก่าแล้ว")
+    if len(live) > 1:
+        vendors = ", ".join(
+            sorted({str(r.get("ACCTNO") or "").strip() or "?" for r in live})
+        )
+        raise HqReceiveError(
+            "ambiguous_billno",
+            f"เลขบิล {bn} มีหลายเจ้าหนี้ในระบบเก่า ({vendors}) — ระบุเจ้าหนี้ก่อนนำเข้า",
+            extra={"pimas_billno": bn, "vendors": vendors},
+        )
+    return live[0]
 
 
 def _find_overlay_by_kcw(kcw_billno: str) -> dict[str, Any] | None:
@@ -516,19 +696,28 @@ def _find_overlay_by_kcw(kcw_billno: str) -> dict[str, Any] | None:
     return None
 
 
-def _stamp_pimas_remarks(conn, *, billno: str, kcw_billno: str, receive_date: object) -> None:
+def _stamp_pimas_remarks(
+    conn, *, billno: str, acctno: str, kcw_billno: str, receive_date: object
+) -> None:
     remarks = format_pimas_remarks(kcw_billno, receive_date)
+    acct = str(acctno or "").strip()
+    if not acct:
+        raise HqReceiveError(
+            "pimas_remarks_failed",
+            f"อัปเดต REMARKS ของบิล {billno} ในระบบเก่าไม่สำเร็จ",
+        )
     updated = conn.execute(
         text(
             """
             UPDATE dbo.PIMAS
             SET REMARKS = :remarks
             WHERE LTRIM(RTRIM(BILLNO)) = :bn
+              AND LTRIM(RTRIM(ACCTNO)) = :acct
               AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE,'')))) = :bt
               AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) <> 'Y'
             """
         ),
-        {"remarks": remarks, "bn": billno, "bt": BILLTYPE_PURCHASE},
+        {"remarks": remarks, "bn": billno, "acct": acct, "bt": BILLTYPE_PURCHASE},
     )
     if updated.rowcount != 1:
         raise HqReceiveError(
@@ -537,11 +726,40 @@ def _stamp_pimas_remarks(conn, *, billno: str, kcw_billno: str, receive_date: ob
         )
 
 
-def _fetch_pidet_rows(conn, billno: str) -> tuple[list[dict[str, Any]], str | None]:
-    """Return product PIDET rows + optional reason text from remark lines."""
+def _pidet_acct_params(acctno: str) -> tuple[str, dict[str, Any]]:
+    """PIDET may store the VAT-pair account, or a blank account on older rows."""
+    members = _vendor_pool(acctno)
+    params: dict[str, Any] = {}
+    if not members:
+        return "1 = 1", params
+    clauses = []
+    for i, member in enumerate(members):
+        key = f"pa{i}"
+        clauses.append(f"LTRIM(RTRIM(COALESCE(ACCTNO,''))) = :{key}")
+        params[key] = member
+    # Blank PIDET.ACCTNO is safe when the bill date pins the line to this header.
+    clauses.append("LTRIM(RTRIM(COALESCE(ACCTNO,''))) = ''")
+    return "(" + " OR ".join(clauses) + ")", params
+
+
+def _fetch_pidet_rows(
+    conn, billno: str, acctno: str = "", billdate: Any = None
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Return product PIDET rows + optional reason text from remark lines.
+
+    Lines are keyed by creditor (and VAT-pair account) plus bill date. BILLNO
+    alone mixes another creditor's items when invoice numbers collide.
+    """
+    acct_sql, acct_params = _pidet_acct_params(acctno)
+    params: dict[str, Any] = {"bn": billno, **acct_params}
+    date_sql = ""
+    iso = _iso_date(billdate)
+    if iso:
+        date_sql = " AND CONVERT(date, BILLDATE) = :bd"
+        params["bd"] = iso
     rows = conn.execute(
         text(
-            """
+            f"""
             SELECT CONVERT(int, LINE) AS LINE,
                    LTRIM(RTRIM(BCODE)) AS BCODE,
                    LTRIM(RTRIM(COALESCE(DETAIL,''))) AS DETAIL,
@@ -553,10 +771,12 @@ def _fetch_pidet_rows(conn, billno: str) -> tuple[list[dict[str, Any]], str | No
                    LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED,'')))) AS CANCELED
             FROM dbo.PIDET WITH (NOLOCK)
             WHERE LTRIM(RTRIM(BILLNO)) = :bn
+              AND {acct_sql}
+              {date_sql}
             ORDER BY LINE
             """
         ),
-        {"bn": billno},
+        params,
     ).mappings().all()
     lines: list[dict[str, Any]] = []
     reason: str | None = None
@@ -590,9 +810,11 @@ def _fetch_pidet_rows(conn, billno: str) -> tuple[list[dict[str, Any]], str | No
     return lines, reason
 
 
-def _fetch_pidet_lines(conn, billno: str) -> list[dict[str, Any]]:
+def _fetch_pidet_lines(
+    conn, billno: str, acctno: str = "", billdate: Any = None
+) -> list[dict[str, Any]]:
     """Purchase PIDET → overlay receipt lines (positive qty / amount)."""
-    raw, _reason = _fetch_pidet_rows(conn, billno)
+    raw, _reason = _fetch_pidet_rows(conn, billno, acctno, billdate)
     lines: list[dict[str, Any]] = []
     for row in raw:
         qty = abs(_num(row.get("qty")))
@@ -644,17 +866,36 @@ def _raise_already_adopted(existing: dict[str, Any], *, billno: str) -> None:
     )
 
 
-def _find_overlay_by_pimas(billno: str) -> dict[str, Any] | None:
+def _overlay_row_matches(
+    row: dict[str, Any], *, billno: str, acctno: str = "", fields: tuple[str, ...]
+) -> bool:
+    want = _bill_key(billno)
+    if not want or str(row.get("status") or "") == "canceled":
+        return False
+    if not any(_bill_key(row.get(field)) == want for field in fields):
+        return False
+    if acctno and not _same_vendor(row.get("vendor_acctno"), acctno):
+        return False
+    return True
+
+
+def _find_overlay_by_pimas(billno: str, acctno: str = "") -> dict[str, Any] | None:
     bn = (billno or "").strip()
     if not bn:
         return None
     want = bn.upper()
+    acct = str(acctno or "").strip()
+    matched: list[dict[str, Any]] = []
     for store in (db_v2._MEMORY, db._MEMORY):  # noqa: SLF001
         for row in store.values():
-            if str(row.get("pimas_billno") or "").strip().upper() != want:
-                continue
-            if str(row.get("status") or "") != "canceled":
-                return dict(row)
+            if _overlay_row_matches(
+                row, billno=want, acctno=acct, fields=("pimas_billno",)
+            ):
+                matched.append(dict(row))
+    if matched:
+        if not acct and len({_acct_key(r.get("vendor_acctno")) for r in matched}) > 1:
+            return None
+        return matched[0]
     if db._use_memory():  # noqa: SLF001
         return None
     try:
@@ -663,58 +904,154 @@ def _find_overlay_by_pimas(billno: str) -> dict[str, Any] | None:
             db._table(client, "receipts")  # noqa: SLF001
             .select(_OVERLAY_PIMAS_SELECT)
             .eq("pimas_billno", bn)
-            .limit(5)
+            .limit(20)
             .execute()
         )
-        for r in rows:
-            if str(r.get("status") or "") != "canceled":
-                return r
+        hits = [
+            r
+            for r in rows
+            if _overlay_row_matches(r, billno=want, acctno=acct, fields=("pimas_billno",))
+        ]
+        if hits:
+            if not acct and len({_acct_key(r.get("vendor_acctno")) for r in hits}) > 1:
+                return None
+            return hits[0]
         # Case-insensitive fallback when PARTS9 / overlay casing differs.
         rows = db._rows(  # noqa: SLF001
             db._table(client, "receipts")  # noqa: SLF001
             .select(_OVERLAY_PIMAS_SELECT)
             .ilike("pimas_billno", want)
-            .limit(5)
+            .limit(20)
             .execute()
         )
-        for r in rows:
-            if str(r.get("pimas_billno") or "").strip().upper() != want:
-                continue
-            if str(r.get("status") or "") != "canceled":
-                return r
+        hits = [
+            r
+            for r in rows
+            if _overlay_row_matches(r, billno=want, acctno=acct, fields=("pimas_billno",))
+        ]
+        if not hits:
+            return None
+        # Without a creditor, a shared BILLNO must not pick the other vendor's receipt.
+        if not acct and len({_acct_key(r.get("vendor_acctno")) for r in hits}) > 1:
+            return None
+        return hits[0]
     except Exception:
         logger.exception(
-            "hq_receive overlay lookup by pimas_billno=%r failed "
+            "hq_receive overlay lookup by pimas_billno=%r acct=%r failed "
             "(claim/return adopt will report source_not_adopted)",
             bn,
+            acct,
         )
     return None
 
 
+def _find_duplicate_vendor_bill_for_group(acctno: str, vendor_billno: str) -> dict[str, Any] | None:
+    """Same creditor or VAT-pair account already holds this vendor invoice."""
+    doc = str(vendor_billno or "").strip()
+    if not doc:
+        return None
+    for member in _vendor_pool(acctno) or [_acct_key(acctno)]:
+        if not member:
+            continue
+        hit = db_v2.find_duplicate_vendor_bill(member, doc)
+        if hit:
+            return hit
+    return None
+
+
+def _child_doc_matches(row: dict[str, Any], billno: str, acctno: str, field: str) -> bool:
+    if str(row.get("status") or "") == "canceled":
+        return False
+    if _bill_key(row.get(field)) != _bill_key(billno):
+        return False
+    return _same_vendor(row.get("vendor_acctno"), acctno)
+
+
+def _find_adopted_claim(billno: str, acctno: str) -> dict[str, Any] | None:
+    want = str(billno or "").strip()
+    if not want:
+        return None
+    for row in db._MEMORY_CLAIMS.values():  # noqa: SLF001
+        if _child_doc_matches(row, want, acctno, "wn_billno"):
+            return dict(row)
+    found = db.find_claim_by_wn_billno(want)
+    if found and _same_vendor(found.get("vendor_acctno"), acctno):
+        return found
+    if db._use_memory():  # noqa: SLF001
+        return None
+    try:
+        client = db.get_hq_receive_supabase_client()
+        rows = db._rows(  # noqa: SLF001
+            db._table(client, "claims")  # noqa: SLF001
+            .select("*")
+            .eq("wn_billno", want)
+            .limit(20)
+            .execute()
+        )
+        for row in rows:
+            if _child_doc_matches(row, want, acctno, "wn_billno"):
+                return row
+    except Exception:
+        pass
+    return None
+
+
+def _find_adopted_credit_note(billno: str, acctno: str) -> dict[str, Any] | None:
+    want = str(billno or "").strip()
+    if not want:
+        return None
+    for row in db._MEMORY_CREDIT_NOTES.values():  # noqa: SLF001
+        if _child_doc_matches(row, want, acctno, "cn_billno"):
+            return dict(row)
+    found = db.find_credit_note_by_cn_billno(want)
+    if found and _same_vendor(found.get("vendor_acctno"), acctno):
+        return found
+    if db._use_memory():  # noqa: SLF001
+        return None
+    try:
+        client = db.get_hq_receive_supabase_client()
+        rows = db._rows(  # noqa: SLF001
+            db._table(client, "credit_notes")  # noqa: SLF001
+            .select("*")
+            .eq("cn_billno", want)
+            .limit(20)
+            .execute()
+        )
+        for row in rows:
+            if _child_doc_matches(row, want, acctno, "cn_billno"):
+                return row
+    except Exception:
+        pass
+    return None
+
+
 def _find_overlay_purchase(header: dict[str, Any]) -> dict[str, Any] | None:
-    """Find an already-imported purchase by PARTS9 BILLNO or vendor invoice+acct."""
+    """Find an already-imported purchase by creditor + PARTS9 BILLNO or vendor invoice."""
     billno = str(header.get("BILLNO") or "").strip()
-    existing = _find_overlay_by_pimas(billno)
+    acct = str(header.get("ACCTNO") or "").strip()
+    existing = _find_overlay_by_pimas(billno, acct)
     if existing:
         return existing
-    acct = str(header.get("ACCTNO") or "").strip()
     vendor_billno = resolve_legacy_vendor_billno(
         billno=billno, noteno=header.get("NOTENO")
     )
     if not acct or not vendor_billno:
         return None
     # Same vendor doc already confirmed/confirming/editing — do not re-insert.
-    return db_v2.find_duplicate_vendor_bill(acct, vendor_billno)
+    # VAT-pair accounts (KCY/7KCY) are the same creditor for this check.
+    return _find_duplicate_vendor_bill_for_group(acct, vendor_billno)
 
 
-def _require_source_receipt(source_billno: str, *, child_billno: str) -> dict[str, Any]:
+def _require_source_receipt(
+    source_billno: str, *, child_billno: str, acctno: str = ""
+) -> dict[str, Any]:
     source = str(source_billno or "").strip()
     if not source:
         raise HqReceiveError(
             "missing_source",
             f"บิล {child_billno} ไม่มีเลขบิลซื้ออ้างอิง (PIMAS.PO) — นำเข้าไม่ได้",
         )
-    receipt = _find_overlay_by_pimas(source)
+    receipt = _find_overlay_by_pimas(source, acctno)
     if not receipt:
         # Full receipt (with lines) may only live in db.get_receipt path.
         raise HqReceiveError(
@@ -802,7 +1139,12 @@ def _adopt_purchase(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
 
     engine = writer_engine_for_branch("hq")
     with engine.connect() as conn:
-        lines = _fetch_pidet_lines(conn, billno)
+        lines = _fetch_pidet_lines(
+            conn,
+            billno,
+            str(header.get("ACCTNO") or "").strip(),
+            header.get("BILLDATE"),
+        )
 
     when = datetime.now()
     stamped = parse_kbn_from_remarks(header.get("REMARKS"))
@@ -827,7 +1169,7 @@ def _adopt_purchase(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
     )
     # Belt-and-suspenders: unique index is (vendor_acctno, vendor_billno).
     # Identity is the real supplier invoice — not a shared pay-note NOTENO.
-    dup = db_v2.find_duplicate_vendor_bill(
+    dup = _find_duplicate_vendor_bill_for_group(
         str(header.get("ACCTNO") or "").strip(), vendor_billno
     )
     if dup:
@@ -874,9 +1216,9 @@ def _adopt_purchase(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
     except HqReceiveError as exc:
         # Unique (vendor_acctno, vendor_billno) race / missed pre-check → friendly adopt error.
         if exc.code in {"supabase_write_failed", "duplicate_vendor_bill"}:
-            raced = db_v2.find_duplicate_vendor_bill(
+            raced = _find_duplicate_vendor_bill_for_group(
                 str(header.get("ACCTNO") or "").strip(), vendor_billno
-            ) or _find_overlay_by_pimas(billno)
+            ) or _find_overlay_by_pimas(billno, str(header.get("ACCTNO") or "").strip())
             if raced:
                 _raise_already_adopted(raced, billno=billno)
         raise
@@ -884,6 +1226,7 @@ def _adopt_purchase(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
         _stamp_pimas_remarks(
             conn,
             billno=billno,
+            acctno=str(header.get("ACCTNO") or "").strip(),
             kcw_billno=kcw_billno,
             receive_date=bill_date or when,
         )
@@ -900,14 +1243,15 @@ def _adopt_purchase(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
 def _adopt_claim(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
     """Import PARTS9 claim (KCWN/KWCN) into overlay only — no stock/AP rewrite."""
     billno = str(header.get("BILLNO") or "").strip()
-    existing = db.find_claim_by_wn_billno(billno)
+    acct = str(header.get("ACCTNO") or "").strip()
+    existing = _find_adopted_claim(billno, acct)
     if existing:
         raise HqReceiveError(
             "already_adopted",
             f"บิลเคลม {billno} มีในระบบแล้ว ({existing.get('claim_id')})",
         )
     source = str(header.get("PO") or "").strip()
-    receipt = _require_source_receipt(source, child_billno=billno)
+    receipt = _require_source_receipt(source, child_billno=billno, acctno=acct)
     if str(receipt.get("status") or "") not in {"confirmed", "editing"}:
         raise HqReceiveError(
             "source_not_confirmed",
@@ -916,7 +1260,9 @@ def _adopt_claim(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
 
     engine = writer_engine_for_branch("hq")
     with engine.connect() as conn:
-        raw_lines, remark_reason = _fetch_pidet_rows(conn, billno)
+        raw_lines, remark_reason = _fetch_pidet_rows(
+            conn, billno, acct, header.get("BILLDATE")
+        )
     if not raw_lines:
         raise HqReceiveError("empty_lines", f"บิลเคลม {billno} ไม่มีรายการสินค้าในระบบเก่า")
     lines = _align_lines_to_receipt(receipt, raw_lines)
@@ -960,9 +1306,10 @@ def _adopt_return(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
         or parse_internal_docno_from_remarks(header.get("REMARKS"))
         or billno
     )
-    existing = db.find_credit_note_by_cn_billno(internal)
+    acct = str(header.get("ACCTNO") or "").strip()
+    existing = _find_adopted_credit_note(internal, acct)
     if existing is None and internal != billno:
-        existing = db.find_credit_note_by_cn_billno(billno)
+        existing = _find_adopted_credit_note(billno, acct)
     if existing:
         raise HqReceiveError(
             "already_adopted",
@@ -970,7 +1317,7 @@ def _adopt_return(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
         )
 
     source = str(header.get("PO") or "").strip()
-    receipt = _require_source_receipt(source, child_billno=billno)
+    receipt = _require_source_receipt(source, child_billno=billno, acctno=acct)
     if str(receipt.get("status") or "") not in {"confirmed", "editing"}:
         raise HqReceiveError(
             "source_not_confirmed",
@@ -979,7 +1326,9 @@ def _adopt_return(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
 
     engine = writer_engine_for_branch("hq")
     with engine.connect() as conn:
-        raw_lines, remark_reason = _fetch_pidet_rows(conn, billno)
+        raw_lines, remark_reason = _fetch_pidet_rows(
+            conn, billno, acct, header.get("BILLDATE")
+        )
     if not raw_lines:
         raise HqReceiveError("empty_lines", f"บิลคืน {billno} ไม่มีรายการสินค้าในระบบเก่า")
     lines = _align_lines_to_receipt(receipt, raw_lines)
@@ -1049,12 +1398,15 @@ def _adopt_return(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
     }
 
 
-def adopt_legacy_pimas(pimas_billno: str, *, actor: str) -> dict[str, Any]:
+def adopt_legacy_pimas(
+    pimas_billno: str, *, actor: str, vendor_acctno: str = ""
+) -> dict[str, Any]:
     """Import one PARTS9 purchase / claim / return bill into hq_receive overlay.
 
     Purchase → confirmed receipt (stamps KBN into REMARKS).
     Claim / return → overlay claim or credit_note only (keeps PARTS9 bill nos;
     does **not** re-cut stock or recreate AP/tax).
+    ``vendor_acctno`` selects the creditor when PARTS9 reuses the same BILLNO.
     """
     billno = str(pimas_billno or "").strip()
     if not billno:
@@ -1062,7 +1414,7 @@ def adopt_legacy_pimas(pimas_billno: str, *, actor: str) -> dict[str, Any]:
 
     engine = writer_engine_for_branch("hq")
     with engine.connect() as conn:
-        header = _fetch_pimas_header(conn, billno)
+        header = _fetch_pimas_header(conn, billno, vendor_acctno)
 
     kind = classify_legacy_kind(header)
     if kind == "purchase":
