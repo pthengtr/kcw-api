@@ -1260,6 +1260,7 @@ def amend_receipt(
     ค้างรับ follows. See ``writers/receive_amend.py``.
 
     ``allow_paid``: the caller may edit a paid bill (admin/exec), as long as no money moves.
+    A stamp-only paid bill may also change pay method; the writer clears the false stamp.
     """
     from src.hq_receive import db_v2
 
@@ -1408,6 +1409,7 @@ def amend_receipt(
             "vendor_billno_renamed": renamed,
             "pimas_billno_healed": healed,
             "paid_bill": result.get("paid_bill"),
+            "payment_stamp_cleared": result.get("payment_stamp_cleared"),
         },
         "sticker_increase": any(c["new_qty"] > c["old_qty"] for c in sticker_changes),
     }
