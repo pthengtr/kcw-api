@@ -595,6 +595,68 @@ def get_product_brief_by_bcode(engine, bcode: str) -> dict | None:
 
     return data
 
+
+def lookup_product_identity_by_bcode(engine, bcode: str) -> dict | None:
+    """Exact ICMAS match for LINE image commands.
+
+    Returns the stored BCODE (leading zeros kept) plus DESCR/BRAND/MODEL.
+    A product row with empty name fields still counts as found. Missing rows
+    return None. Database errors propagate so callers can refuse image writes.
+    """
+    code = (bcode or "").strip()
+    if not code:
+        return None
+    if engine is None:
+        raise RuntimeError("product lookup requires a database engine")
+
+    sql = text("""
+        with hq as (
+            select
+                trim(coalesce("BCODE", '')) as bcode,
+                trim(coalesce("DESCR", '')) as descr,
+                trim(coalesce("BRAND", '')) as brand,
+                trim(coalesce("MODEL", '')) as model
+            from raw_kcw.raw_hq_icmas_products
+            where trim(coalesce("BCODE", '')) = :bcode
+            limit 1
+        ),
+        syp as (
+            select
+                trim(coalesce("BCODE", '')) as bcode,
+                trim(coalesce("DESCR", '')) as descr,
+                trim(coalesce("BRAND", '')) as brand,
+                trim(coalesce("MODEL", '')) as model
+            from raw_kcw.raw_syp_icmas_products
+            where trim(coalesce("BCODE", '')) = :bcode
+            limit 1
+        )
+        select
+            coalesce(hq.bcode, syp.bcode) as "BCODE",
+            coalesce(nullif(hq.descr, ''), nullif(syp.descr, '')) as "DESCR",
+            coalesce(nullif(hq.brand, ''), nullif(syp.brand, '')) as "BRAND",
+            coalesce(nullif(hq.model, ''), nullif(syp.model, '')) as "MODEL"
+        from hq
+        full outer join syp on hq.bcode = syp.bcode
+    """)
+
+    with engine.connect() as conn:
+        row = conn.execute(sql, {"bcode": code}).mappings().first()
+
+    if not row:
+        return None
+
+    data = dict(row)
+    stored = str(data.get("BCODE") or "").strip()
+    if not stored:
+        return None
+
+    return {
+        "BCODE": stored,
+        "DESCR": str(data.get("DESCR") or "").strip(),
+        "BRAND": str(data.get("BRAND") or "").strip(),
+        "MODEL": str(data.get("MODEL") or "").strip(),
+    }
+
 def get_recent_purchase_signal_by_bcode(engine, bcode: str, months: int = 6) -> dict:
     sql = text(f"""
         with purchase_rows as (

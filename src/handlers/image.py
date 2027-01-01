@@ -6,6 +6,7 @@ from urllib.parse import quote
 from supabase import create_client, Client
 
 from src.bot.line_bot import download_line_message_content
+from src.queries import lookup_product_identity_by_bcode
 from src.repos.product_image_events import (
     EVENT_DELETE,
     event_type_for_upload,
@@ -33,6 +34,7 @@ SUPABASE_IMAGE_BUCKET = os.getenv("SUPABASE_IMAGE_BUCKET", "pictures")
 SUPABASE_IMAGE_BASE_FOLDER = os.getenv("SUPABASE_IMAGE_BASE_FOLDER", "product").strip("/")
 
 MAX_PRODUCT_IMAGES = 5
+LINE_REPLY_MESSAGE_LIMIT = 5
 IMAGE_SESSION_TTL_SECONDS = int(os.getenv("LINE_IMAGE_UPLOAD_SESSION_TTL_SECONDS", "600"))
 
 UPLOAD_SESSIONS: dict[str, dict] = {}
@@ -70,7 +72,171 @@ def build_public_storage_url(bucket: str, path: str, version: str | None = None)
 
 
 def normalize_bcode(value: str | None) -> str:
+    """Keep the typed code intact, including leading zeros."""
     return (value or "").strip()
+
+
+def format_product_identity(identity: dict | None) -> str:
+    identity = identity or {}
+    bcode = normalize_bcode(identity.get("bcode") or identity.get("BCODE"))
+    descr = str(identity.get("descr") or identity.get("DESCR") or "").strip() or "-"
+    model = str(identity.get("model") or identity.get("MODEL") or "").strip()
+    brand = str(identity.get("brand") or identity.get("BRAND") or "").strip()
+
+    lines = [
+        f"รหัสสินค้า: {bcode}",
+        f"ชื่อสินค้า: {descr}",
+    ]
+    if model:
+        lines.append(f"รุ่น: {model}")
+    if brand:
+        lines.append(f"ยี่ห้อ: {brand}")
+    return "\n".join(lines)
+
+
+def _identity_from_lookup_row(row: dict, fallback_bcode: str) -> dict:
+    return {
+        "bcode": normalize_bcode(row.get("BCODE") or fallback_bcode),
+        "descr": str(row.get("DESCR") or "").strip(),
+        "brand": str(row.get("BRAND") or "").strip(),
+        "model": str(row.get("MODEL") or "").strip(),
+    }
+
+
+def _session_identity(session: dict | None) -> dict:
+    session = session or {}
+    identity = session.get("identity")
+    if isinstance(identity, dict) and normalize_bcode(identity.get("bcode")):
+        return identity
+    return {
+        "bcode": normalize_bcode(session.get("bcode")),
+        "descr": "",
+        "brand": "",
+        "model": "",
+    }
+
+
+def _not_found_reply(bcode: str) -> dict:
+    return {
+        "type": "text",
+        "text": f"ไม่พบรหัสสินค้า {bcode} ครับ",
+    }
+
+
+def _lookup_failed_reply(bcode: str) -> dict:
+    return {
+        "type": "text",
+        "text": (
+            f"ยังตรวจสอบรหัสสินค้า {bcode} ไม่ได้ครับ\n"
+            "กรุณาลองใหม่อีกครั้ง"
+        ),
+    }
+
+
+def resolve_product_identity(engine, bcode: str) -> tuple[dict | None, dict | None]:
+    """Return (identity, error_reply). Never invent a product from a previous session."""
+    requested = normalize_bcode(bcode)
+    if not requested:
+        return None, None
+
+    try:
+        row = lookup_product_identity_by_bcode(engine, requested)
+    except Exception as e:
+        print("PRODUCT IMAGE LOOKUP ERROR:", e)
+        return None, _lookup_failed_reply(requested)
+
+    if not row:
+        return None, _not_found_reply(requested)
+
+    identity = _identity_from_lookup_row(row, requested)
+    # Exact match only: keep leading zeros and never reuse another product's row.
+    if identity["bcode"] != requested:
+        return None, _not_found_reply(requested)
+    return identity, None
+
+
+def _text_flex_bubble(text: str) -> dict:
+    contents = []
+    for line in (text or "").split("\n"):
+        contents.append(
+            {
+                "type": "text",
+                "text": line or " ",
+                "wrap": True,
+                "size": "sm",
+            }
+        )
+    return {
+        "type": "bubble",
+        "body": {
+            "type": "box",
+            "layout": "vertical",
+            "spacing": "sm",
+            "contents": contents or [{"type": "text", "text": " ", "size": "sm"}],
+        },
+    }
+
+
+def _image_flex_bubble(url: str, label: str) -> dict:
+    return {
+        "type": "bubble",
+        "hero": {
+            "type": "image",
+            "url": url,
+            "size": "full",
+            "aspectRatio": "1:1",
+            "aspectMode": "cover",
+        },
+        "body": {
+            "type": "box",
+            "layout": "vertical",
+            "contents": [
+                {
+                    "type": "text",
+                    "text": label,
+                    "size": "sm",
+                }
+            ],
+        },
+    }
+
+
+def _pack_text_and_images(
+    header_text: str,
+    image_messages: list[dict],
+    quick_reply: dict | None = None,
+) -> dict:
+    """Keep every product photo and stay within LINE's 5-message reply limit."""
+    image_messages = list(image_messages or [])[:MAX_PRODUCT_IMAGES]
+
+    if not image_messages:
+        message = {"type": "text", "text": header_text}
+        if quick_reply:
+            message["quickReply"] = quick_reply
+        return {"type": "messages", "messages": [message]}
+
+    if 1 + len(image_messages) <= LINE_REPLY_MESSAGE_LIMIT:
+        messages = [{"type": "text", "text": header_text}, *image_messages]
+        if quick_reply:
+            messages[-1]["quickReply"] = quick_reply
+        return {"type": "messages", "messages": messages}
+
+    bubbles = [_text_flex_bubble(header_text)]
+    for index, image in enumerate(image_messages, start=1):
+        url = image.get("originalContentUrl") or image.get("previewImageUrl") or ""
+        bubbles.append(_image_flex_bubble(url, f"รูป {index}"))
+
+    flex = {
+        "type": "flex",
+        "altText": (header_text or "รูปสินค้า").replace("\n", " ")[:400],
+        "contents": {
+            "type": "carousel",
+            "contents": bubbles,
+        },
+    }
+    if quick_reply:
+        flex["quickReply"] = quick_reply
+    return {"type": "messages", "messages": [flex]}
 
 
 def expected_product_image_names(bcode: str) -> list[str]:
@@ -244,24 +410,43 @@ def extract_image_key(text: str) -> str | None:
     return parts[1].strip()
 
 
-def _start_upload_session(line_user_id: str, bcode: str):
+def _start_upload_session(line_user_id: str, identity: dict):
     _clear_session(DELETE_SESSIONS, line_user_id)
+    _clear_session(UPLOAD_SESSIONS, line_user_id)
 
+    bcode = normalize_bcode(identity.get("bcode"))
     UPLOAD_SESSIONS[line_user_id] = {
         "bcode": bcode,
+        "identity": dict(identity),
         "expires_at": _now() + IMAGE_SESSION_TTL_SECONDS,
         "uploaded_count": 0,
     }
 
 
-def _start_delete_session(line_user_id: str, bcode: str, image_paths: list[str]):
+def _start_delete_session(line_user_id: str, identity: dict, image_paths: list[str]):
     _clear_session(UPLOAD_SESSIONS, line_user_id)
+    _clear_session(DELETE_SESSIONS, line_user_id)
 
+    bcode = normalize_bcode(identity.get("bcode"))
     DELETE_SESSIONS[line_user_id] = {
         "bcode": bcode,
+        "identity": dict(identity),
         "image_paths": image_paths,
         "expires_at": _now() + IMAGE_SESSION_TTL_SECONDS,
     }
+
+
+def _clear_image_sessions(line_user_id: str | None):
+    _clear_session(UPLOAD_SESSIONS, line_user_id)
+    _clear_session(DELETE_SESSIONS, line_user_id)
+
+
+def _is_new_product_image_command(text: str) -> bool:
+    if _extract_delete_selection(text) is not None:
+        return False
+    if not is_image_command(text):
+        return False
+    return bool(extract_image_key(text))
 
 def _qr_message(label: str, text: str) -> dict:
     return {
@@ -393,35 +578,8 @@ def _select_upload_target(bcode: str) -> tuple[str, bool, str | None]:
 
     return oldest_item["path"], True, oldest_item.get("name")
 
-def _build_delete_preview_response(
-    bcode: str,
-    image_items: list[dict],
-    success_text: str | None = None,
-) -> dict:
-    """
-    Build delete-preview reply.
-
-    Important LINE behavior:
-    - Quick reply should be attached to the last message object.
-    - If quick reply is attached to an earlier message and the bot sends more
-      messages after it, LINE may hide/remove the quick reply.
-    """
-    if not image_items:
-        return {
-            "type": "text",
-            "text": success_text or f"ไม่พบรูปสินค้าสำหรับ {bcode} ครับ",
-        }
-
+def _image_messages_from_items(image_items: list[dict]) -> list[dict]:
     messages = []
-
-    if success_text:
-        messages.append(
-            {
-                "type": "text",
-                "text": success_text,
-            }
-        )
-
     for item in image_items[:MAX_PRODUCT_IMAGES]:
         url = build_public_storage_url(
             SUPABASE_IMAGE_BUCKET,
@@ -435,16 +593,41 @@ def _build_delete_preview_response(
                 "previewImageUrl": url,
             }
         )
+    return messages
 
-    # Attach quick reply to the LAST message, not the text message.
-    # This keeps it visible after all image messages are sent.
-    if messages:
-        messages[-1]["quickReply"] = _build_delete_quick_reply(len(image_items))
 
-    return {
-        "type": "messages",
-        "messages": messages[:5],
-    }
+def _build_delete_preview_response(
+    identity: dict,
+    image_items: list[dict],
+    success_text: str | None = None,
+) -> dict:
+    """
+    Build delete-preview reply.
+
+    Important LINE behavior:
+    - Quick reply should be attached to the last message object.
+    - If quick reply is attached to an earlier message and the bot sends more
+      messages after it, LINE may hide/remove the quick reply.
+    """
+    identity_text = format_product_identity(identity)
+    if not image_items:
+        text = success_text or (
+            f"สินค้านี้ยังไม่มีรูปครับ\n{identity_text}"
+        )
+        return {
+            "type": "text",
+            "text": text,
+        }
+
+    header = success_text or (
+        "เลือกรูปที่ต้องการลบได้เลยครับ\n"
+        f"{identity_text}"
+    )
+    return _pack_text_and_images(
+        header,
+        _image_messages_from_items(image_items),
+        quick_reply=_build_delete_quick_reply(len(image_items)),
+    )
 
 def upload_product_image(bcode: str, image_bytes: bytes, content_type: str | None = None) -> dict:
     bcode = normalize_bcode(bcode)
@@ -500,6 +683,7 @@ def handle_image_session_text(
     line_user_id: str | None,
     text: str,
     access: dict | None = None,
+    engine=None,
 ) -> dict | None:
     """
     Intercept text while user is inside image upload/delete session.
@@ -511,14 +695,24 @@ def handle_image_session_text(
     t_lower = t.lower()
 
     delete_session = _get_active_session(DELETE_SESSIONS, line_user_id)
+    upload_session = _get_active_session(UPLOAD_SESSIONS, line_user_id)
+    if (delete_session or upload_session) and _is_new_product_image_command(t):
+        # A new รูป/เพิ่มรูป/ลบรูป [รหัส] must not keep the previous product session.
+        _clear_image_sessions(line_user_id)
+        return None
+
     if delete_session:
-        bcode = delete_session.get("bcode", "")
+        identity = _session_identity(delete_session)
+        bcode = identity.get("bcode") or delete_session.get("bcode", "")
+        identity_text = format_product_identity(identity)
 
         if t_lower in END_SESSION_WORDS:
             _clear_session(DELETE_SESSIONS, line_user_id)
             return {
                 "type": "text",
-                "text": f"จบการลบรูปสินค้า {bcode} แล้วครับ\nต้องการทำอะไรต่อ?",
+                "text": (
+                    f"จบการลบรูปแล้วครับ\n{identity_text}\nต้องการทำอะไรต่อ?"
+                ),
                 "quickReply": _build_after_upload_done_quick_reply(bcode),
             }
 
@@ -536,13 +730,24 @@ def handle_image_session_text(
 
             path = image_paths[index]
 
+            verified, lookup_error = resolve_product_identity(engine, bcode)
+            if lookup_error:
+                if (lookup_error.get("text") or "").startswith("ไม่พบรหัสสินค้า"):
+                    _clear_session(DELETE_SESSIONS, line_user_id)
+                return lookup_error
+            identity = verified or identity
+            identity_text = format_product_identity(identity)
+            bcode = identity.get("bcode") or bcode
+
             try:
                 supabase.storage.from_(SUPABASE_IMAGE_BUCKET).remove([path])
             except Exception as e:
                 print("SUPABASE IMAGE DELETE ERROR:", e)
                 return {
                     "type": "text",
-                    "text": "ลบรูปไม่สำเร็จครับ กรุณาลองใหม่อีกครั้ง",
+                    "text": (
+                        f"ลบรูปไม่สำเร็จครับ กรุณาลองใหม่อีกครั้ง\n{identity_text}"
+                    ),
                     "quickReply": _build_delete_quick_reply(len(image_paths)),
                 }
 
@@ -564,21 +769,28 @@ def handle_image_session_text(
                 _clear_session(DELETE_SESSIONS, line_user_id)
                 return {
                     "type": "text",
-                    "text": f"ลบรูปที่ {selected_no} ของสินค้า {bcode} แล้วครับ ✅\nตอนนี้ไม่เหลือรูปแล้วครับ",
+                    "text": (
+                        f"ลบรูปที่ {selected_no} แล้วครับ ✅\n"
+                        f"{identity_text}\n"
+                        "ตอนนี้ไม่เหลือรูปแล้วครับ"
+                    ),
                     "quickReply": _build_no_image_quick_reply(bcode),
                 }
 
             # Keep delete session alive so user can continue deleting
+            delete_session["bcode"] = bcode
+            delete_session["identity"] = dict(identity)
             delete_session["image_paths"] = refreshed_paths
             _extend_session(delete_session)
 
             success_text = (
-                f"ลบรูปที่ {selected_no} ของสินค้า {bcode} แล้วครับ ✅\n"
+                f"ลบรูปที่ {selected_no} แล้วครับ ✅\n"
+                f"{identity_text}\n"
                 "ต้องการลบรูปไหนต่อ เลือกได้เลยครับ"
             )
 
             return _build_delete_preview_response(
-                bcode,
+                identity,
                 refreshed_items,
                 success_text=success_text,
             )
@@ -586,30 +798,33 @@ def handle_image_session_text(
         return {
             "type": "text",
             "text": (
-                f"ตอนนี้อยู่ในโหมดลบรูปสินค้า {bcode} ครับ\n"
+                f"ตอนนี้อยู่ในโหมดลบรูปครับ\n{identity_text}\n"
                 'กรุณาเลือกปุ่ม "ลบรูป 1-5" หรือพิมพ์ "เสร็จ" เพื่อจบ'
             ),
             "quickReply": _build_delete_quick_reply(
                 len(delete_session.get("image_paths") or [])
             ),
         }
-    
-    upload_session = _get_active_session(UPLOAD_SESSIONS, line_user_id)
+
     if upload_session:
-        bcode = upload_session.get("bcode", "")
+        identity = _session_identity(upload_session)
+        bcode = identity.get("bcode") or upload_session.get("bcode", "")
+        identity_text = format_product_identity(identity)
 
         if t_lower in END_SESSION_WORDS:
             _clear_session(UPLOAD_SESSIONS, line_user_id)
             return {
                 "type": "text",
-                "text": f"จบการเพิ่มรูปสินค้า {bcode} แล้วครับ\nต้องการทำอะไรต่อ?",
+                "text": (
+                    f"จบการเพิ่มรูปแล้วครับ\n{identity_text}\nต้องการทำอะไรต่อ?"
+                ),
                 "quickReply": _build_after_upload_done_quick_reply(bcode),
             }
 
         return {
             "type": "text",
             "text": (
-                f"ตอนนี้อยู่ในโหมดเพิ่มรูปสินค้า {bcode} ครับ\n"
+                f"ตอนนี้อยู่ในโหมดเพิ่มรูปครับ\n{identity_text}\n"
                 'กรุณาส่งรูปภาพ หรือกด "เสร็จ" เพื่อจบ'
             ),
             "quickReply": _build_upload_session_quick_reply(bcode),
@@ -628,6 +843,7 @@ def handle_line_image_message(
     line_user_id: str | None,
     message_id: str | None,
     access: dict | None = None,
+    engine=None,
 ) -> dict:
     line_user_id = (line_user_id or "").strip()
 
@@ -638,13 +854,35 @@ def handle_line_image_message(
             "text": "ถ้าต้องการเพิ่มรูปสินค้า กรุณาพิมพ์ เพิ่มรูป [รหัสสินค้า] ก่อนครับ",
         }
 
-    bcode = upload_session.get("bcode", "")
+    identity = _session_identity(upload_session)
+    bcode = identity.get("bcode") or upload_session.get("bcode", "")
     if not bcode:
         _clear_session(UPLOAD_SESSIONS, line_user_id)
         return {
             "type": "text",
             "text": "ไม่พบรหัสสินค้าใน session ครับ กรุณาพิมพ์ เพิ่มรูป [รหัสสินค้า] อีกครั้ง",
         }
+
+    verified, lookup_error = resolve_product_identity(engine, bcode)
+    if lookup_error:
+        if (lookup_error.get("text") or "").startswith("ไม่พบรหัสสินค้า"):
+            _clear_session(UPLOAD_SESSIONS, line_user_id)
+        else:
+            lookup_error = {
+                **lookup_error,
+                "text": (
+                    f"{lookup_error.get('text')}\n"
+                    "ยังไม่บันทึกรูปเข้าสินค้านี้ครับ"
+                ),
+                "quickReply": _build_upload_session_quick_reply(bcode),
+            }
+        return lookup_error
+
+    identity = verified or identity
+    bcode = identity.get("bcode") or bcode
+    identity_text = format_product_identity(identity)
+    upload_session["bcode"] = bcode
+    upload_session["identity"] = dict(identity)
 
     try:
         image_bytes, content_type = download_line_message_content(message_id or "")
@@ -654,7 +892,7 @@ def handle_line_image_message(
         return {
             "type": "text",
             "text": (
-                f"เพิ่มรูปสินค้า {bcode} ไม่สำเร็จครับ\n"
+                f"เพิ่มรูปไม่สำเร็จครับ\n{identity_text}\n"
                 'กรุณาส่งรูปใหม่อีกครั้ง หรือกด "เสร็จ" เพื่อจบ'
             ),
             "quickReply": _build_upload_session_quick_reply(bcode),
@@ -680,7 +918,8 @@ def handle_line_image_message(
     return {
         "type": "text",
         "text": (
-            f"เพิ่มรูปให้ {bcode} แล้ว ✅\n"
+            f"เพิ่มรูปแล้ว ✅\n"
+            f"{identity_text}\n"
             f"{detail}\n"
             'ส่งรูปต่อได้เลย หรือกด "เสร็จ" เพื่อจบ'
         ),
@@ -688,9 +927,13 @@ def handle_line_image_message(
     }
 
 
-def handle_start_upload_command(text: str, line_user_id: str | None) -> dict:
-    bcode = normalize_bcode(extract_image_key(text))
-    if not bcode:
+def handle_start_upload_command(
+    text: str,
+    line_user_id: str | None,
+    engine=None,
+) -> dict:
+    requested = normalize_bcode(extract_image_key(text))
+    if not requested:
         return {
             "type": "text",
             "text": "กรุณาระบุรหัสสินค้า เช่น เพิ่มรูป 22010585",
@@ -703,12 +946,18 @@ def handle_start_upload_command(text: str, line_user_id: str | None) -> dict:
             "text": "ไม่พบ LINE user id จึงเริ่มโหมดเพิ่มรูปไม่ได้ครับ",
         }
 
-    _start_upload_session(line_user_id, bcode)
+    identity, lookup_error = resolve_product_identity(engine, requested)
+    if lookup_error:
+        return lookup_error
+
+    bcode = identity["bcode"]
+    _start_upload_session(line_user_id, identity)
 
     return {
         "type": "text",
         "text": (
-            f"ส่งรูปสินค้า {bcode} ได้เลยครับ\n"
+            "พร้อมเพิ่มรูปสินค้าแล้วครับ\n"
+            f"{format_product_identity(identity)}\n"
             "ส่งได้หลายรูป ระบบจะอัปโหลดทันทีทีละรูป\n"
             'กดเลือกรูป / ถ่ายรูป หรือกด "เสร็จ" เพื่อจบ'
         ),
@@ -716,9 +965,13 @@ def handle_start_upload_command(text: str, line_user_id: str | None) -> dict:
     }
 
 
-def handle_delete_image_command(text: str, line_user_id: str | None) -> dict:
-    bcode = normalize_bcode(extract_image_key(text))
-    if not bcode:
+def handle_delete_image_command(
+    text: str,
+    line_user_id: str | None,
+    engine=None,
+) -> dict:
+    requested = normalize_bcode(extract_image_key(text))
+    if not requested:
         return {
             "type": "text",
             "text": "กรุณาระบุรหัสสินค้า เช่น ลบรูป 22010585",
@@ -731,71 +984,81 @@ def handle_delete_image_command(text: str, line_user_id: str | None) -> dict:
             "text": "ไม่พบ LINE user id จึงเริ่มโหมดลบรูปไม่ได้ครับ",
         }
 
+    identity, lookup_error = resolve_product_identity(engine, requested)
+    if lookup_error:
+        return lookup_error
+
+    bcode = identity["bcode"]
     image_items = _list_expected_image_items(bcode)
     image_paths = [item["path"] for item in image_items]
 
     if not image_paths:
         return {
             "type": "text",
-            "text": f"ไม่พบรูปสินค้าสำหรับ {bcode} ครับ",
+            "text": (
+                "สินค้านี้ยังไม่มีรูปครับ\n"
+                f"{format_product_identity(identity)}"
+            ),
             "quickReply": _build_no_image_quick_reply(bcode),
         }
 
-    _start_delete_session(line_user_id, bcode, image_paths)
+    _start_delete_session(line_user_id, identity, image_paths)
 
-    return _build_delete_preview_response(bcode, image_items)
+    return _build_delete_preview_response(identity, image_items)
 
-def handle_view_image_command(text: str) -> dict:
-    bcode = normalize_bcode(extract_image_key(text))
-    if not bcode:
+def handle_view_image_command(text: str, engine=None) -> dict:
+    requested = normalize_bcode(extract_image_key(text))
+    if not requested:
         return {
             "type": "text",
             "text": "กรุณาระบุรหัสสินค้า เช่น รูป 22010585",
         }
 
+    identity, lookup_error = resolve_product_identity(engine, requested)
+    if lookup_error:
+        return lookup_error
+
+    bcode = identity["bcode"]
+    identity_text = format_product_identity(identity)
     image_messages = _list_product_image_messages(bcode, max_images=MAX_PRODUCT_IMAGES)
 
-    # No image case: still offer เพิ่มรูป immediately.
+    # Existing product with no photos: keep เพิ่มรูป, and show the real name.
     if not image_messages:
         return {
             "type": "messages",
             "messages": [
                 {
                     "type": "text",
-                    "text": f"ไม่พบรูปสินค้าสำหรับ {bcode} ครับ",
+                    "text": (
+                        "สินค้านี้ยังไม่มีรูปครับ\n"
+                        f"{identity_text}"
+                    ),
                     "quickReply": _build_view_quick_reply(bcode),
                 }
             ],
         }
 
-    # If 5 images exist, do not add text header because LINE reply limit is 5.
-    # Attach quick reply to the last image.
-    if len(image_messages) >= MAX_PRODUCT_IMAGES:
-        image_messages[-1]["quickReply"] = _build_view_quick_reply(bcode)
-        return {
-            "type": "messages",
-            "messages": image_messages,
-        }
+    header = (
+        f"รูปสินค้า {len(image_messages)} รูป\n"
+        f"{identity_text}"
+    )
+    return _pack_text_and_images(
+        header,
+        image_messages,
+        quick_reply=_build_view_quick_reply(bcode),
+    )
 
-    messages = [
-        {
-            "type": "text",
-            "text": f"รูปสินค้า {bcode} ({len(image_messages)} รูป)",
-        },
-        *image_messages,
-    ]
-
-    # Quick reply should be attached to the last message object.
-    messages[-1]["quickReply"] = _build_view_quick_reply(bcode)
-
-    return {
-        "type": "messages",
-        "messages": messages,
-    }
-
-def handle_image_command(text: str, line_user_id: str | None = None) -> dict:
+def handle_image_command(
+    text: str,
+    line_user_id: str | None = None,
+    engine=None,
+) -> dict:
     if _is_upload_command(text):
-        return handle_start_upload_command(text, line_user_id=line_user_id)
+        return handle_start_upload_command(
+            text,
+            line_user_id=line_user_id,
+            engine=engine,
+        )
 
     selected_no = _extract_delete_selection(text)
     if selected_no is not None:
@@ -805,6 +1068,10 @@ def handle_image_command(text: str, line_user_id: str | None = None) -> dict:
         }
 
     if _is_delete_command(text):
-        return handle_delete_image_command(text, line_user_id=line_user_id)
+        return handle_delete_image_command(
+            text,
+            line_user_id=line_user_id,
+            engine=engine,
+        )
 
-    return handle_view_image_command(text)
+    return handle_view_image_command(text, engine=engine)
