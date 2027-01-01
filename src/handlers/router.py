@@ -109,6 +109,7 @@ def route_user_text(
         line_user_id,
         text,
         access=access,
+        engine=engine,
     )
     if image_session_reply is not None:
         return image_session_reply
@@ -321,7 +322,7 @@ def route_user_text(
         )
 
     if is_image_command(text):
-        return handle_image_command(text, line_user_id=line_user_id)
+        return handle_image_command(text, line_user_id=line_user_id, engine=engine)
 
     if is_job_request(text):
         return handle_job_query(engine, text, access=access)
