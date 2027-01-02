@@ -1203,7 +1203,7 @@ function wireTaxMatchPanel(root, it, done, fail){
         ? `ใบกำกับ ${no} บันทึกครบอยู่แล้ว — ไม่มีการบันทึกซ้ำ`
         : saved.result === 'recovered'
           ? `กู้สถานะแล้ว · ${no} มีในระบบเก่าอยู่แล้ว จับคู่ ${c.receipt_ids.length} ใบส่งของให้เสร็จโดยไม่ลงภาษีซ้ำ`
-          : `รับใบกำกับภาษีแล้ว · ${no} · จับคู่ ${c.receipt_ids.length} ใบส่งของ (JOURMODE 0)`);
+          : [`รับใบกำกับภาษีแล้ว · ${no} · จับคู่ ${c.receipt_ids.length} ใบส่งของ (JOURMODE 0)`, ...(saved.warnings||[])].join(' · '), !!(saved.warnings||[]).length);
       done();
     }catch(e){ saving = false; refresh(); fail(e); }
   };
@@ -3254,7 +3254,7 @@ async function loadLegacyBills({page} = {}){
         }else if(res.kind === 'return'){
           showBanner('นำเข้าบิลคืนแล้ว · ' + (res.cn_billno || bn) + ' · ดูที่ใบลดหนี้ / รอจัดการ');
         }else{
-          showBanner('นำเข้าแล้ว · KBN ' + ((res.kcw_billno)||'') + ' · ปลดล็อกแก้ไขได้จากประวัติ');
+          showBanner(['นำเข้าแล้ว · KBN ' + ((res.kcw_billno)||'') + ' · ปลดล็อกแก้ไขได้จากประวัติ', ...(res.warnings||[])].join(' · '), !!(res.warnings||[]).length);
         }
         await loadLegacyBills().catch(()=>{});
       }catch(err){

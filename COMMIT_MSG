@@ -1,3 +1,3 @@
-fix(hq-receive): coerce amendment changes to a list for bill detail
+fix(hq-receive): keep vendor TAX ID in PIMAS.REMARKS
 
-Support overlay rows stored changes as a JSON object, so the history UI hit changes.slice is not a function when opening bills like KBN691200398. Normalize on read/write and guard the client without touching receive/stock/AP data.
+Stamping KBN into PIMAS.REMARKS dropped the TAX ID the purchase VAT report reads. New VAT bills, tax invoices, credit notes and claims now snapshot the creditor's registry identity, and adopt, amend and backfill scripts preserve an existing TAX ID.

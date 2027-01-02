@@ -312,6 +312,7 @@ def _amend_creditor(memory, monkeypatch, *, vendor="V1", newer=None, rows=(), **
 
 
 def test_creditor_change_moves_product_file_and_waiting_rows_only(memory, monkeypatch):
+    monkeypatch.setattr(receive_amend.vendor_tax, "load_tax_identity", lambda *a, **k: {})
     conn, out = _amend_creditor(memory, monkeypatch, rows=[
         _waiting(90, "A1", "V1"),
         _waiting(91, "A1", "V1", ORDERED="Y"),

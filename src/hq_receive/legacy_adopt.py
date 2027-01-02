@@ -12,6 +12,7 @@ from sqlalchemy import text
 from src.hq_receive import db, db_v2
 from src.hq_receive.docno import bn_prefix, format_bn
 from src.hq_receive.guards import HqReceiveError
+from src.hq_receive import vendor_tax
 from src.hq_receive.legacy_text import (
     format_pimas_remarks,
     normalize_return_claim_docno,
@@ -625,6 +626,8 @@ def _fetch_pimas_header(conn, billno: str, acctno: str = "") -> dict[str, Any]:
                    LTRIM(RTRIM(COALESCE(PO,''))) AS PO,
                    LTRIM(RTRIM(COALESCE(RE,''))) AS RE,
                    LTRIM(RTRIM(COALESCE(SALE,''))) AS SALE,
+                   LTRIM(RTRIM(COALESCE(ADDR1,''))) AS ADDR1,
+                   LTRIM(RTRIM(COALESCE(ADDR2,''))) AS ADDR2,
                    LTRIM(RTRIM(COALESCE(REMARKS,''))) AS REMARKS
             FROM dbo.PIMAS WITH (NOLOCK)
             WHERE LTRIM(RTRIM(BILLNO)) = :bn
@@ -697,9 +700,16 @@ def _find_overlay_by_kcw(kcw_billno: str) -> dict[str, Any] | None:
 
 
 def _stamp_pimas_remarks(
-    conn, *, billno: str, acctno: str, kcw_billno: str, receive_date: object
+    conn,
+    *,
+    billno: str,
+    acctno: str,
+    kcw_billno: str,
+    receive_date: object,
+    current_remarks: object = "",
 ) -> None:
-    remarks = format_pimas_remarks(kcw_billno, receive_date)
+    # Adopt keeps the tax id the bill was posted with; it never adds today's.
+    remarks = format_pimas_remarks(kcw_billno, receive_date, current=current_remarks)
     acct = str(acctno or "").strip()
     if not acct:
         raise HqReceiveError(
@@ -1229,8 +1239,21 @@ def _adopt_purchase(header: dict[str, Any], *, actor: str) -> dict[str, Any]:
             acctno=str(header.get("ACCTNO") or "").strip(),
             kcw_billno=kcw_billno,
             receive_date=bill_date or when,
+            current_remarks=header.get("REMARKS"),
         )
+    tax_identity = None
+    if vat_mode != "non_vat":
+        tax_identity = vendor_tax.snapshot_from_pimas(header)
+        if tax_identity["tax_id"]:
+            try:
+                with engine.connect() as conn:
+                    current = vendor_tax.load_tax_identity(conn, payload["vendor_acctno"])
+            except Exception:  # noqa: BLE001 - the bill is already adopted
+                current = {"issues": ["registry_unavailable"]}
+            tax_identity = vendor_tax.compare_snapshot(tax_identity, current)
     return {
+        "tax_identity": tax_identity,
+        "warnings": vendor_tax.tax_warnings(tax_identity),
         "kind": "purchase",
         "receipt": receipt,
         "adopted": True,

@@ -45,6 +45,7 @@ _PIMAS_SQL = text(
       LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE, '')))) AS BILLTYPE
     FROM dbo.PIMAS WITH (NOLOCK)
     WHERE LTRIM(RTRIM(BILLNO)) = :bn
+      AND LTRIM(RTRIM(ACCTNO)) = :acct
     """
 )
 
@@ -53,6 +54,8 @@ _UPDATE_SQL = text(
     UPDATE dbo.PIMAS
     SET REMARKS = :remarks
     WHERE LTRIM(RTRIM(BILLNO)) = :bn
+      AND LTRIM(RTRIM(ACCTNO)) = :acct
+      AND LTRIM(RTRIM(COALESCE(REMARKS, ''))) = :current
       AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(BILLTYPE, '')))) = '1'
       AND LTRIM(RTRIM(CONVERT(nvarchar(10), COALESCE(CANCELED, '')))) <> 'Y'
     """
@@ -145,7 +148,7 @@ def classify_overlay_vs_pimas(
     current = str(pimas.get("REMARKS") or "").strip()
     action = classify_remarks_stamp(kcw_billno=kcw, current_remarks=current)
     when = _pick_date(overlay, pimas.get("BILLDATE"))
-    target = format_pimas_remarks(kcw, when)
+    target = format_pimas_remarks(kcw, when, current=current)
     if action == "skip_same":
         return {
             **base,
@@ -158,7 +161,7 @@ def classify_overlay_vs_pimas(
         return {
             **base,
             "action": "conflict",
-            "reason": f"remarks already has different id: {current!r}",
+            "reason": f"remarks has different id or unreadable tax id: {current!r}",
             "current_remarks": current,
             "target_remarks": target,
         }
@@ -171,8 +174,8 @@ def classify_overlay_vs_pimas(
     }
 
 
-def _fetch_pimas(conn, billno: str) -> dict[str, Any] | None:
-    row = conn.execute(_PIMAS_SQL, {"bn": billno}).mappings().first()
+def _fetch_pimas(conn, billno: str, acctno: str) -> dict[str, Any] | None:
+    row = conn.execute(_PIMAS_SQL, {"bn": billno, "acct": acctno}).mappings().first()
     return dict(row) if row else None
 
 
@@ -197,7 +200,7 @@ def main() -> int:
 
     with engine.connect() as conn:
         for ov in overlays:
-            pimas = _fetch_pimas(conn, ov["pimas_billno"])
+            pimas = _fetch_pimas(conn, ov["pimas_billno"], ov["vendor_acctno"])
             row = classify_overlay_vs_pimas(ov, pimas)
             action = row["action"]
             if action == "plan":
@@ -241,7 +244,7 @@ def main() -> int:
         remarks = row["target_remarks"]
         try:
             with engine.begin() as conn:
-                updated = conn.execute(_UPDATE_SQL, {"remarks": remarks, "bn": bn})
+                updated = conn.execute(_UPDATE_SQL, {"remarks": remarks, "bn": bn, "acct": row["acctno"], "current": row["current_remarks"]})
                 if updated.rowcount != 1:
                     raise RuntimeError(f"rowcount={updated.rowcount}")
             print(f"  OK {bn} REMARKS={remarks!r}")

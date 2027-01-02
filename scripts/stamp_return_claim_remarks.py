@@ -139,7 +139,7 @@ def _classify(row: dict[str, Any]) -> dict[str, Any]:
     if not internal:
         return {**base, "action": "skip_not_internal", "reason": "BILLNO not KCCN/KCWN/KCDN form"}
     when = row.get("BILLDATE") or date.today()
-    target = format_pimas_remarks(internal, when)
+    target = format_pimas_remarks(internal, when, current=row.get("REMARKS"))
     action = classify_remarks_stamp(kcw_billno=internal, current_remarks=row.get("REMARKS"))
     if action == "skip_same":
         out = {**base, "action": "skip_same", "reason": "already stamped", "target_remarks": target}
@@ -275,7 +275,12 @@ def main() -> int:
         claimed_targets: set[str] = set()
         for row in migrate_sorted:
             vendor = row.get("noteno_vendor") or clean_vendor_billno(row["noteno"])
-            remarks = format_pimas_remarks(row["internal"] or row["billno"], row.get("billdate"))
+            remarks = format_pimas_remarks(
+                row["internal"] or row["billno"], row.get("billdate"), current=row["remarks"]
+            )
+            if row["action"] == "conflict":
+                print(f"  SKIP MIGRATE {row['billno']}: {row['reason']}")
+                continue
             if row.get("id") is None:
                 failed.append(f"migrate {row['billno']}: missing PIMAS.ID")
                 print(f"  FAIL MIGRATE {row['billno']}: missing PIMAS.ID")

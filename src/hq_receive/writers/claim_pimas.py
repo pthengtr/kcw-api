@@ -16,6 +16,7 @@ from sqlalchemy.exc import DBAPIError, ProgrammingError
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.docno import dn_prefix, format_dn, format_wn, wn_prefix
 from src.hq_receive.guards import HqReceiveError
+from src.hq_receive import vendor_tax
 from src.hq_receive.legacy_text import (
     ACCTNAME_LEN,
     SALE_LEN,
@@ -247,26 +248,32 @@ def insert_zero_money_stock_bill(
     # Stamp internal KCWN/KCDN into REMARKS (like purchase KBN / return KCCN)
     # so BILLNO can later become the vendor DN/CN without losing the KCW id.
     # NOTENO stays null for pay-notes.
-    remarks = format_pimas_remarks(billno, billdate)
+    tax_identity = vendor_tax.child_tax_identity(conn, acctno, source) if is_vat else None
+    if tax_identity:
+        plan["tax_warnings"] = vendor_tax.tax_warnings(tax_identity)
+    taxc = vendor_tax.pimas_tax_columns(tax_identity, acctname)
+    remarks = format_pimas_remarks(
+        billno, billdate, tax_id=(tax_identity or {}).get("tax_id")
+    )
     jourmode = "1" if is_vat else "2"
     vat_flag = 7.0 if is_vat else 0.0
 
     conn.execute(
         text(
-            """
+            f"""
             INSERT INTO dbo.PIMAS (
               JOURMODE, JOURTYPE, JOURDATE, JOURTIME, DEPTNO, BOOKNO,
               BILLTYPE, BILLDATE, BILLTIME, BILLNO, LINES, TAXIC,
               DISCOUNT, DEDUCT, BEFORETAX, VAT, TAX, AFTERTAX, EXEMPT, SVCCHG,
               PAID, CASHED, CASHAMT, CHKAMT, DUEAMT,
-              ACCTNO, ACCTNAME, PO, SALE, RE, NOTENO, REMARKS,
+              ACCTNO, ACCTNAME, {taxc["cols"]}PO, SALE, RE, NOTENO, REMARKS,
               POSTED1, POSTED2, CANCELED, DONE
             ) VALUES (
               :jourmode, 'PJ', :billdate, :jourtime, '1', :bookno,
               :billtype, :billdate, :billtime, :billno, :lines, 'N',
               0, 0, 0, :vat, 0, 0, 0, 0,
               'N', 'N', 0, 0, 0,
-              :acctno, :acctname, :po, :sale, :re, NULL, :remarks,
+              :acctno, :acctname, {taxc["vals"]}:po, :sale, :re, NULL, :remarks,
               'N', 'N', 'N', 'N'
             )
             """
@@ -282,7 +289,8 @@ def insert_zero_money_stock_bill(
             "lines": len(lines),
             "vat": vat_flag,
             "acctno": acctno,
-            "acctname": acctname,
+            "acctname": taxc["acctname"],
+            **taxc["params"],
             "po": source or None,
             "sale": legacy_staff_name(operator, SALE_LEN),
             "re": "ตัด30"[:10],
