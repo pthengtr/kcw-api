@@ -16,6 +16,7 @@ from src.hq_receive.calc import icmas_purchase_costs, resolve_bill_unit_price
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.docno import bn_prefix, format_bn
 from src.hq_receive.guards import HqReceiveError
+from src.hq_receive import vendor_tax
 from src.hq_receive.legacy_text import (
     ACCTNAME_LEN,
     PO_LEN,
@@ -767,9 +768,18 @@ def post_vendor_receive(
             # Stamp the same KBN into PIMAS.REMARKS for PARTS9 reverse lookup.
             billno = vendor_billno
             kcw_billno = _next_bn(conn, now)
+            tax_identity = (
+                vendor_tax.load_tax_identity(
+                    conn, acctno, extraction_id=receipt.get("extraction_id")
+                )
+                if _is_vat(tax, receipt)
+                else None
+            )
+            taxc = vendor_tax.pimas_tax_columns(tax_identity, acctname)
             remarks = format_pimas_remarks(
                 kcw_billno,
                 receipt.get("receive_date") or billdate,
+                tax_id=(tax_identity or {}).get("tax_id"),
             )
             # Delivery-note → GR (JOURMODE=2, no claimable VAT). Tax invoice later → JOURMODE=0.
             is_vat_bill = _is_vat(tax, receipt)
@@ -785,20 +795,20 @@ def post_vendor_receive(
 
             conn.execute(
                 text(
-                    """
+                    f"""
                     INSERT INTO dbo.PIMAS (
                       JOURMODE, JOURTYPE, JOURDATE, JOURTIME, DEPTNO, BOOKNO,
                       BILLTYPE, BILLDATE, BILLTIME, BILLNO, LINES, TAXIC,
                       DISCOUNT, DEDUCT, BEFORETAX, VAT, TAX, AFTERTAX, EXEMPT, SVCCHG,
                       PAID, CASHED, CASHAMT, CHKAMT, DUEAMT,
-                      ACCTNO, ACCTNAME, PO, SALE, RE, NOTENO, REMARKS,
+                      ACCTNO, ACCTNAME, {taxc["cols"]}PO, SALE, RE, NOTENO, REMARKS,
                       POSTED1, POSTED2, CANCELED, DONE
                     ) VALUES (
                       :jourmode, 'PJ', :billdate, :jourtime, '1', :bookno,
                       :billtype, :billdate, :billtime, :billno, :lines, :taxic,
                       :discount, 0, :beforetax, :vat, :tax, :aftertax, 0, 0,
                       'N', :cashed, 0, 0, :dueamt,
-                      :acctno, :acctname, :po, :sale, :re, NULL, :remarks,
+                      :acctno, :acctname, {taxc["vals"]}:po, :sale, :re, NULL, :remarks,
                       'N', 'N', 'N', 'N'
                     )
                     """
@@ -821,7 +831,8 @@ def post_vendor_receive(
                     "cashed": cashed,
                     "dueamt": 0 if cashed == "Y" else pimas_after,
                     "acctno": acctno,
-                    "acctname": acctname,
+                    "acctname": taxc["acctname"],
+                    **taxc["params"],
                     "po": po_field or None,
                     "sale": sale_name,
                     "re": re_name,
@@ -884,6 +895,7 @@ def post_vendor_receive(
                 for b, v in kept_vendors.items()
                 if v is not None and v.upper() != str(vendor_acct or "").upper()
             ]
+            warnings.extend(vendor_tax.tax_warnings(tax_identity))
             for i, line in enumerate(plan["lines"], start=1):
                 bcode = str(line.get("bcode") or "").strip()
                 qty, cost, amount = _money(line)
@@ -1049,4 +1061,5 @@ def post_vendor_receive(
         "tax": tax,
         "aftertax": after,
         "warnings": warnings,
+        "tax_identity": tax_identity,
     }

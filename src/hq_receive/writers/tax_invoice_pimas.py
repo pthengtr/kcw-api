@@ -15,6 +15,7 @@ from sqlalchemy.exc import DBAPIError, ProgrammingError
 
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.guards import HqReceiveError
+from src.hq_receive import vendor_tax
 from src.hq_receive.legacy_text import (
     ACCTNAME_LEN,
     PO_LEN,
@@ -23,6 +24,7 @@ from src.hq_receive.legacy_text import (
     clean_text,
     clean_vendor_billno,
     legacy_staff_name,
+    remarks_with_tax_id,
 )
 from src.hq_receive.writers.receive_pimas import (
     BILLTYPE,
@@ -152,7 +154,7 @@ def _vendor_jm0(
     ).mappings().all()
     found: dict[str, dict[str, Any]] = {}
     for r in rows:
-        more = re.search(r"\+(\d+)$", str(r["REMARKS"]))
+        more = re.search(r"\+(\d+)(?:##|$)", str(r["REMARKS"]))
         doc = found.setdefault(
             str(r["BILLNO"]),
             {
@@ -300,22 +302,29 @@ def post_tax_invoice_jm0(
             remarks = clean_text(
                 f"JM0 GR {po_field or ''}".strip() + (f" +{more}" if more > 0 else ""), 30
             )
+            tax_identity = vendor_tax.load_tax_identity(conn, acctno)
+            taxc = vendor_tax.pimas_tax_columns(tax_identity, acctname)
+            if tax_identity.get("tax_id"):
+                # The first GR is already in PO; keep only the marker and +N.
+                remarks = remarks_with_tax_id(
+                    "JM0 GR" + (f" +{more}" if more > 0 else ""), tax_identity["tax_id"]
+                )
             conn.execute(
                 text(
-                    """
+                    f"""
                     INSERT INTO dbo.PIMAS (
                       JOURMODE, JOURTYPE, JOURDATE, JOURTIME, DEPTNO, BOOKNO,
                       BILLTYPE, BILLDATE, BILLTIME, BILLNO, LINES, TAXIC,
                       DISCOUNT, DEDUCT, BEFORETAX, VAT, TAX, AFTERTAX, EXEMPT, SVCCHG,
                       PAID, CASHED, CASHAMT, CHKAMT, DUEAMT,
-                      ACCTNO, ACCTNAME, PO, SALE, RE, NOTENO, REMARKS,
+                      ACCTNO, ACCTNAME, {taxc["cols"]}PO, SALE, RE, NOTENO, REMARKS,
                       POSTED1, POSTED2, CANCELED, DONE
                     ) VALUES (
                       :jourmode, 'PJ', :billdate, :jourtime, '1', :bookno,
                       :billtype, :billdate, :billtime, :billno, :lines, 'N',
                       0, 0, :beforetax, 7.0, :tax, :aftertax, 0, 0,
                       'Y', 'N', 0, 0, 0,
-                      :acctno, :acctname, :po, :sale, :re, NULL, :remarks,
+                      :acctno, :acctname, {taxc["vals"]}:po, :sale, :re, NULL, :remarks,
                       'N', 'N', 'N', 'N'
                     )
                     """
@@ -333,7 +342,8 @@ def post_tax_invoice_jm0(
                     "tax": tax,
                     "aftertax": after,
                     "acctno": acctno,
-                    "acctname": acctname,
+                    "acctname": taxc["acctname"],
+                    **taxc["params"],
                     "po": po_field,
                     "sale": sale_name,
                     "re": re_name,
@@ -423,4 +433,6 @@ def post_tax_invoice_jm0(
         "status": "posted",
         "pimas_billno": billno,
         "jourmode": JM0,
+        "tax_identity": tax_identity,
+        "warnings": vendor_tax.tax_warnings(tax_identity),
     }

@@ -12,6 +12,7 @@ from sqlalchemy.exc import DBAPIError, ProgrammingError
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.docno import cn_prefix, format_cn
 from src.hq_receive.guards import HqReceiveError
+from src.hq_receive import vendor_tax
 from src.hq_receive.legacy_text import (
     ACCTNAME_LEN,
     SALE_LEN,
@@ -246,26 +247,32 @@ def insert_credit_note(
     # Stamp internal KCCN/7KCCN into REMARKS (like purchase KBN) so BILLNO can
     # later become the vendor CN number without losing the KCW track. NOTENO
     # stays null for pay-notes.
-    remarks = format_pimas_remarks(billno, billdate)
+    tax_identity = vendor_tax.child_tax_identity(conn, acctno, source) if is_vat else None
+    if tax_identity:
+        plan["tax_warnings"] = vendor_tax.tax_warnings(tax_identity)
+    taxc = vendor_tax.pimas_tax_columns(tax_identity, acctname)
+    remarks = format_pimas_remarks(
+        billno, billdate, tax_id=(tax_identity or {}).get("tax_id")
+    )
     jourmode = "1" if is_vat else "2"
     vat_flag = 7.0 if is_vat else 0.0
 
     conn.execute(
         text(
-            """
+            f"""
             INSERT INTO dbo.PIMAS (
               JOURMODE, JOURTYPE, JOURDATE, JOURTIME, DEPTNO, BOOKNO,
               BILLTYPE, BILLDATE, BILLTIME, BILLNO, LINES, TAXIC,
               DISCOUNT, DEDUCT, BEFORETAX, VAT, TAX, AFTERTAX, EXEMPT, SVCCHG,
               PAID, CASHED, CASHAMT, CHKAMT, DUEAMT,
-              ACCTNO, ACCTNAME, PO, SALE, RE, NOTENO, REMARKS,
+              ACCTNO, ACCTNAME, {taxc["cols"]}PO, SALE, RE, NOTENO, REMARKS,
               POSTED1, POSTED2, CANCELED, DONE
             ) VALUES (
               :jourmode, 'PJ', :billdate, :jourtime, '1', :bookno,
               :billtype, :billdate, :billtime, :billno, :lines, 'N',
               0, 0, :beforetax, :vat, :tax, :aftertax, 0, 0,
               'N', 'N', 0, 0, :dueamt,
-              :acctno, :acctname, :po, :sale, :re, NULL, :remarks,
+              :acctno, :acctname, {taxc["vals"]}:po, :sale, :re, NULL, :remarks,
               'N', 'N', 'N', 'N'
             )
             """
@@ -285,7 +292,8 @@ def insert_credit_note(
             "aftertax": after,
             "dueamt": after,
             "acctno": acctno,
-            "acctname": acctname,
+            "acctname": taxc["acctname"],
+            **taxc["params"],
             "po": source or None,
             "sale": legacy_staff_name(operator, SALE_LEN),
             "re": "ตัด30"[:10],
@@ -735,7 +743,9 @@ def stamp_vendor_doc_billno(
     old_billno = str(row.get("BILLNO") or "").strip()
     old_acct = str(row.get("ACCTNO") or "").strip()
     stamped = parse_internal_docno_from_remarks(row.get("REMARKS")) or internal
-    remarks = format_pimas_remarks(stamped, row.get("BILLDATE"))
+    remarks = format_pimas_remarks(
+        stamped, row.get("BILLDATE"), current=row.get("REMARKS")
+    )
 
     if old_billno.upper() == new_billno.upper():
         conn.execute(

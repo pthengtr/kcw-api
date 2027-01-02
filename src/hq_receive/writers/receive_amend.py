@@ -69,6 +69,7 @@ from sqlalchemy.exc import DBAPIError, ProgrammingError
 from src.hq_receive.calc import icmas_purchase_costs, resolve_bill_unit_price
 from src.hq_receive.config import get_hq_receive_settings
 from src.hq_receive.guards import HqReceiveError
+from src.hq_receive import vendor_tax
 from src.hq_receive.legacy_text import (
     ACCTNAME_LEN,
     NOTENO_COL_LEN,
@@ -76,6 +77,7 @@ from src.hq_receive.legacy_text import (
     clean_text,
     clean_vendor_billno,
     format_pimas_remarks,
+    remarks_has_tax_data,
     normalize_kcw_billno,
     rcvdno_for_billno,
 )
@@ -528,6 +530,10 @@ _AMEND_PIMAS_HEAD_SQL = """
       LTRIM(RTRIM(BILLNO)) AS BILLNO, BILLDATE,
       LTRIM(RTRIM(COALESCE(ACCTNO,''))) AS ACCTNO,
       LTRIM(RTRIM(COALESCE(NOTENO,''))) AS NOTENO,
+      LTRIM(RTRIM(COALESCE(REMARKS,''))) AS REMARKS,
+      LTRIM(RTRIM(COALESCE(ACCTNAME,''))) AS ACCTNAME,
+      LTRIM(RTRIM(COALESCE(ADDR1,''))) AS ADDR1,
+      LTRIM(RTRIM(COALESCE(ADDR2,''))) AS ADDR2,
       CONVERT(float, COALESCE(BEFORETAX,0)) AS BEFORETAX,
       CONVERT(float, COALESCE(TAX,0)) AS TAX,
       CONVERT(float, COALESCE(AFTERTAX,0)) AS AFTERTAX,
@@ -1160,6 +1166,7 @@ def amend_vendor_receive(
     vendor_changes: list[dict[str, Any]] = []
     healed_pimas = False
     paid_bill: dict[str, str] | None = None
+    tax_before: dict[str, Any] | None = None
     payment_stamp_cleared: dict[str, Any] | None = None
     engine = writer_engine_for_branch("hq")
     try:
@@ -1415,6 +1422,43 @@ def amend_vendor_receive(
             if vendor_changed:
                 vendor_sql = ", ACCTNO = :acctno, ACCTNAME = :acctname"
                 vendor_params = {"acctno": new_acctno[:10], "acctname": new_acctname}
+            # Tax snapshot: kept as posted. Only an explicit creditor change, or a bill
+            # that first becomes a VAT bill here, takes today's registry.
+            current_remarks = str(head.get("REMARKS") or "").strip()
+            remarks = format_pimas_remarks(kcw_for_remarks or "", day, current=current_remarks)
+            if paid_bill is None and (vendor_changed or is_vat_bill):
+                snap = vendor_tax.snapshot_from_pimas(head)
+                if vendor_changed or (
+                    not remarks_has_tax_data(current_remarks)
+                    and becomes_vat_bill(old_receipt, new_receipt)
+                ):
+                    tax_before = {**snap, "remarks": current_remarks}
+                    ident = (
+                        vendor_tax.load_tax_identity(
+                            conn, new_acctno, extraction_id=new_receipt.get("extraction_id")
+                        )
+                        if is_vat_bill
+                        else {}
+                    )
+                    taxc = vendor_tax.pimas_tax_columns(ident, new_acctname)
+                    remarks = format_pimas_remarks(
+                        kcw_for_remarks or "", day, tax_id=ident.get("tax_id")
+                    )
+                    if vendor_changed or (taxc["params"] and not snap["address"]):
+                        vendor_sql += ", ADDR1 = :addr1, ADDR2 = :addr2"
+                        vendor_params.update(
+                            addr1=taxc["params"].get("addr1"), addr2=taxc["params"].get("addr2")
+                        )
+                    if vendor_changed:
+                        vendor_params["acctname"] = taxc["acctname"]
+                    elif taxc["params"] and not snap["branch_code"]:
+                        vendor_sql += ", ACCTNAME = :acctname"
+                        vendor_params["acctname"] = taxc["acctname"]
+                    warnings.extend(vendor_tax.tax_warnings(ident))
+                elif not snap["tax_id"]:
+                    warnings.extend(
+                        vendor_tax.tax_warnings({**snap, "issues": ["tax_id_missing"]})
+                    )
             # Header still has the posted creditor and receive date until this UPDATE.
             own_sql, own_params = _pimas_own_sql(posted_acct, posted_day)
             if paid_bill is not None:
@@ -1837,6 +1881,7 @@ def amend_vendor_receive(
         "cost_applied": applied_cost,
         "paid_bill": paid_bill,
         "payment_stamp_cleared": payment_stamp_cleared,
+        "tax_snapshot_before": tax_before,
         "po_changes": plan["po_changes"],
         "vendor_changes": vendor_changes,
         "warnings": warnings,

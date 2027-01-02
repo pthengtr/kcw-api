@@ -65,7 +65,7 @@ PARTS9 is written first, then the overlay (header → variance follow-up → all
 | Another invoice posted at the same moment | `tax_inv_concurrent` — checked inside the PARTS9 transaction |
 | Bill unlocked and changed from ใบส่งของ / ไม่มี VAT to บิล VAT | `amend_tax_unlinked` (or `amend_tax_concurrent` inside the transaction) — the invoice already claims that VAT |
 
-PARTS9 keeps the first GR in `PO` and only a count (`+N`) in `REMARKS`, so the other DOs of a multi-DO invoice are recognised by vendor + shared product code.
+PARTS9 keeps the first GR in `PO` and only a count (`+N`) in `REMARKS` (`JM0 GR +N##<TAX ID>` when known), so the other DOs of a multi-DO invoice are recognised by vendor + shared product code.
 
 ## 4. VAT BI / pay-notes
 

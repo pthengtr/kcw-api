@@ -717,6 +717,7 @@ def create_tax_invoice(
             extra={"tax_inv_no": no},
         ) from exc
     doc["variance"] = variance
+    doc["warnings"] = list(parts9.get("warnings") or [])
     doc["matched_net"] = matched_net
     doc["difference"] = difference
     doc["allocations"] = [*saved, *new_allocations]

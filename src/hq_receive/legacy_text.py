@@ -130,14 +130,73 @@ def remarks_date_str(value: object = None, *, fallback: date | datetime | None =
     return f"{d.day:02d}/{d.month:02d}/{yy:02d}"
 
 
-def format_pimas_remarks(kcw_billno: object, receive_date: object = None) -> str:
+def normalize_tax_id(value: object) -> str:
+    """13-digit taxpayer id as text (leading zero kept), or ``''``."""
+    raw = re.sub(r"[\s-]", "", str(value or ""))
+    if not re.fullmatch(r"[0-9]{13}", raw) or raw.startswith("000000000000"):
+        return ""
+    return raw
+
+
+def tax_id_checksum_ok(tax_id: str) -> bool:
+    total = sum(int(d) * (13 - i) for i, d in enumerate(tax_id[:12]))
+    return len(tax_id) == 13 and (11 - total % 11) % 10 == int(tax_id[12])
+
+
+def parse_tax_id_from_remarks(remarks: object) -> str:
+    """Tax id PARTS9 keeps after ``##`` in ``PIMAS.REMARKS`` (same tail the VAT report reads)."""
+    raw = str(remarks or "")
+    if "#" not in raw:
+        return ""
+    return normalize_tax_id(raw.rsplit("#", 1)[-1])
+
+
+def remarks_has_tax_data(remarks: object) -> bool:
+    raw = str(remarks or "")
+    return "#" in raw or len(re.sub(r"[^0-9]", "", raw)) == 13 and not parse_internal_docno_from_remarks(raw)
+
+
+def remarks_with_tax_id(prefix: str, tax_id: str) -> str:
+    """``<prefix>##<tax id>``. Never truncates: both parts must fit whole."""
+    out = f"{prefix}##{tax_id}"
+    if len(out.encode("utf-16-le")) // 2 > REMARKS_LEN:
+        raise ValueError(f"REMARKS too long for tax id: {prefix!r}")
+    return out
+
+
+def format_pimas_remarks(
+    kcw_billno: object,
+    receive_date: object = None,
+    *,
+    tax_id: object = "",
+    current: object = "",
+) -> str:
     """``KBN691200001 12/12/69`` or ``KCCN6912-001 12/12/69`` for ``PIMAS.REMARKS``.
+
+    With a tax id: ``KBN691200001##0105528034221``. Id, date and tax id do not fit
+    together, so the date is left to ``PIMAS.BILLDATE``. A tax id already in
+    ``current`` wins over ``tax_id``; tax data that cannot be carried over whole
+    leaves ``current`` untouched.
 
     Max 30 UTF-16 chars. Used for purchase KBN and return/claim KCCN/KCWN/KCDN
     so PARTS9 keeps the internal id after ``BILLNO`` is later replaced by the
     vendor document number. ``NOTENO`` stays free for pay-notes.
     """
     kcw = normalize_internal_docno(kcw_billno) or str(kcw_billno or "").strip().upper()
+    old = str(current or "").strip()
+    if remarks_has_tax_data(old):
+        kept = parse_tax_id_from_remarks(old)
+        if not kept:
+            return old
+        head = kcw or remarks_date_str(receive_date)
+        if len(f"{head}##{kept}".encode("utf-16-le")) // 2 > REMARKS_LEN:
+            return old
+        return remarks_with_tax_id(head, kept)
+    tid = normalize_tax_id(tax_id)
+    if tid:
+        head = kcw or remarks_date_str(receive_date)
+        if len(f"{head}##{tid}".encode("utf-16-le")) // 2 <= REMARKS_LEN:
+            return remarks_with_tax_id(head, tid)
     if not kcw:
         return clean_text(remarks_date_str(receive_date), REMARKS_LEN)
     return clean_text(f"{kcw} {remarks_date_str(receive_date)}", REMARKS_LEN)
@@ -153,6 +212,9 @@ def classify_remarks_stamp(*, kcw_billno: object, current_remarks: object) -> st
         return "conflict"
     have = parse_internal_docno_from_remarks(current_remarks)
     if have is None:
+        raw = str(current_remarks or "").strip()
+        if remarks_has_tax_data(raw) and not parse_tax_id_from_remarks(raw):
+            return "conflict"
         return "plan"
     if have == want:
         return "skip_same"

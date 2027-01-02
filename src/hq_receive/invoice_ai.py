@@ -37,6 +37,8 @@ Return JSON only. No markdown fences.
 Schema:
 {
   "vendor_name": string,
+  "vendor_tax_id": string,
+  "vendor_branch": string,
   "vendor_billno": string,
   "bill_date": string,
   "pay_method": string,
@@ -62,6 +64,9 @@ Schema:
 }
 
 Rules:
+- vendor_tax_id = the SELLER's 13-digit taxpayer id as text, keeping leading zeros. Never the buyer's.
+- vendor_branch = the SELLER's "สำนักงานใหญ่" or "สาขาที่ 00001".
+- Leave either empty when not clearly printed. Never guess.
 - vendor_billno = supplier invoice number (เลขที่บิล / Invoice No).
 - bill_date = YYYY-MM-DD when possible; else empty string.
 - lines = product rows only (รหัส/ชื่อ/จำนวน/ราคา), not totals.
@@ -142,6 +147,8 @@ def _normalize_structured(raw: dict[str, Any]) -> dict[str, Any]:
             bill_date = ""
     return {
         "vendor_name": str(raw.get("vendor_name") or "").strip(),
+        "vendor_tax_id": str(raw.get("vendor_tax_id") or "").strip(),
+        "vendor_branch": str(raw.get("vendor_branch") or "").strip(),
         "vendor_billno": clean_ocr_vendor_billno(raw.get("vendor_billno") or raw.get("billno")),
         "bill_date": bill_date,
         "pay_method": str(raw.get("pay_method") or "").strip(),

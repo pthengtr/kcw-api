@@ -1410,6 +1410,7 @@ def amend_receipt(
             "pimas_billno_healed": healed,
             "paid_bill": result.get("paid_bill"),
             "payment_stamp_cleared": result.get("payment_stamp_cleared"),
+            "tax_snapshot_before": result.get("tax_snapshot_before"),
         },
         "sticker_increase": any(c["new_qty"] > c["old_qty"] for c in sticker_changes),
     }
@@ -1975,7 +1976,7 @@ def credit_claim_goods(
         operator=actor,
     )
     credit_note_row = None
-    warnings: list[str] = []
+    warnings: list[str] = list((result.get("credit_note") or {}).get("tax_warnings") or [])
     cn_meta = result.get("credit_note") or {}
     cn_billno = result.get("cn_billno") or cn_meta.get("cn_billno")
     claim_row = claim
@@ -2159,7 +2160,7 @@ def convert_return_to_claim(
         vendor_acctno=str(cn.get("vendor_acctno") or receipt.get("vendor_acctno") or ""),
     )
     claim_row = None
-    warnings: list[str] = []
+    warnings: list[str] = list((result.get("claim") or {}).get("tax_warnings") or [])
     claim_meta = result.get("claim") or {}
     wn_billno = result.get("wn_billno") or claim_meta.get("wn_billno")
     if claim_meta and wn_billno and not result.get("dry_run"):
@@ -2549,7 +2550,7 @@ def return_goods(receipt_id: str, body: dict[str, Any], *, actor: str) -> dict[s
         operator=actor,
     )
     credit_note_row = None
-    warnings: list[str] = []
+    warnings: list[str] = list((result.get("credit_note") or {}).get("tax_warnings") or [])
     cn_meta = result.get("credit_note") or {}
     cn_billno = result.get("cn_billno") or cn_meta.get("cn_billno")
     if cn_meta and cn_billno and not result.get("dry_run"):
@@ -2624,7 +2625,7 @@ def claim_goods(receipt_id: str, body: dict[str, Any], *, actor: str) -> dict[st
         operator=actor,
     )
     claim_row = None
-    warnings: list[str] = []
+    warnings: list[str] = list((result.get("claim") or {}).get("tax_warnings") or [])
     claim_meta = result.get("claim") or {}
     wn_billno = result.get("wn_billno") or claim_meta.get("wn_billno")
     if claim_meta and wn_billno and not result.get("dry_run"):
@@ -2809,7 +2810,7 @@ def receive_claim_goods(
         raise HqReceiveError("claim_receive_empty", "ระบุจำนวนที่รับของเคลม")
 
     result = post_claim_receive(claim, lines=receive_lines, operator=actor)
-    warnings: list[str] = []
+    warnings: list[str] = list((result.get("receive") or {}).get("tax_warnings") or [])
     updated = claim
     dn_billno = result.get("dn_billno") or (result.get("receive") or {}).get("dn_billno")
     putaway_receipt: dict[str, Any] | None = None
