@@ -1,3 +1,3 @@
-fix(hq-receive): keep vendor TAX ID in PIMAS.REMARKS
+feat(ap-ar): add payment-day discount and block closing debt on a mismatch
 
-Stamping KBN into PIMAS.REMARKS dropped the TAX ID the purchase VAT report reads. New VAT bills, tax invoices, credit notes and claims now snapshot the creditor's registry identity, and adopt, amend and backfill scripts preserve an existing TAX ID.
+Staff had to edit an issued billing note to record a discount agreed on payment day, and pay-notes could close a payable when the amount paid was below net. Both services now take a separate pay_discount, keep the note unchanged, and require actual payment to match the net before closing.

@@ -1180,9 +1180,12 @@ tr.row-receipt-canceled td.num { color:#b91c1c; text-decoration:line-through; }
       <div><div class="k">ยอดบิล</div><div class="v" id="payBillAmt">0.00</div></div>
       <div><div class="k">เลขใบวางบิล</div><div class="v" id="payNote">—</div></div>
       <div><div class="k">ส่วนลด (จากใบวางบิล)</div><div class="v" id="payDiscountAmt">0.00</div></div>
+      <div id="payExtraSumWrap"><div class="k">ส่วนลดเพิ่มเติม (วันชำระ)</div><div class="v" id="payExtraAmt">0.00</div></div>
+      <div id="payActualSumWrap"><div class="k">ยอดรับจริง</div><div class="v" id="payActualAmt">0.00</div></div>
       <div class="net"><div class="k" id="payNetLabel">ยอดสุทธิ</div><div class="v" id="payNetAmt">0.00</div></div>
       <div id="payRemainWrap" class="hidden"><div class="k">ยอดค้างคืน</div><div class="v" id="payRemainAmt">0.00</div></div>
     </div>
+    <!--__PAY_DISCOUNT_FIELD__-->
     <h3 style="margin:.2rem 0 .45rem;font-size:.95rem" id="paySectionTitle">ข้อมูลการรับชำระ</h3>
     <label class="lbl" id="payMethodLabel">วิธีรับชำระ</label>
     <div class="methods" role="group" aria-label="วิธีรับชำระ" id="payMethods">
@@ -2425,13 +2428,16 @@ function renderDetBills(det) {
       </table>
     </div>`;
   const rem = (det && det.reminder) || (detailRow && detailRow.reminder) || {};
-  const disc = Number(totals.discount || 0);
+  const extraDisc = Number(totals.pay_discount || 0);
+  const disc = Number(extraDisc > 0 ? totals.note_discount : (totals.discount || 0));
   const net = Number(totals.netamt != null ? totals.netamt : 0);
   $('detBillSum').innerHTML = `<div class="det-sum">
     <div class="pay-line"><span>จำนวนบิล</span><strong>${totals.billcnt || bills.length} ฉบับ</strong></div>
     <div class="pay-line"><span>จำนวนเงินรวม</span><strong>${fmtMoney(totals.billamt)}</strong></div>
     <div class="pay-line"><span>ส่วนลด</span><strong>${esc(formatDiscountLabel(rem, disc))}</strong></div>
+    ${extraDisc > 0 ? `<div class="pay-line"><span>ส่วนลด ณ วันชำระเงิน</span><strong>${fmtMoney(extraDisc)}</strong></div>` : ''}
     <div class="pay-line pay-net"><span>ยอดสุทธิ</span><strong>${fmtMoney(net)}</strong></div>
+    ${totals.paid_amt != null ? `<div class="pay-line"><span>ยอดรับจริง</span><strong>${fmtMoney(totals.paid_amt)}</strong></div>` : ''}
     ${totals.net_text ? `<div class="muted" style="margin-top:.35rem">${esc(totals.net_text)}</div>` : ''}
   </div>`;
 }
@@ -2464,7 +2470,8 @@ function fillPrintSheet(det, row) {
   const taxId = String(debtor.tax_id || '').trim();
   const due = String(rem.due_date || remDue(row || {}) || '').slice(0, 10);
   const docDate = String(voucno ? (header.VOUCDATE || (row && row.VOUCDATE) || header.NOTEDATE) : (header.NOTEDATE || todayISO())).slice(0, 10);
-  const disc = Number(totals.discount || 0);
+  const extraDisc = Number(totals.pay_discount || 0);
+  const disc = Number(extraDisc > 0 ? totals.note_discount : (totals.discount || 0));
   const billamt = Number(totals.billamt != null ? totals.billamt : 0);
   const net = Number(totals.netamt != null ? totals.netamt : (billamt - disc));
   const isPvn = String(voucno || '').toUpperCase().startsWith('PVN')
@@ -2594,6 +2601,7 @@ function fillPrintSheet(det, row) {
         <div class="pv-tot">
           <div class="row"><span>จำนวนเงินรวม</span><span class="n">${fmtMoney(billamt)}</span></div>
           <div class="row"><span>ส่วนลด</span><span class="n">${esc(formatDiscountLabel(rem, disc))}</span></div>
+          ${extraDisc > 0 ? `<div class="row"><span>ส่วนลด ณ วันชำระเงิน</span><span class="n">${fmtMoney(extraDisc)}</span></div>` : ''}
           <div class="row pv-net"><span>ยอดสุทธิ</span><span class="n">${fmtMoney(net)}</span></div>
         </div>
       </div>
@@ -3350,6 +3358,7 @@ function updateMultiLiveTotals() {
     box.classList.toggle('bad', Math.abs(remain) > 0.01);
     box.classList.toggle('ok', Math.abs(remain) <= 0.01);
   }
+  if (settleMethod === 'multi') refreshPayActual();
 }
 function renderMultiChannels() {
   const list = $('multiChannelList');
@@ -3447,6 +3456,7 @@ function setSettleMethod(method) {
     renderMultiChannels();
   }
   updatePayProofVisibility();
+  refreshPayActual();
 }
 $('settleTransfer').onclick = () => setSettleMethod('transfer');
 $('settleCheque').onclick = () => setSettleMethod('cheque');
@@ -3526,6 +3536,19 @@ function applyPayDialogMode(isRefund, remain) {
   if ($('payMethods')) $('payMethods').setAttribute('aria-label', refund ? 'วิธีคืนเงิน' : 'วิธีรับชำระ');
 }
 /*__PAY_CONFIRM_JS__*/
+function payActualAmount() {
+  return settleMethod === 'multi' ? multiPaidTotal() : Number($('payChkamt').value || 0);
+}
+function onPayNetChanged(prev) {
+  const untouched = JSON.stringify(defaultMultiChannels(prev).map(c => [c.method, Number(c.amount)]))
+    === JSON.stringify(multiChannels.map(c => [c.method, Number(c.amount)]));
+  if (untouched) {
+    multiChannels = defaultMultiChannels(payTarget.netamt);
+    if (settleMethod === 'multi') renderMultiChannels();
+  } else {
+    updateMultiLiveTotals();
+  }
+}
 function openPay(acct, note, billamt, discount) {
   if (reopenIfPaySaving('dlgPay')) return;
   setPayState('dlgPay', '');
@@ -3562,6 +3585,7 @@ function openPay(acct, note, billamt, discount) {
   if ($('settleMulti')) $('settleMulti').classList.toggle('hidden', refund);
   setSettleMethod('transfer');
   stopTigerPoll();
+  resetPayDiscount();
   wireDatePickers($('dlgPay'));
   $('dlgPay').showModal();
 }
@@ -3585,9 +3609,12 @@ function renderTigerAwaiting(res, { refund }) {
     const multiHint = (res.settle_method === 'multi')
       ? ' — หลังตู้รับเงินสดสำเร็จ จะออกใบเสร็จรวมทุกช่องทาง'
       : '';
+    const extraHint = Number(res.pay_discount || 0) > 0
+      ? ` · ส่วนลด ณ วันชำระเงิน ${fmtMoney(res.pay_discount)}`
+      : '';
     $('payMsg').innerHTML =
       `<p class="ok">รอ Tiger ยืนยันรับเงินสด… (${st}` +
-      (tno ? ` · ${tno}` : '') + cashHint + `)${multiHint}</p>`;
+      (tno ? ` · ${tno}` : '') + cashHint + extraHint + `)${multiHint}</p>`;
     return;
   }
   // Cash refund: show voucher QR for staff to scan at Tiger (KCN payout pattern).
@@ -3732,6 +3759,8 @@ $('btnConfirmPay').onclick = async () => {
       pay_bank: $('payBankSelect').value.trim(),
     };
   }
+  if (!checkPayDiscount()) return;
+  payload.pay_discount = refund ? 0 : payExtraValue();
   $('payMsg').innerHTML = '';
   const ok = await confirmPay({
     title: refund ? 'ยืนยันบันทึกคืนเงินลูกค้า' : 'ยืนยันบันทึกรับชำระ',
@@ -3739,10 +3768,11 @@ $('btnConfirmPay').onclick = async () => {
       ['รหัสลูกหนี้', payload.acctno],
       ['เลขใบวางบิล', displayNoteno(payload.noteno)],
       [refund ? 'วิธีคืนเงิน' : 'วิธีชำระ', payMethodSummary(payload)],
+      ...payDiscountConfirmRows(),
     ],
     amountLabel: refund ? 'ยอดเงินที่คืน' : 'ยอดเงิน',
     amount: payload.chkamt,
-    note: payConfirmNoteText(payload, refund),
+    note: payDiscountConfirmNote(payConfirmNoteText(payload, refund)),
     okLabel: refund ? 'ยืนยันคืนเงิน' : 'ยืนยันรับชำระ',
   });
   if (!ok) return;

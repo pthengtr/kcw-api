@@ -40,6 +40,12 @@ from src.pay_notes.matched_vat import MatchedVatError, note_bills_as_billed, wit
 from src.pay_notes.net import is_tailscale_cg_nat
 from src.pay_notes.baht_text import baht_text
 from src.pay_notes.noteno import display_noteno, noteno_meta
+from src.pay_notes.pay_discount import (
+    amount_matches,
+    paid_total,
+    resolve_pay_discount,
+    split_voucher_discount,
+)
 from src.pay_notes.remark import resolve_remark_fields
 from src.pay_notes.parts9 import (
     attach_voucher_payment,
@@ -299,6 +305,8 @@ class VoucherCreate(BaseModel):
     chkdate: str | None = None
     pay_bank: str = DEFAULT_PAY_BANK_KEY
     bank_gl: str | None = None  # legacy; prefer pay_bank
+    # Extra discount agreed on payment day; the note keeps its own discount_amount.
+    pay_discount: float = 0.0
 
 
 class VoucherCancel(BaseModel):
@@ -1444,14 +1452,20 @@ def _note_totals(header: dict[str, Any], reminder: dict[str, Any] | None) -> dic
     rem = reminder or {}
     if voucno:
         disc = float(header.get("DISCOUNT") or rem.get("discount_amount") or 0)
+        # KSS stores a zero total as NULL, e.g. note surcharge offset by a pay discount.
+        if not header.get("DISCOUNT") and disc < 0 and abs(float(header.get("NETAMT") or 0) - billamt) < 0.005:
+            disc = 0.0
         net = float(header.get("NETAMT") or 0) or round(billamt - disc, 2)
+        split = split_voucher_discount(disc, rem, netamt=net)
     else:
         disc = float(rem.get("discount_amount") or 0)
         net = round(billamt - disc, 2)
+        split = {"note_discount": disc, "pay_discount": 0.0}
     return {
         "billcnt": int(header.get("BILLCNT") or 0),
         "billamt": billamt,
         "discount": disc,
+        **split,
         "netamt": net,
         "net_text": baht_text(net),
     }
@@ -1492,6 +1506,8 @@ def _note_detail_response(settings, acctno: str, noteno: str):
         logger.exception("matched VAT unavailable for note %s/%s", acctno, noteno)
     bills = _with_vendor_bill_dates(acctno, bills)
     totals = _note_totals(header, rem)
+    if voucno:
+        totals["paid_amt"] = paid_total(payments)
     return {
         "header": header,
         "bills": bills,
@@ -1530,7 +1546,10 @@ def api_create_voucher(request: Request, body: VoucherCreate):
     # Negative discount is a surcharge so the payable net can match the vendor bill (e.g. -0.01).
     if disc - billamt > 1e-9:
         return JSONResponse({"error": "stored discount invalid"}, status_code=400)
-    net = round(billamt - disc, 2)
+    try:
+        pay_disc, disc, net = resolve_pay_discount(billamt, disc, body.pay_discount)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc), "code": "validation"}, status_code=400)
 
     method = (body.settle_method or "transfer").strip().lower()
     if method not in ("transfer", "cheque", "cash"):
@@ -1548,9 +1567,12 @@ def api_create_voucher(request: Request, body: VoucherCreate):
         return JSONResponse({"error": "CHKAMT required"}, status_code=400)
     if chkamt <= 0 and net > 1e-9:
         return JSONResponse({"error": "CHKAMT must be > 0"}, status_code=400)
-    if chkamt - net > 0.01:
+    if not amount_matches(chkamt, net, tolerance=0.01):
         return JSONResponse(
-            {"error": f"CHKAMT ({chkamt}) exceeds net payable ({net})"},
+            {
+                "error": f"ยอดจ่ายจริง ({chkamt:,.2f}) ไม่ตรงกับยอดสุทธิ ({net:,.2f}) — ยังไม่ปิดหนี้",
+                "code": "channel_mismatch",
+            },
             status_code=400,
         )
 
@@ -1596,7 +1618,14 @@ def api_create_voucher(request: Request, body: VoucherCreate):
             "updated_at": datetime.now(_BKK).isoformat(),
         },
     )
-    return {**result, "reminder": rem, "settle_method": method, "pay_bank": pay_acct["key"]}
+    return {
+        **result,
+        "note_discount": round(disc - pay_disc, 2),
+        "pay_discount": pay_disc,
+        "reminder": rem,
+        "settle_method": method,
+        "pay_bank": pay_acct["key"],
+    }
 
 
 @router.post("/api/vouchers/cancel")
@@ -1682,6 +1711,7 @@ def api_cancel_voucher(request: Request, body: VoucherCancel):
                 "snapshot": {
                     "billamt": kss.get("billamt"),
                     "discount": kss.get("discount"),
+                    **split_voucher_discount(kss.get("discount"), rem, netamt=kss.get("netamt")),
                     "netamt": kss.get("netamt"),
                     "voucdate": kss.get("voucdate"),
                     "settle_method": rem.get("settle_method"),

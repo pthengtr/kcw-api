@@ -52,6 +52,14 @@ Mixed VAT/Non-VAT bills → reject (`mixed_jourmode`). Voucher is **note-first o
 - Shows ส่วนลดจากใบวางบิล (read-only) to prevent double discount
 - Receive accounts: กรุงไทย 248-0-44244-6, 248-6-00138-7, 248-0-42113-9 · กสิกร 064-8-91723-6, 064-8-92039-3
 
+### ส่วนลด ณ วันชำระเงิน (payment-day discount)
+
+- `POST /api/vouchers` accepts optional `pay_discount` (baht, default 0), separate from the note's `discount_amount`, which is never changed. It must be > 0 and less than the amount due; refunds and adopted PARTS9 receipts reject it.
+- The voucher stores note discount + `pay_discount` in the existing KSS `DISCOUNT` column, with `NETAMT`/`PAYAMT`/`CHKAMT` after both. Bills, stock, cost and VAT are untouched. The split shown on detail, print and cancel history is `DISCOUNT − discount_amount` (`src/pay_notes/pay_discount.py`).
+- Totals carry `note_discount`, `pay_discount` and, once vouchered, `paid_amt`. Canceling the voucher drops the payment-day discount.
+- The backend refuses to close debt unless actual payment matches the net after discount. A shortfall is never treated as a discount.
+- Existing AR rounding tolerance (0.05) and the partial refund flow are unchanged. A resumed Tiger attempt keeps the discount it started with.
+
 ### Print format
 
 - Company header matches ใบ TO (logo / name / address / phone / tax id)

@@ -1465,9 +1465,12 @@ input[type="date"] { min-height:2.4rem; cursor:pointer; }
       <div><div class="k">ยอดบิล</div><div class="v" id="payBillAmt">0.00</div></div>
       <div><div class="k">เลขใบวางบิล</div><div class="v" id="payNote">—</div></div>
       <div><div class="k">ส่วนลด (จากใบวางบิล)</div><div class="v" id="payDiscountAmt">0.00</div></div>
+      <div id="payExtraSumWrap"><div class="k">ส่วนลดเพิ่มเติม (วันชำระ)</div><div class="v" id="payExtraAmt">0.00</div></div>
+      <div id="payActualSumWrap"><div class="k">ยอดจ่ายจริง</div><div class="v" id="payActualAmt">0.00</div></div>
       <div><div class="k">บัญชีปลายทาง</div><div class="v" id="payBankLine">—</div></div>
       <div class="net"><div class="k">ยอดสุทธิ</div><div class="v" id="payNetAmt">0.00</div></div>
     </div>
+    <!--__PAY_DISCOUNT_FIELD__-->
     <h3 style="margin:.2rem 0 .45rem;font-size:.95rem">ข้อมูลการจ่าย</h3>
     <label class="lbl">วิธีชำระ</label>
     <div class="methods" role="group" aria-label="วิธีชำระ">
@@ -2896,13 +2899,16 @@ function renderDetBills(det) {
       </table>
     </div>`;
   const rem = (det && det.reminder) || (detailRow && detailRow.reminder) || {};
-  const disc = Number(totals.discount || 0);
+  const extraDisc = Number(totals.pay_discount || 0);
+  const disc = Number(extraDisc > 0 ? totals.note_discount : (totals.discount || 0));
   const net = Number(totals.netamt != null ? totals.netamt : 0);
   $('detBillSum').innerHTML = `<div class="det-sum">
     <div class="pay-line"><span>จำนวนบิล</span><strong>${totals.billcnt || bills.length} ฉบับ</strong></div>
     <div class="pay-line"><span>จำนวนเงินรวม</span><strong>${fmtMoney(totals.billamt)}</strong></div>
     <div class="pay-line"><span>ส่วนลด</span><strong>${esc(formatDiscountLabel(rem, disc))}</strong></div>
+    ${extraDisc > 0 ? `<div class="pay-line"><span>ส่วนลด ณ วันชำระเงิน</span><strong>${fmtMoney(extraDisc)}</strong></div>` : ''}
     <div class="pay-line pay-net"><span>ยอดสุทธิ</span><strong>${fmtMoney(net)}</strong></div>
+    ${totals.paid_amt != null ? `<div class="pay-line"><span>ยอดจ่ายจริง</span><strong>${fmtMoney(totals.paid_amt)}</strong></div>` : ''}
     ${totals.net_text ? `<div class="muted" style="margin-top:.35rem">${esc(totals.net_text)}</div>` : ''}
   </div>`;
 }
@@ -2933,7 +2939,8 @@ function fillPrintSheet(det, row) {
   const title = voucno ? 'ใบสำคัญจ่าย / PAYMENT VOUCHER' : 'ใบวางบิล / BILLING NOTE';
   const docno = voucno || noteno;
   const month = billMonthLabel(bills);
-  const disc = Number(totals.discount || 0);
+  const extraDisc = Number(totals.pay_discount || 0);
+  const disc = Number(extraDisc > 0 ? totals.note_discount : (totals.discount || 0));
   const billamt = Number(totals.billamt != null ? totals.billamt : 0);
   const net = Number(totals.netamt != null ? totals.netamt : Math.max(0, billamt - disc));
   const billcnt = totals.billcnt || bills.length;
@@ -3028,6 +3035,7 @@ function fillPrintSheet(det, row) {
         <div class="pv-tot">
           <div class="row"><span>จำนวนเงินรวม</span><span class="n">${fmtMoney(billamt)}</span></div>
           <div class="row"><span>ส่วนลด</span><span class="n">${esc(formatDiscountLabel(rem, disc))}</span></div>
+          ${extraDisc > 0 ? `<div class="row"><span>ส่วนลด ณ วันชำระเงิน</span><span class="n">${fmtMoney(extraDisc)}</span></div>` : ''}
           <div class="row pv-net"><span>ยอดสุทธิ</span><span class="n">${fmtMoney(net)}</span></div>
         </div>
       </div>
@@ -3442,6 +3450,8 @@ $('editPayTransfer')?.addEventListener('click', () => setNotePayMethod('transfer
 $('editPayCheque')?.addEventListener('click', () => setNotePayMethod('cheque', 'edit'));
 
 /*__PAY_CONFIRM_JS__*/
+function payActualAmount() { return Number($('payChkamt').value || 0); }
+function onPayNetChanged() {}
 function openPay(acct, note, billamt, discount, bankname) {
   if (reopenIfPaySaving('dlgPay')) return;
   const bill = Number(billamt || 0);
@@ -3463,6 +3473,7 @@ function openPay(acct, note, billamt, discount, bankname) {
   $('payChkno').dataset.auto = '1';
   const intended = row ? noteSettleMethod(row) : 'transfer';
   setSettleMethod(intended === 'cheque' ? 'cheque' : (intended === 'cash' ? 'cash' : 'transfer'));
+  resetPayDiscount();
   wireDatePickers($('dlgPay'));
   $('dlgPay').showModal();
 }
@@ -3484,9 +3495,11 @@ $('btnConfirmPay').onclick = async () => {
   const payload = {
     acctno: payTarget.acctno, noteno: payTarget.noteno,
     settle_method: settleMethod, chkno, chkamt,
+    pay_discount: payExtraValue(),
     chkdate: $('payChkdate').value,
     pay_bank: $('payBankSelect').value.trim()
   };
+  if (!checkPayDiscount()) return;
   $('payMsg').innerHTML = '';
   const ok = await confirmPay({
     title: 'ยืนยันบันทึกการจ่าย',
@@ -3494,10 +3507,11 @@ $('btnConfirmPay').onclick = async () => {
       ['รหัสเจ้าหนี้', payload.acctno],
       ['เลขใบวางบิล', displayNoteno(payload.noteno)],
       ['วิธีชำระ', settleLabel(settleMethod) + (settleMethod === 'cheque' ? ` · เลขที่ ${chkno}` : '')],
+      ...payDiscountConfirmRows(),
     ],
     amountLabel: 'ยอดเงิน',
     amount: chkamt,
-    note: 'กดยืนยันเมื่อจ่ายเงินจริงแล้วเท่านั้น',
+    note: payDiscountConfirmNote('กดยืนยันเมื่อจ่ายเงินจริงแล้วเท่านั้น'),
     okLabel: 'ยืนยันบันทึกการจ่าย',
   });
   if (!ok) return;
