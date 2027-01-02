@@ -581,9 +581,10 @@ def sync_claim_receive_vendor_labels(
         return None
 
 
+# pay_method comes from the overlay row so an amended value wins over any older PARTS9 copy.
 _HISTORY_LIST_COLS = (
     "receipt_id,short_id,status,vendor_acctno,vendor_name,vendor_billno,"
-    "kcw_billno,pimas_billno,receive_date,net,doc_type,confirmed_at,updated_at,extraction_id"
+    "kcw_billno,pimas_billno,receive_date,net,pay_method,doc_type,confirmed_at,updated_at,extraction_id"
 )
 
 

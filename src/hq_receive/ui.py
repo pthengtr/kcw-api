@@ -130,6 +130,18 @@ dialog h3{margin:0 0 10px;font-size:16px}
 /*__PRODUCT_FORM_CSS__*/
 .hist-wrap{overflow-x:auto}
 .hist-wrap td.nowrap{white-space:nowrap}
+#historyTable .hist-pay{white-space:nowrap}
+#historyTable .chip.pay-credit{background:#e0e7ff;color:#3730a3}
+#historyTable .chip.pay-cash{background:#f3e8ff;color:#6b21a8}
+#historyTable .hist-pay .chip{padding:2px 7px}
+#historyTable .hist-pay-none{color:var(--muted)}
+#historyTable .hist-pay-inline{display:none}
+/* Narrow screens: tuck the pay method under the net amount so the table gets no wider. */
+@media (max-width:900px){
+  #historyTable .hist-pay{display:none}
+  #historyTable .hist-pay-inline{display:block;margin-top:3px}
+  #historyTable th .hist-pay-inline{font-size:11px;font-weight:500;color:var(--muted);margin-top:0}
+}
 .hist-wrap th.sortable{cursor:pointer;user-select:none;white-space:nowrap}
 .hist-wrap th.sortable:hover{color:#1d4ed8}
 .hist-wrap th .sort-arrow{display:inline-block;min-width:1em;margin-left:3px;color:#1d4ed8}
@@ -547,7 +559,8 @@ dialog h3{margin:0 0 10px;font-size:16px}
               <th class="sortable" data-sort="vendor_billno">เลขที่บิลเจ้าหนี้<span class="sort-arrow"></span></th>
               <th class="sortable" data-sort="vendor">รหัสบริษัท<span class="sort-arrow"></span></th>
               <th class="sortable" data-sort="bill">เลข BN<span class="sort-arrow"></span></th>
-              <th class="sortable num" data-sort="net">ยอดสุทธิ<span class="sort-arrow"></span></th>
+              <th class="sortable num" data-sort="net">ยอดสุทธิ<span class="sort-arrow"></span><span class="hist-pay-inline">วิธีชำระ</span></th>
+              <th class="hist-pay">วิธีชำระ</th>
               <th class="sortable" data-sort="status">สถานะ<span class="sort-arrow"></span></th><th></th>
             </tr></thead>
             <tbody id="historyList"></tbody>
@@ -3723,6 +3736,13 @@ function histDisplayStatus(r){
   if(histWaitingTax(r)) return 'รอใบกำกับภาษี';
   return histStatusLabel(r && r.status);
 }
+/* Bill pay method from the history row only. Unknown or empty stays blank. */
+function histPayMethodHtml(r){
+  const m = r && r.pay_method;
+  if(m === 'credit') return '<span class="chip pay-credit">ลงบัญชี</span>';
+  if(m === 'cash') return '<span class="chip pay-cash">ชำระสด</span>';
+  return '<span class="hist-pay-none">—</span>';
+}
 function histBillNo(r){
   // เลข BN column: prefer Supabase kcw_billno (KBN… / legacy BN…) over PARTS9 BILLNO.
   const k = String(r.kcw_billno || '').trim();
@@ -3792,7 +3812,8 @@ function renderHistory(){
       <td class="nowrap"><strong>${esc(histVendorBillNo(r) || '-')}</strong></td>
       <td title="${esc(r.vendor_name||'')}">${esc(r.vendor_acctno || '-')}</td>
       <td class="nowrap">${esc(histBillNo(r) || '-')}</td>
-      <td class="num">${money(r.net)}</td>
+      <td class="num">${money(r.net)}<span class="hist-pay-inline">${histPayMethodHtml(r)}</span></td>
+      <td class="hist-pay">${histPayMethodHtml(r)}</td>
       <td><span class="chip ${chip}">${esc(histDisplayStatus(r))}</span></td>
       <td><div class="acts"><button type="button" class="ghost" data-view>ดู</button>
         ${resumable ? '<button type="button" data-resume>ทำรายการต่อ</button>' : ''}

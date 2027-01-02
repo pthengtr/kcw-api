@@ -2283,6 +2283,8 @@ def test_admin_corrects_a_cheque_stamp_to_cash_shape(memory, monkeypatch):
     assert header["bookno"] == receive_amend.BOOKNO_CASH
     assert header["cashed"] == "Y" and header["dueamt"] == 0
     assert conn.sql("SET PAID = 'N'")
+    (listed,) = service.history_payload()["receipts"]
+    assert listed["pay_method"] == "cash"
 
 
 def test_staff_cannot_correct_a_cash_stamp(memory, monkeypatch):

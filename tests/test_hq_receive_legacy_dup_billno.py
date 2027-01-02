@@ -232,6 +232,23 @@ def test_adopt_7ktc_0130_does_not_touch_bm_0130(memory, monkeypatch):
     assert ei.value.extra.get("kcw_billno") == "KBN691200926"
 
 
+@pytest.mark.parametrize("cashed,expected", [("N", "credit"), ("Y", "cash")])
+def test_adopted_bill_pay_method_shows_in_history(memory, monkeypatch, cashed, expected):
+    parts = _Parts9([_header(CASHED=cashed)], LINES)
+    monkeypatch.setattr(legacy_adopt, "writer_engine_for_branch", lambda branch: _engine(parts))
+    monkeypatch.setattr(db_v2, "max_kcw_bn_seq", lambda prefix: 926)
+
+    rid = adopt_legacy_pimas("0130", actor="admin", vendor_acctno="7KTC")["receipt"]["receipt_id"]
+    assert db.list_history_page()["receipts"][0]["pay_method"] == expected
+
+    # A later overlay edit survives a retry against the stale PARTS9 copy.
+    edited = "cash" if expected == "credit" else "credit"
+    db._MEMORY[rid]["pay_method"] = edited
+    with pytest.raises(HqReceiveError):
+        adopt_legacy_pimas("0130", actor="admin", vendor_acctno="7KTC")
+    assert db.list_history_page()["receipts"][0]["pay_method"] == edited
+
+
 def test_adopt_without_creditor_refuses_shared_billno(memory, monkeypatch):
     parts = _Parts9([BM_0130, KTC_0130], LINES)
     monkeypatch.setattr(legacy_adopt, "writer_engine_for_branch", lambda branch: _engine(parts))
