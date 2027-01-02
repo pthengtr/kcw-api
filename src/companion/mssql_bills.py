@@ -276,3 +276,34 @@ def list_mssql_canceled_bill_ids(
     if frame.empty:
         return set()
     return {str(v).strip() for v in frame["ID"].tolist()}
+
+
+def list_mssql_tr_transfer_bills(
+    settings: CompanionBillSettings | None = None,
+    *,
+    engine: Engine | None = None,
+) -> list[PosBill]:
+    """SQL mirror of ``PosBill.is_tr_transfer``."""
+    settings = settings or get_companion_bill_settings()
+    if not settings.pos_mssql_bills_table:
+        raise ValueError("POS_MSSQL_BILLS_TABLE is required when POS_BILL_SOURCE=mssql")
+
+    table_sql = _quote_table_name(settings.pos_mssql_bills_table)
+    today_only = settings.pos_bills_mode == "today"
+    limit = int(settings.pos_bills_limit)
+    sql = text(
+        f"""
+        SELECT TOP ({limit})
+            {_select_columns_sql()}
+        FROM {table_sql}
+        WHERE {_base_where_sql(today_only=today_only, payout=False)}
+          AND [CHKAMT] > 0
+          AND UPPER(LTRIM(RTRIM(COALESCE([BILLNO], '')))) LIKE 'TR[0-9]%'
+        ORDER BY [BILLDATE] DESC, [BILLTIME] DESC
+        """
+    )
+    eng = engine or get_mssql_engine()
+    frame = pd.read_sql(sql, eng)
+    if frame.empty:
+        return []
+    return [b for b in frames_to_bills(frame, kind="collect") if b.is_tr_transfer()]

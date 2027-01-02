@@ -55,6 +55,20 @@ class CompanionBillSettings(BaseSettings):
         default="", validation_alias="RECON_FRONT_CASH_PREFIXES"
     )
 
+    # Static K SHOP Thai QR of the HQ company account; amount is filled per bill.
+    kshop_qr_template: str = Field(
+        default=(
+            "00020101021130810016A00000067701011201150107536000315010214"
+            "KB0000020912340320KPS004KB00000209123431690016A000000677010113"
+            "01030040214KB0000020912340420KPS004KB00000209123453037645802TH63042231"
+        ),
+        validation_alias="KSHOP_QR_TEMPLATE",
+    )
+    kshop_qr_payee_name: str = Field(
+        default="บจก. เกียรติชัยอะไหล่ยนต์ 2007",
+        validation_alias="KSHOP_QR_PAYEE_NAME",
+    )
+
     @field_validator("pos_bill_source", "pos_bills_mode", "recon_sales_source")
     @classmethod
     def normalize_choice(cls, value: str) -> str:

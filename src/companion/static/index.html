@@ -353,6 +353,7 @@
     .btn-qr { background: var(--qr-box); color: var(--on-qr); }
     .btn-cloud-qr { background: var(--qr-phone); color: var(--on-qr); }
     .btn-transfer { background: var(--request); color: var(--on-qr); }
+    .btn-tr-qr { background: #0f8a4f; color: #fff; }
     .btn-force { background: var(--ok-bg); color: var(--ok-fg); }
     .btn-cancel { background: var(--danger); color: var(--btn-cancel-text); }
     .btn-refresh, .btn-theme, .btn-back { background: var(--header-btn-bg); color: var(--header-btn-fg); min-width: var(--touch); }
@@ -406,6 +407,7 @@
     .hub-tile-qr { border-left: 4px solid var(--qr-phone); }
     .hub-tile-cn { border-left: 4px solid var(--warn); }
     .hub-tile-transfer { border-left: 4px solid var(--request); }
+    .hub-tile-trqr { border-left: 4px solid #0f8a4f; }
     .hub-tile-top {
       display: flex;
       width: 100%;
@@ -455,6 +457,7 @@
     .mode-bar[data-process="qr"] { box-shadow: inset 0 -2px 0 var(--qr-phone); }
     .mode-bar[data-process="cn"] { box-shadow: inset 0 -2px 0 var(--warn); }
     .mode-bar[data-process="transfer"] { box-shadow: inset 0 -2px 0 var(--request); }
+    .mode-bar[data-process="trqr"] { box-shadow: inset 0 -2px 0 #0f8a4f; }
     .mode-bar > div { min-width: 0; }
     .mode-bar-title { font-weight: 700; font-size: 0.98rem; overflow-wrap: anywhere; }
     .mode-bar-sub { color: var(--muted); font-size: 0.82rem; overflow-wrap: anywhere; }
@@ -991,6 +994,14 @@
       color: var(--text);
     }
     dialog.transfer-dialog { max-width: min(460px, calc(100vw - 2rem)); }
+    .trqr-image { display: block; margin: 0.6rem auto; max-width: 100%; max-height: 52dvh; border-radius: 10px; -webkit-touch-callout: default; }
+    .trqr-row { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: center; margin-bottom: 0.6rem; }
+    .timeline-panel[hidden], .transfer-form[hidden], .xfer-pager[hidden],
+    .qr-dialog-actions button[hidden] { display: none !important; }
+    .mode-bar[data-process="trqr"] ~ .desktop-table :is(th, td):nth-child(6) { display: none; }
+    .trqr-row > * { flex: 1 1 8rem; }
+    .trqr-row[hidden], .trqr-row [hidden], .trqr-hidden[hidden] { display: none !important; }
+    a.trqr-save { display: inline-flex; align-items: center; justify-content: center; min-height: var(--touch); padding: 0 1rem; border-radius: 8px; text-decoration: none; font-weight: 600; }
     .transfer-form { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 0.6rem; }
     .transfer-form input[type="text"],
     .transfer-form input[type="file"] {
@@ -1110,7 +1121,12 @@
       <p id="transferDialogBill"></p>
       <div class="qr-dialog-amount" id="transferDialogAmount"></div>
       <div class="transfer-form" id="transferForm">
-        <input type="file" id="transferFile" accept="image/jpeg,image/png,image/webp,image/*" />
+        <div class="trqr-row" id="transferPickers" hidden>
+          <button type="button" class="btn-dialog-secondary" id="transferCameraBtn">ถ่ายรูป</button>
+          <button type="button" class="btn-dialog-secondary" id="transferGalleryBtn">เลือกรูป</button>
+        </div>
+        <input type="file" class="trqr-hidden" id="transferCamera" accept="image/*" capture="environment" hidden />
+        <input type="file" class="trqr-hidden" id="transferFile" accept="image/jpeg,image/png,image/webp,image/*" />
         <img class="transfer-preview" id="transferPreview" alt="ตัวอย่างสลิป" hidden />
         <input type="text" id="transferNote" placeholder="หมายเหตุ (ถ้ามี)" maxlength="500" />
       </div>
@@ -1125,6 +1141,24 @@
       <button type="button" class="btn-send" id="transferConfirmBtn" hidden>ยืนยันยอดโอน</button>
       <button type="button" class="btn-send" id="transferSubmitBtn">บันทึก + ตรวจสลิป</button>
       <button type="button" class="btn-dialog-secondary" id="transferCloseBtn">ปิด</button>
+    </div>
+  </dialog>
+  <dialog class="alert-dialog transfer-dialog" id="trQrDialog" aria-labelledby="trQrTitle">
+    <div class="alert-dialog-inner">
+      <h3 id="trQrTitle">QR โอนบิล TR (K SHOP)</h3>
+      <p id="trQrBill"></p>
+      <img class="trqr-image trqr-hidden" id="trQrImage" alt="QR รับชำระเงิน" />
+      <div class="trqr-row" id="trQrShareRow">
+        <a class="trqr-save btn-dialog-secondary" id="trQrSave" download>บันทึกรูป</a>
+        <button type="button" class="btn-dialog-secondary" id="trQrShare" hidden>แชร์</button>
+      </div>
+      <p id="trQrHint">ให้ลูกค้าสแกนด้วยแอปธนาคาร หรือกดค้างที่รูปเพื่อบันทึก/ส่งต่อ เมื่อลูกค้าโอนแล้วให้แนบหลักฐานการชำระ</p>
+      <p id="trQrStatus"></p>
+    </div>
+    <div class="qr-dialog-actions">
+      <button type="button" class="btn-tr-qr" id="trQrEvidence">แนบหลักฐานการชำระ</button>
+      <button type="button" class="btn-cancel" id="trQrCancel">ยกเลิก QR</button>
+      <button type="button" class="btn-dialog-secondary" id="trQrClose">ปิด</button>
     </div>
   </dialog>
   <dialog class="alert-dialog hopper-dialog" id="hopperDialog" aria-labelledby="hopperDialogTitle">
@@ -1185,7 +1219,7 @@
   </header>
   <div id="message"></div>
   <section class="hub-view" id="hubView" aria-label="เมนู Companion">
-    <p class="hub-intro">เงินสดและโอนบิล VAT ส่งผ่านตู้ Tiger · บิลทั่วไปใช้ QR ออนไลน์ · คืนเงินลูกค้าที่ตู้ · โอนตรงแล้วแนบสลิป</p>
+    <p class="hub-intro">เงินสดส่งผ่านตู้ Tiger · บิล TR โอนใช้ QR K SHOP · บิลทั่วไปใช้ QR ออนไลน์ · คืนเงินลูกค้าที่ตู้ · โอนตรงแล้วแนบสลิป</p>
     <div class="hub-tiles">
       <button type="button" class="hub-tile hub-tile-cash" data-process="cash">
         <div class="hub-tile-top">
@@ -1193,6 +1227,13 @@
           <span class="hub-tile-badge" id="hubBadgeCash">—</span>
         </div>
         <span class="hub-tile-sub">รับชำระและยืนยันยอดผ่านตู้ Tiger</span>
+      </button>
+      <button type="button" class="hub-tile hub-tile-trqr" data-process="trqr">
+        <div class="hub-tile-top">
+          <span class="hub-tile-title">QR โอนบิล TR (K SHOP)</span>
+          <span class="hub-tile-badge" id="hubBadgeTrQr">—</span>
+        </div>
+        <span class="hub-tile-sub">สร้าง QR ให้ลูกค้าสแกน แล้วแนบหลักฐานการชำระ</span>
       </button>
       <button type="button" class="hub-tile hub-tile-qr" data-process="qr">
         <div class="hub-tile-top">
@@ -1309,7 +1350,7 @@
     <section class="panel timeline-panel" id="transferHistoryPanel" hidden>
       <h2>
         <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        ประวัติโอนตรง
+        <span id="xferHistoryTitle">ประวัติโอนตรง</span>
       </h2>
       <form class="xfer-search" id="xferSearchForm">
         <input id="xferQ" type="search" placeholder="เลขบิล / ยอด / เลขอ้างอิง / ผู้บันทึก" autocomplete="off" spellcheck="false" />
@@ -1328,8 +1369,15 @@
   </main>
   <script>
     const STORAGE_KEY = "kcw.companion.ui.v8";
-    const PROCESS_MODES = ["cash", "qr", "cn", "transfer"];
+    const PROCESS_MODES = ["cash", "qr", "cn", "transfer", "trqr"];
     const PROCESS_META = {
+      trqr: {
+        title: "QR โอนบิล TR (K SHOP)",
+        sub: "สร้าง QR ให้ลูกค้าสแกน แล้วแนบหลักฐานการชำระ",
+        header: "QR โอนบิล TR (K SHOP)",
+        billsTitle: "บิล TR ที่บันทึกเป็นเงินโอน",
+        emptyTimeline: "ยังไม่มี QR กด「สร้าง QR」",
+      },
       cash: {
         title: "เงินสด / โอนบิล VAT ผ่านตู้",
         sub: "รับชำระและยืนยันยอดผ่านตู้ Tiger",
@@ -2100,6 +2148,7 @@
       if (isPayoutBill(bill) || bill.payment_type === "voucher") return "voucher";
       if (bill.payment_type === "cloud_qr") return "cloud_qr";
       if (bill.payment_type === "external_transfer") return "external_transfer";
+      if (bill.payment_type === "tr_qr") return "tr_qr";
       if (bill.payment_type === "qr") return "qr";
       if (bill.payment_type === "cash") return "cash";
       return null;
@@ -2114,9 +2163,12 @@
     function billBelongsInMode(bill, processMode = state.processMode) {
       if (processMode === "cn") return isPayoutBill(bill);
       if (!isCollectBill(bill)) return false;
-      if (processMode !== "cash" && processMode !== "qr" && processMode !== "transfer") return false;
+      if (!["cash", "qr", "transfer", "trqr"].includes(processMode)) return false;
       const kind = attemptKind(bill);
-      if (kind === "external_transfer") return processMode === "transfer";
+      if (kind === "tr_qr") return processMode === "trqr";
+      if (kind === "external_transfer") {
+        return processMode === (isTrQrTransfer(bill.external_transfer) ? "trqr" : "transfer");
+      }
       const completed = bill.tiger_payment_status === "success"
         || bill.tiger_payment_status === "C";
       const locked = !!bill.payment_attempt_active || completed;
@@ -2124,6 +2176,8 @@
       if (locked && kind === "cash") return processMode === "cash";
       if (locked && (kind === "cloud_qr" || kind === "qr")) return processMode === "qr";
       if (processMode === "transfer") return transferEligibleTender(tenderHints(bill).tender);
+      if (processMode === "trqr") return !!bill.tr_transfer_eligible && !locked;
+      if (bill.tr_transfer_eligible) return false;
       const { tender } = tenderHints(bill);
       if (tender === "unknown") return true;
       // Part9 cash-only → cash menu; transfer/cheque (CHKAMT) → QR online.
@@ -2139,6 +2193,7 @@
       if (processMode === "qr") return kind === "cloud_qr";
       if (processMode === "cn") return kind === "voucher";
       if (processMode === "transfer") return kind === "external_transfer";
+      if (processMode === "trqr") return kind === "tr_qr" || kind === "external_transfer";
       return false;
     }
 
@@ -2152,7 +2207,19 @@
 
     function modeBills(processMode = state.processMode) {
       if (!processMode) return [];
-      return state.bills.filter((b) => billBelongsInMode(b, processMode));
+      return billsForMode(processMode).filter((b) => billBelongsInMode(b, processMode));
+    }
+
+    function isTrQrTransfer(t) {
+      return !!t && t.category === "tr_qr";
+    }
+
+    function isTransferMode(processMode = state.processMode) {
+      return processMode === "transfer" || processMode === "trqr";
+    }
+
+    function billsForMode(processMode) {
+      return processMode === "trqr" && state.trBills ? state.trBills : state.bills;
     }
 
     function crossModeBlockChip(bill) {
@@ -2169,6 +2236,9 @@
       if (kind === "voucher") {
         return `<span class="mode-block-chip">กำลังคืนเงิน CN — เปิดเมนูคืนเงิน / CN</span>`;
       }
+      if (kind === "tr_qr") {
+        return `<span class="mode-block-chip">รอหลักฐาน QR — เปิดเมนู QR โอนบิล TR</span>`;
+      }
       if (kind === "external_transfer") {
         return `<span class="mode-block-chip">บันทึกโอนตรงแล้ว — เปิดเมนูโอนตรง</span>`;
       }
@@ -2176,14 +2246,14 @@
     }
 
     function transferBadge() {
-      const rows = state.bills.filter((b) => attemptKind(b) === "external_transfer");
+      const rows = state.bills.filter((b) => attemptKind(b) === "external_transfer" && !isTrQrTransfer(b.external_transfer));
       const flagged = rows.filter((b) => b.external_transfer && b.external_transfer.flagged).length;
       return { recorded: rows.length, flagged };
     }
 
     function hubWorkCount(processMode) {
       let n = 0;
-      for (const bill of state.bills) {
+      for (const bill of billsForMode(processMode)) {
         if (!billBelongsInMode(bill, processMode)) continue;
         const bucket = billStatusBucket(bill);
         if (bucket === "unsent") {
@@ -2194,6 +2264,7 @@
         const kind = attemptKind(bill);
         if (processMode === "cash" && kind === "cash") n += 1;
         else if (processMode === "qr" && kind === "cloud_qr") n += 1;
+        else if (processMode === "trqr" && kind === "tr_qr") n += 1;
         else if (processMode === "cn" && (kind === "voucher" || isPayoutBill(bill))) n += 1;
       }
       return n;
@@ -2204,6 +2275,7 @@
         cash: document.getElementById("hubBadgeCash"),
         qr: document.getElementById("hubBadgeQr"),
         cn: document.getElementById("hubBadgeCn"),
+        trqr: document.getElementById("hubBadgeTrQr"),
       };
       const transferEl = document.getElementById("hubBadgeTransfer");
       if (transferEl) {
@@ -2233,6 +2305,7 @@
       syncToolbar();
       renderBills();
       maybeStartPolling();
+      if (next === "trqr") loadBills().catch(() => {});
     }
 
     function leaveProcessMode() {
@@ -2268,7 +2341,7 @@
       const meta = PROCESS_META[state.processMode];
       if (subtitle) {
         subtitle.textContent = onHub
-          ? "เลือกเมนูรับชำระ — ตู้ Tiger / QR ออนไลน์ / คืนเงิน / โอนตรง"
+          ? "เลือกเมนูรับชำระ — ตู้ Tiger / QR บิล TR / QR ออนไลน์ / คืนเงิน / โอนตรง"
           : (meta?.header || "");
       }
       if (!onHub && meta) {
@@ -2281,7 +2354,9 @@
         if (sub) sub.textContent = meta.sub;
         if (billsTitle) billsTitle.textContent = meta.billsTitle;
       }
-      const onTransfer = state.processMode === "transfer";
+      const onTransfer = isTransferMode();
+      document.getElementById("xferHistoryTitle").textContent =
+        state.processMode === "trqr" ? "ประวัติ QR โอนบิล TR" : "ประวัติโอนตรง";
       const timelinePanel = document.getElementById("timelinePanel");
       const historyPanel = document.getElementById("transferHistoryPanel");
       if (timelinePanel) timelinePanel.hidden = onTransfer;
@@ -2531,6 +2606,11 @@
           <button${cancelBusyAttr} type="button" data-action="${cancelAction}" data-attempt="${bill.payment_attempt_id || ""}" ${cancelDisabled ? "disabled" : ""}>${cancelLabel}</button>
         `;
 
+      if (state.processMode === "trqr" && attemptKind(bill) === "tr_qr") {
+        const label = bill.canceled ? "บิลถูกยกเลิก — จัดการ QR" : "ดู QR / แนบหลักฐาน";
+        return `<button class="btn-tr-qr" type="button" data-action="open-tr-qr" data-id="${bill.id}" ${actionBlocked(false) ? "disabled" : ""}>${ICONS.qr}<span> ${label}</span></button>`;
+      }
+
       // Bill voided in Part9: no send / QR. Paid history stays for review.
       if (bill.canceled) {
         const warn = escapeHtml(bill.cancel_warning || "บิลถูกยกเลิกใน PARTS9");
@@ -2563,7 +2643,11 @@
         `;
       }
 
-      if (state.processMode === "transfer") {
+      if (state.processMode === "trqr" && attemptKind(bill) !== "external_transfer") {
+        return `<button class="btn-tr-qr" type="button" data-action="open-tr-qr" data-id="${bill.id}" ${actionBlocked(false) ? "disabled" : ""}>${ICONS.qr}<span> สร้าง QR</span></button>`;
+      }
+
+      if (isTransferMode()) {
         if (!isCollectBill(bill)) return crossModeBlockChip(bill);
         if (attemptKind(bill) === "external_transfer") {
           const flagged = !!(bill.external_transfer && bill.external_transfer.flagged);
@@ -2650,6 +2734,10 @@
           event.stopPropagation();
           const action = btn.getAttribute("data-action");
           try {
+            if (action === "open-tr-qr") {
+              await openTrQrDialog(bill);
+              return;
+            }
             if (action === "record-transfer") {
               openTransferRecordDialog(bill);
               return;
@@ -2805,7 +2893,7 @@
     function selectBill(bill) {
       state.selectedBillId = bill.id;
       // External transfers have no Tiger timeline (history lives in the transfer panel).
-      state.selectedAttemptId = attemptKind(bill) === "external_transfer"
+      state.selectedAttemptId = ["external_transfer", "tr_qr"].includes(attemptKind(bill))
         ? null
         : (bill.payment_attempt_id || null);
       state.expandedPayload = new Set();
@@ -2841,7 +2929,7 @@
           <td>${isPayoutBill(bill) ? "−" : ""}${formatAmount(bill.amount)}</td>
           <td>${bill.pos_status || "—"}</td>
           <td>${bill.salesperson || "—"}</td>
-          <td><span class="${statusClass(bill.tiger_payment_status)}">${statusLabel(bill.tiger_payment_status)}</span></td>
+          <td><span class="${statusClass(bill.tiger_payment_status)}">${attemptKind(bill) === "tr_qr" ? "รอหลักฐานการชำระ" : statusLabel(bill.tiger_payment_status)}</span></td>
           <td>${bill.tiger_payment_no || "—"}</td>
           <td><div class="actions-cell">${buttonHtml(bill)}</div></td>
         `;
@@ -2860,7 +2948,7 @@
             <div class="bill-card-amount">${isPayoutBill(bill) ? "คืน " : ""}${formatAmount(bill.amount)}</div>
           </div>
           <div class="bill-card-meta">
-            <div>สถานะ Tiger: <strong><span class="${statusClass(bill.tiger_payment_status)}">${statusLabel(bill.tiger_payment_status)}</span></strong></div>
+            <div>สถานะ Tiger: <strong><span class="${statusClass(bill.tiger_payment_status)}">${attemptKind(bill) === "tr_qr" ? "รอหลักฐานการชำระ" : statusLabel(bill.tiger_payment_status)}</span></strong></div>
             <div>PAID (POS · info): <strong>${bill.pos_status || "—"}</strong></div>
             <div>พนักงานขาย: <strong>${bill.salesperson || "—"}</strong></div>
             <div>ผู้ส่ง: <strong>${submitterLabel(bill) || "—"}</strong></div>
@@ -3065,8 +3153,15 @@
           mode: state.mode,
           limit: state.limit,
         });
-        const data = await api(`/companion/bills?${qs.toString()}`);
+        const [data, trData] = await Promise.all([
+          api(`/companion/bills?${qs.toString()}`),
+          api(`/companion/tr-qr/bills?${qs.toString()}`).catch((err) => {
+            if (state.processMode === "trqr") throw err;
+            return null;
+          }),
+        ]);
         state.bills = data.bills || [];
+        state.trBills = trData ? (trData.bills || []) : null;
         if (data.mode === "latest" || data.mode === "today") {
           state.mode = data.mode;
         }
@@ -3133,7 +3228,7 @@
         || scope.some((b) => b.payment_attempt_active && modeOwnsAttempt(b));
       const wantPoll = state.processMode && anyActive;
       // 1s while QR dialog is open so cloud QR confirm shows sooner; 3s otherwise.
-      const intervalMs = state.openQrAttemptId ? 1000 : 3000;
+      const intervalMs = state.openQrAttemptId ? 1000 : state.processMode === "trqr" ? 15000 : 3000;
       if (!wantPoll) {
         if (state.pollTimer) {
           clearInterval(state.pollTimer);
@@ -3156,6 +3251,8 @@
     // ---- โอนนอกระบบ (external transfer) -------------------------------------
     const xfer = {
       billId: null,
+      trQrId: null,
+      file: null,
       transferId: null,
       current: null,
       busy: false,
@@ -3217,6 +3314,11 @@
     }
 
     function resetTransferDialog() {
+      xfer.file = null;
+      const split = !!xfer.trQrId;
+      document.getElementById("transferCamera").value = "";
+      document.getElementById("transferPickers").hidden = !split;
+      document.getElementById("transferFile").hidden = split;
       document.getElementById("transferFile").value = "";
       document.getElementById("transferNote").value = "";
       document.getElementById("transferConfirmNote").value = "";
@@ -3259,23 +3361,27 @@
       if (typeof dialog.showModal === "function" && !dialog.open) dialog.showModal();
     }
 
-    function openTransferRecordDialog(bill) {
+    function openTransferRecordDialog(bill, trQr = null) {
       xfer.billId = bill.id;
+      xfer.trQrId = trQr ? trQr.id : null;
       xfer.transferId = null;
       xfer.current = null;
       xfer.busy = false;
-      openTransferDialogShell({ title: "แนบสลิปโอน", bill, amount: bill.amount });
+      openTransferDialogShell(trQr
+        ? { title: "แนบหลักฐานการชำระ", bill, amount: trQr.amount }
+        : { title: "แนบสลิปโอน", bill, amount: bill.amount });
       syncTransferButtons("record");
     }
 
     async function openTransferViewDialog(transferId, bill) {
       if (!transferId) return;
       xfer.transferId = transferId;
+      xfer.trQrId = null;
       xfer.billId = bill ? bill.id : null;
       xfer.current = null;
       xfer.busy = false;
       openTransferDialogShell({
-        title: "สลิปโอนตรง",
+        title: state.processMode === "trqr" ? "หลักฐานการชำระ" : "สลิปโอนตรง",
         bill,
         amount: bill ? bill.amount : null,
       });
@@ -3286,10 +3392,11 @@
         const data = await api(`/companion/external-transfers/${encodeURIComponent(transferId)}`);
         const t = data.external_transfer;
         xfer.current = t;
+        const viewTitle = isTrQrTransfer(t) ? "หลักฐานการชำระ" : "สลิปโอนตรง";
         document.getElementById("transferDialogTitle").textContent = t.status === "cancelled"
-          ? "สลิปโอนตรง"
+          ? viewTitle
           : (t.admin_confirmed || t.admin_confirmed_at) ? "แอดมินตรวจสอบแล้ว"
-          : t.flagged ? "สลิปโอนตรง — รอตรวจ" : "สลิปโอนตรง";
+          : t.flagged ? `${viewTitle} — รอตรวจ` : viewTitle;
         document.getElementById("transferDialogBill").textContent = `บิล ${t.pos_bill_number}`;
         document.getElementById("transferDialogAmount").textContent = `฿${formatAmount(t.bill_amount)}`;
         document.getElementById("transferResult").innerHTML = externalTransferCardHtml(t);
@@ -3320,8 +3427,7 @@
 
     async function submitExternalTransfer() {
       const status = document.getElementById("transferDialogStatus");
-      const input = document.getElementById("transferFile");
-      const file = input.files && input.files[0];
+      const file = xfer.file;
       if (!file) {
         status.textContent = "เลือกรูปสลิปก่อน";
         return;
@@ -3334,7 +3440,10 @@
         const form = new FormData();
         form.append("file", upload, upload.name || "slip.jpg");
         form.append("note", document.getElementById("transferNote").value || "");
-        const res = await fetch(`/companion/bills/${encodeURIComponent(xfer.billId)}/external-transfer`, {
+        const uploadPath = xfer.trQrId
+          ? `/companion/tr-qr/${encodeURIComponent(xfer.trQrId)}/evidence`
+          : `/companion/bills/${encodeURIComponent(xfer.billId)}/external-transfer`;
+        const res = await fetch(uploadPath, {
           method: "POST",
           credentials: "same-origin",
           body: form,
@@ -3348,13 +3457,13 @@
         xfer.transferId = t.id;
         xfer.current = t;
         document.getElementById("transferDialogTitle").textContent = t.flagged
-          ? "บันทึกแล้ว — รอตรวจสลิป" : "บันทึกโอนตรงแล้ว";
+          ? "บันทึกแล้ว — รอตรวจสลิป" : isTrQrTransfer(t) ? "บันทึกการชำระแล้ว" : "บันทึกโอนตรงแล้ว";
         document.getElementById("transferResult").innerHTML = externalTransferCardHtml(t);
         status.textContent = "";
         xfer.busy = false;
         syncTransferButtons("view");
         await loadBills();
-        if (state.processMode === "transfer") loadTransferHistory({ page: 1 }).catch(() => {});
+        if (isTransferMode()) loadTransferHistory({ page: 1 }).catch(() => {});
       } catch (err) {
         xfer.busy = false;
         syncTransferButtons("record");
@@ -3386,7 +3495,7 @@
         xfer.busy = false;
         syncTransferButtons("view");
         await loadBills();
-        if (state.processMode === "transfer") loadTransferHistory({ page: xfer.historyPage }).catch(() => {});
+        if (isTransferMode()) loadTransferHistory({ page: xfer.historyPage }).catch(() => {});
       } catch (err) {
         xfer.busy = false;
         syncTransferButtons("view");
@@ -3413,7 +3522,7 @@
         xfer.busy = false;
         syncTransferButtons("viewCancelled");
         await loadBills();
-        if (state.processMode === "transfer") loadTransferHistory({ page: xfer.historyPage }).catch(() => {});
+        if (isTransferMode()) loadTransferHistory({ page: xfer.historyPage }).catch(() => {});
       } catch (err) {
         xfer.busy = false;
         syncTransferButtons("view");
@@ -3427,12 +3536,15 @@
       const q = document.getElementById("xferQ").value.trim();
       const from = document.getElementById("xferFrom").value;
       const to = document.getElementById("xferTo").value;
+      const forMode = state.processMode;
+      params.set("category", forMode === "trqr" ? "tr_qr" : "external");
       if (q) params.set("q", q);
       if (from) params.set("from", from);
       if (to) params.set("to", to);
       if (document.getElementById("xferFlagged").checked) params.set("flagged", "true");
       try {
         const data = await api(`/companion/external-transfers?${params.toString()}`);
+        if (forMode !== state.processMode) return;
         xfer.historyPage = data.page;
         xfer.historyTotal = data.total;
         const items = data.items || [];
@@ -3460,8 +3572,11 @@
       }
     }
 
-    document.getElementById("transferFile").addEventListener("change", (event) => {
+    function onTransferFilePicked(event) {
       const file = event.target.files && event.target.files[0];
+      if (!file && xfer.trQrId) return;
+      xfer.file = file || null;
+      document.getElementById("transferDialogStatus").textContent = "";
       const preview = document.getElementById("transferPreview");
       if (!file) {
         preview.hidden = true;
@@ -3470,7 +3585,12 @@
       }
       preview.src = URL.createObjectURL(file);
       preview.hidden = false;
-    });
+    }
+    for (const [inputId, btnId] of [["transferFile", "transferGalleryBtn"], ["transferCamera", "transferCameraBtn"]]) {
+      const input = document.getElementById(inputId);
+      input.addEventListener("change", onTransferFilePicked);
+      document.getElementById(btnId).onclick = () => { if (!xfer.busy) input.click(); };
+    }
     document.getElementById("transferSubmitBtn").onclick = () => { submitExternalTransfer(); };
     document.getElementById("transferConfirmBtn").onclick = () => { confirmExternalTransfer(); };
     document.getElementById("transferCancelBtn").onclick = () => { cancelExternalTransfer(); };
@@ -3490,9 +3610,105 @@
     document.getElementById("xferList").addEventListener("click", (event) => {
       const item = event.target.closest("[data-id]");
       if (!item) return;
-      const bill = state.bills.find((b) => b.payment_attempt_id === item.getAttribute("data-id"));
+      const bill = billsForMode(state.processMode).find((b) => b.payment_attempt_id === item.getAttribute("data-id"));
       openTransferViewDialog(item.getAttribute("data-id"), bill || null).catch(() => {});
     });
+
+    // ---- QR โอนบิล TR (K SHOP) ----------------------------------------------
+    const trqr = { bill: null, qr: null, file: null };
+
+    function closeTrQrDialog() {
+      const dialog = document.getElementById("trQrDialog");
+      if (dialog.open) dialog.close();
+      trqr.qr = null;
+      trqr.file = null;
+    }
+
+    async function prepareTrQrShare(qr) {
+      const shareBtn = document.getElementById("trQrShare");
+      shareBtn.hidden = true;
+      trqr.file = null;
+      if (!window.isSecureContext || !navigator.canShare || !navigator.share) return;
+      try {
+        const res = await fetch(qr.image_url, { credentials: "same-origin" });
+        if (!res.ok) return;
+        const file = new File([await res.blob()], `QR-${qr.pos_bill_number}.png`, { type: "image/png" });
+        if (trqr.qr !== qr || !navigator.canShare({ files: [file] })) return;
+        trqr.file = file;
+        shareBtn.hidden = false;
+      } catch (_) {
+        /* Save and long-press remain available. */
+      }
+    }
+
+    async function openTrQrDialog(bill) {
+      let qr = bill.tr_qr;
+      if (!qr) {
+        state.actionInFlight = { type: "send", billId: bill.id, paymentType: "tr_qr" };
+        renderBills();
+        const data = await api(`/companion/bills/${encodeURIComponent(bill.id)}/tr-qr`, { method: "POST" });
+        qr = data.tr_qr;
+      }
+      trqr.bill = bill;
+      trqr.qr = qr;
+      const canceled = !!bill.canceled;
+      document.getElementById("trQrBill").textContent = `บิล ${qr.pos_bill_number} · ฿${formatAmount(qr.amount)}`;
+      const img = document.getElementById("trQrImage");
+      img.hidden = canceled;
+      if (canceled) img.removeAttribute("src");
+      else img.src = qr.image_url;
+      document.getElementById("trQrShareRow").hidden = canceled;
+      document.getElementById("trQrHint").hidden = canceled;
+      document.getElementById("trQrEvidence").hidden = canceled;
+      document.getElementById("trQrCancel").disabled = false;
+      document.getElementById("trQrStatus").textContent = canceled ? "บิลนี้ถูกยกเลิกใน PARTS9 แล้ว กรุณายกเลิก QR" : "";
+      const save = document.getElementById("trQrSave");
+      save.href = `${qr.image_url}?download=true`;
+      save.setAttribute("download", `QR-${qr.pos_bill_number}.png`);
+      closeAlertDialog();
+      const dialog = document.getElementById("trQrDialog");
+      if (!dialog.open) dialog.showModal();
+      if (!canceled) prepareTrQrShare(qr);
+    }
+
+    document.getElementById("trQrShare").onclick = async () => {
+      if (!trqr.file) return;
+      try {
+        await navigator.share({ files: [trqr.file], title: `QR บิล ${trqr.qr.pos_bill_number}` });
+      } catch (err) {
+        if (err && err.name !== "AbortError") {
+          document.getElementById("trQrStatus").textContent = "แชร์ไม่สำเร็จ กรุณาบันทึกรูปแทน";
+        }
+      }
+    };
+    document.getElementById("trQrEvidence").onclick = () => {
+      const { bill, qr } = trqr;
+      if (!qr) return;
+      closeTrQrDialog();
+      openTransferRecordDialog(bill, qr);
+    };
+    document.getElementById("trQrCancel").onclick = async () => {
+      const qr = trqr.qr;
+      if (!qr) return;
+      const reason = (window.prompt("เหตุผลที่ยกเลิก QR นี้ (จำเป็น)\nลูกค้ายังสแกนรูป QR ที่ส่งไปแล้วได้") || "").trim();
+      if (!reason) return;
+      const btn = document.getElementById("trQrCancel");
+      const status = document.getElementById("trQrStatus");
+      btn.disabled = true;
+      status.textContent = "กำลังยกเลิก…";
+      try {
+        await api(`/companion/tr-qr/${encodeURIComponent(qr.id)}/cancel`, {
+          method: "POST",
+          body: JSON.stringify({ reason }),
+        });
+        closeTrQrDialog();
+        await loadBills();
+      } catch (err) {
+        btn.disabled = false;
+        status.textContent = friendlyErrorMessage(err);
+      }
+    };
+    document.getElementById("trQrClose").onclick = () => closeTrQrDialog();
 
     document.getElementById("backBtn").onclick = () => {
       leaveProcessMode();

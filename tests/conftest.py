@@ -98,6 +98,14 @@ def no_external_transfer_guard_by_default(monkeypatch):
         "has_recorded_external_transfer",
         lambda engine, pos_bill_id: False,
     )
+    from src.tiger_pay import tr_transfer_qr_repos
+
+    monkeypatch.setattr(
+        tr_transfer_qr_repos, "has_pending_tr_qr", lambda engine, pos_bill_id: False
+    )
+    monkeypatch.setattr(
+        tr_transfer_qr_repos, "list_pending_by_bill_ids", lambda engine, bill_ids: {}
+    )
     yield
 
 

@@ -585,16 +585,21 @@ def build_daily_report(
 
     # โอนนอกระบบ: bank transfer outside Tiger. Counts toward billed but never
     # touches machine cash / hopper variance.
-    ext_rows = [
+    from src.tiger_pay.external_transfer_repos import is_tr_qr
+
+    recorded = [
         row
         for row in (external_transfers or [])
         if str(row.get("status") or "recorded").lower() == "recorded"
     ]
+    ext_rows = [row for row in recorded if not is_tr_qr(row)]
+    tr_qr_rows = [row for row in recorded if is_tr_qr(row)]
     external_in = _sum_money(ext_rows, "bill_amount")
+    tr_qr_in = _sum_money(tr_qr_rows, "bill_amount")
     from src.tiger_pay.external_transfer_service import is_flagged
 
     external_flagged = [row for row in ext_rows if is_flagged(row)]
-    billed = billed + external_in
+    billed = billed + external_in + tr_qr_in
     # Cancelled cash that the success total never counted, then withdrawn.
     cash_in = cash_in + uncounted_cash_in(txns, withdrawals)
     withdraw_out = withdraw_out_amount(withdrawals)
@@ -623,6 +628,9 @@ def build_daily_report(
         "external_transfer_in": float(external_in),
         "external_transfer_count": len(ext_rows),
         "external_transfer_flagged_count": len(external_flagged),
+        "tr_qr_in": float(tr_qr_in),
+        "tr_qr_count": len(tr_qr_rows),
+        "tr_qr_flagged_count": sum(1 for row in tr_qr_rows if is_flagged(row)),
     }
 
 

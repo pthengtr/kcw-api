@@ -14,7 +14,7 @@ difference negative; front cash and external transfers are the amounts that
 legitimately explain that gap, and ``rounding`` is the (signed) satang that
 Tiger floors/ceils to whole baht on bills present on both sides::
 
-    remaining = diff_before + front_cash + external_transfer - rounding
+    remaining = diff_before + front_cash + external_transfer + tr_qr - rounding
 
 ``matched`` is only ever returned when both feeds were read in full, nothing is
 still pending, and ``remaining`` is zero.
@@ -58,6 +58,7 @@ GROUP_MATCHED = "matched"
 GROUP_ROUNDING = "rounding"
 GROUP_FRONT_CASH = "front_cash"
 GROUP_EXTERNAL = "external_transfer"
+GROUP_TR_QR = "tr_qr"
 GROUP_MISSING_TIGER = "missing_tiger"
 GROUP_TIGER_ONLY = "tiger_only"
 GROUP_AMOUNT_MISMATCH = "amount_mismatch"
@@ -67,6 +68,7 @@ GROUP_LABELS = {
     GROUP_ROUNDING: "ปัดเศษ",
     GROUP_FRONT_CASH: "เงินสดหน้าร้าน",
     GROUP_EXTERNAL: "โอนนอกระบบ",
+    GROUP_TR_QR: "QR โอนบิล TR (K SHOP)",
     GROUP_MISSING_TIGER: "มียอดขาย ไม่พบใน Tiger",
     GROUP_TIGER_ONLY: "มีใน Tiger ไม่พบยอดขายของวันนี้",
     GROUP_AMOUNT_MISMATCH: "ยอดไม่ตรงกัน",
@@ -297,6 +299,8 @@ def _transfer_issue(transfer: dict[str, Any], sales_amount: Decimal) -> str | No
         transfer.get("ai_status") or "ok"
     ) != "ok"
     if amount_off or (ai_unverified and not admin_ok):
+        if external_transfer_repos.is_tr_qr(transfer):
+            return "หลักฐาน QR โอนบิล TR บางบิลยังไม่ผ่านการตรวจสอบ"
         return "สลิปโอนนอกระบบบางบิลยังไม่ผ่านการตรวจสอบ"
     return None
 
@@ -323,7 +327,7 @@ def reconcile(
     tiger_known = tiger is not None
 
     bills: list[dict[str, Any]] = []
-    rounding = front_cash = external_in = _ZERO
+    rounding = front_cash = external_in = tr_qr_in = _ZERO
     if sales_known and tiger_known:
         ordered = sorted(
             set(sales_by) | set(tiger_by),
@@ -349,8 +353,12 @@ def reconcile(
             elif s_amt is not None:
                 transfer = external.get(bill_id) if s_amt > 0 else None
                 if transfer is not None:
-                    group = GROUP_EXTERNAL
-                    external_in += s_amt
+                    if external_transfer_repos.is_tr_qr(transfer):
+                        group = GROUP_TR_QR
+                        tr_qr_in += s_amt
+                    else:
+                        group = GROUP_EXTERNAL
+                        external_in += s_amt
                     issue = _transfer_issue(transfer, s_amt)
                     if issue:
                         reasons.append(issue)
@@ -378,7 +386,7 @@ def reconcile(
     both = tiger_net is not None and sales_net is not None
     diff_before = tiger_net - sales_net if both else None
     remaining = (
-        diff_before + front_cash + external_in - rounding if diff_before is not None else None
+        diff_before + front_cash + external_in + tr_qr_in - rounding if diff_before is not None else None
     )
 
     def ids(*groups: str) -> list[str]:
@@ -398,6 +406,7 @@ def reconcile(
         line("diff_before", "ยอดต่างก่อนกระทบยอด", diff_before, [b["bill_id"] for b in bills if b["group"] != GROUP_MATCHED]),
         line("front_cash", "เงินสดหน้าร้านที่ต้องแยกออก", front_cash if both else None, ids(GROUP_FRONT_CASH)),
         line("external_transfer", "โอนนอกระบบ", external_in if both else None, ids(GROUP_EXTERNAL)),
+        line("tr_qr", GROUP_LABELS[GROUP_TR_QR], tr_qr_in if both else None, ids(GROUP_TR_QR)),
         line("rounding", "ส่วนต่างจากการปัดเศษ", rounding if both else None, ids(GROUP_ROUNDING)),
         line("remaining", "ยอดต่างคงเหลือ", remaining, ids(*_REMAINING_GROUPS)),
     ]
