@@ -101,9 +101,90 @@ document.addEventListener('keydown', (e) => {
 """
 
 
+PAY_DISCOUNT_FIELD = """<div id="payExtraWrap" style="margin-bottom:.75rem">
+      <label class="lbl" for="payExtraDisc">ส่วนลด ณ วันชำระเงิน (บาท)</label>
+      <input class="inp" id="payExtraDisc" type="number" inputmode="decimal" step="0.01" min="0" value="0"/>
+      <p class="date-hint">ใส่เฉพาะส่วนลดที่ตกลงจริงเพิ่มจากใบวางบิล · ยอดใบวางบิลเดิมไม่เปลี่ยน · ห้ามใช้แทนการจ่ายบางส่วน หัก ณ ที่จ่าย หรือใบลดหนี้</p>
+      <p class="err hidden" id="payDiffMsg"></p>
+    </div>"""
+
+PAY_DISCOUNT_JS = """
+// Payment-day discount. The host page supplies payTarget, payActualAmount() and onPayNetChanged(prevNet).
+const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
+function payBaseNet() { return round2(payTarget.billamt - payTarget.discount); }
+function payExtraValue() { return round2($('payExtraDisc').value); }
+function payExtraError() {
+  if (payTarget.is_refund) return '';
+  const extra = payExtraValue();
+  if (extra < 0) return 'ส่วนลด ณ วันชำระเงินต้องไม่ติดลบ';
+  if (extra > 0 && extra >= payBaseNet()) return `ส่วนลด ณ วันชำระเงินต้องน้อยกว่ายอดที่ต้องชำระ ${fmtMoney(payBaseNet())}`;
+  return '';
+}
+function payMismatchError() {
+  if (payTarget.is_refund) return '';
+  const paid = round2(payActualAmount());
+  const diff = round2(paid - payTarget.netamt);
+  if (Math.abs(diff) <= 0.01) return '';
+  return `ยอดจริง ${fmtMoney(paid)} ${diff < 0 ? 'ขาด' : 'เกิน'} ${fmtMoney(Math.abs(diff))} จากยอดสุทธิ ${fmtMoney(payTarget.netamt)} — ปิดหนี้ไม่ได้`;
+}
+function refreshPayActual() {
+  if (!payTarget) return;
+  $('payActualAmt').textContent = fmtMoney(payActualAmount());
+  const msg = payExtraError() || payMismatchError();
+  $('payDiffMsg').textContent = msg;
+  $('payDiffMsg').classList.toggle('hidden', !msg);
+}
+function resetPayDiscount() {
+  payTarget.netamt = round2(payTarget.netamt);
+  $('payExtraDisc').value = '0';
+  const off = !!payTarget.is_refund || payBaseNet() <= 0;
+  $('payExtraWrap').classList.toggle('hidden', off);
+  $('payExtraSumWrap').classList.toggle('hidden', off);
+  $('payActualSumWrap').classList.toggle('hidden', !!payTarget.is_refund);
+  $('payExtraAmt').textContent = fmtMoney(0);
+  refreshPayActual();
+}
+function onPayExtraInput() {
+  if (!payTarget || payTarget.is_refund) return;
+  const prev = payTarget.netamt;
+  const extra = payExtraError() ? 0 : payExtraValue();
+  payTarget.netamt = round2(payBaseNet() - extra);
+  $('payExtraAmt').textContent = fmtMoney(extra);
+  $('payNetAmt').textContent = fmtMoney(payTarget.netamt);
+  // Follow the net only while staff have not typed their own amount.
+  if (Math.abs(round2($('payChkamt').value) - prev) < 0.005) $('payChkamt').value = payTarget.netamt.toFixed(2);
+  onPayNetChanged(prev);
+  refreshPayActual();
+}
+function payDiscountConfirmRows() {
+  const extra = payExtraValue();
+  if (payTarget.is_refund || !(extra > 0)) return [];
+  return [
+    ['ยอดบิล', fmtMoney(payTarget.billamt)],
+    ['ส่วนลดเดิม (ใบวางบิล)', fmtMoney(payTarget.discount)],
+    ['ส่วนลด ณ วันชำระเงิน', fmtMoney(extra)],
+    ['ยอดสุทธิ', fmtMoney(payTarget.netamt)],
+  ];
+}
+function payDiscountConfirmNote(note) {
+  const extra = payExtraValue();
+  return (!payTarget.is_refund && extra > 0)
+    ? `ยืนยันว่า ${fmtMoney(extra)} บาทเป็นส่วนลดที่ตกลงจริง · ${note}` : note;
+}
+function checkPayDiscount() {
+  const msg = payExtraError() || payMismatchError();
+  if (msg) $('payMsg').innerHTML = `<p class="err">${esc(msg)}</p>`;
+  return !msg;
+}
+$('payExtraDisc').addEventListener('input', onPayExtraInput);
+$('payChkamt').addEventListener('input', refreshPayActual);
+"""
+
+
 def embed_pay_confirm(html: str) -> str:
     return (
         html.replace("/*__PAY_CONFIRM_CSS__*/", PAY_CONFIRM_CSS)
         .replace("<!--__PAY_CONFIRM_DIALOG__-->", PAY_CONFIRM_DIALOG)
-        .replace("/*__PAY_CONFIRM_JS__*/", PAY_CONFIRM_JS)
+        .replace("/*__PAY_CONFIRM_JS__*/", PAY_CONFIRM_JS + PAY_DISCOUNT_JS)
+        .replace("<!--__PAY_DISCOUNT_FIELD__-->", PAY_DISCOUNT_FIELD)
     )

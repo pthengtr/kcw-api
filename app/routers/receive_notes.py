@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -10,6 +11,11 @@ from pydantic import BaseModel, Field
 
 from src.pay_notes.baht_text import baht_text
 from src.pay_notes.noteno import noteno_meta
+from src.pay_notes.pay_discount import (
+    paid_total,
+    resolve_pay_discount,
+    split_voucher_discount,
+)
 from src.pay_notes.remark import resolve_remark_fields
 from src.receive_notes.company_banks import (
     DEFAULT_RECEIVE_BANK_KEY,
@@ -289,6 +295,8 @@ class VoucherCreate(BaseModel):
     receive_bank_key: str | None = None  # alias for pay_bank
     # When set (or settle_method=multi), one receipt with multiple receipt_channel rows.
     channels: list[VoucherChannel] | None = None
+    # Extra discount agreed on payment day; the note keeps its own discount_amount.
+    pay_discount: float = 0.0
 
 
 class VoucherMetaEdit(BaseModel):
@@ -502,14 +510,20 @@ def _note_totals(header: dict[str, Any], reminder: dict[str, Any] | None) -> dic
     rem = reminder or {}
     if voucno:
         disc = float(header.get("DISCOUNT") or rem.get("discount_amount") or 0)
+        # KSS stores a zero total as NULL, e.g. note surcharge offset by a pay discount.
+        if not header.get("DISCOUNT") and disc < 0 and abs(float(header.get("NETAMT") or 0) - billamt) < 0.005:
+            disc = 0.0
         net = float(header.get("NETAMT") or 0) or round(billamt - disc, 2)
+        split = split_voucher_discount(disc, rem, netamt=net)
     else:
         disc = float(rem.get("discount_amount") or 0)
         net = round(billamt - disc, 2)
+        split = {"note_discount": disc, "pay_discount": 0.0}
     return {
         "billcnt": int(header.get("BILLCNT") or 0),
         "billamt": billamt,
         "discount": disc,
+        **split,
         "netamt": net,
         "net_text": baht_text(net),
     }
@@ -645,10 +659,22 @@ def _canceled_receipt_detail_response(
     billamt = float(snap.get("billamt") or 0)
     disc = float(snap.get("discount") or rem.get("discount_amount") or 0)
     net = float(snap.get("netamt") if snap.get("netamt") is not None else (billamt - disc))
+    if "pay_discount" in snap:
+        disc = float(snap.get("discount") or 0)
+        split = {
+            "note_discount": float(snap.get("note_discount") or 0),
+            "pay_discount": float(snap.get("pay_discount") or 0),
+        }
+    elif snap.get("source") == "parts9_voucher_missing":
+        split = split_voucher_discount(disc, rem, netamt=net)
+    else:
+        split = {"note_discount": disc, "pay_discount": 0.0}
     totals = {
         "billcnt": len(bills) or int(snap.get("billcnt") or 0),
         "billamt": billamt,
         "discount": disc,
+        **split,
+        "paid_amt": paid_total(payments),
         "netamt": net,
         "net_text": baht_text(net),
     }
@@ -761,6 +787,8 @@ def _note_detail_response(
     except RuntimeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=502)
     totals = _note_totals(header, rem)
+    if voucno:
+        totals["paid_amt"] = paid_total(payments)
     receive_bank = resolve_optional_receive_account(
         (rem or {}).get("receive_bank_key") if rem else None
     )
@@ -1075,6 +1103,11 @@ def api_reminder_patch(request: Request, acctno: str, noteno: str, body: Reminde
     if body.discount_mode is not None or body.discount_input is not None:
         settings = _settings()
         header = get_note_header(settings.site, acctno, noteno)
+        if (header or {}).get("voucno"):
+            return JSONResponse(
+                {"error": "note already vouchered", "code": "already_vouchered"},
+                status_code=409,
+            )
         billamt = float((header or {}).get("BILLAMT") or 0)
         mode = body.discount_mode if body.discount_mode is not None else existing.get("discount_mode", "amount")
         raw = body.discount_input if body.discount_input is not None else existing.get("discount_input", 0)
@@ -1559,8 +1592,12 @@ def _voucher_response_from_kss(
     recv_acct = resolve_company_receive_account(pay_bank_key)
     voucno = str(result.get("voucno") or "").strip()
     needs_proof = proof_required(voucno=voucno, settle_method=method)
+    split = {}
+    if result.get("discount") is not None and not result.get("adopted"):
+        split = split_voucher_discount(result["discount"], rem, netamt=result.get("netamt"))
     return {
         **result,
+        **split,
         "reminder": rem,
         "settle_method": method,
         "pay_bank": recv_acct["key"],
@@ -1601,6 +1638,7 @@ def _tiger_pending_response(
         "reminder": rem,
         "settle_method": method,
         "cash_amt": cash_amt,
+        **split_voucher_discount(receipt.get("discount"), rem, netamt=receipt.get("netamt")),
         "proof_required": needs_proof,
         "stage": "awaiting_tiger",
         "workflow_status": "รอ Tiger",
@@ -1766,6 +1804,7 @@ def api_cancel_voucher(request: Request, body: VoucherCancel):
                 "snapshot": {
                     "billamt": kss.get("billamt"),
                     "discount": kss.get("discount"),
+                    **split_voucher_discount(kss.get("discount"), rem, netamt=kss.get("netamt")),
                     "netamt": kss.get("netamt"),
                     "voucdate": kss.get("voucdate"),
                     "settle_method": rem.get("settle_method"),
@@ -1933,7 +1972,10 @@ def api_create_voucher(request: Request, body: VoucherCreate):
     # Same rule as _resolve_discount: negative BILLAMT is a valid note total.
     if billamt >= 0 and disc - billamt > 1e-9:
         return JSONResponse({"error": "stored discount invalid"}, status_code=400)
-    net = round(billamt - disc, 2)
+    try:
+        pay_disc, disc, net = resolve_pay_discount(billamt, disc, body.pay_discount)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc), "code": "validation"}, status_code=400)
 
     method = (body.settle_method or "transfer").strip().lower()
     if method not in ("transfer", "cheque", "cash", "multi"):
@@ -1986,6 +2028,14 @@ def api_create_voucher(request: Request, body: VoucherCreate):
         settings.site, acct, note, billnos_on_note
     )
     if existing_vo and net >= -1e-9:
+        if pay_disc:
+            return JSONResponse(
+                {
+                    "error": f"บิลในใบนี้รับชำระใน PARTS9 แล้ว ({existing_vo}) — ใส่ส่วนลด ณ วันชำระเงินไม่ได้",
+                    "code": "already_paid",
+                },
+                status_code=409,
+            )
         try:
             adopted = adopt_existing_receipt_onto_note(
                 settings=settings,
@@ -2137,6 +2187,8 @@ def api_create_voucher(request: Request, body: VoucherCreate):
             {"error": f"CHKAMT ({chkamt}) exceeds net payable ({net})"},
             status_code=400,
         )
+    if not math.isfinite(chkamt):
+        return JSONResponse({"error": "CHKAMT invalid", "code": "validation"}, status_code=400)
 
     if method == "cash":
         try:

@@ -9,6 +9,7 @@ from sqlalchemy.engine import Engine
 
 from src.pay_notes.config import PayNotesSettings
 from src.pay_notes.matched_vat import MatchedVatError, with_matched_vat
+from src.pay_notes.pay_discount import amount_matches
 from src.stock_check.parts9 import get_parts9_engine
 
 _BKK = ZoneInfo("Asia/Bangkok")
@@ -574,6 +575,11 @@ def create_voucher(
                 raise PayNoteWriteError("discount exceeds BILLAMT", code="validation")
             if not bpdet_lines and netamt > 1e-9:
                 raise PayNoteWriteError("at least one BPDET line required", code="validation")
+            paid = round(sum(float(line.get("chkamt") or 0) for line in bpdet_lines), 2)
+            if not amount_matches(paid, netamt, tolerance=0.01):
+                raise PayNoteWriteError(
+                    f"channel sum {paid} != net {netamt}", code="channel_mismatch"
+                )
 
             jourmode = str(header.get("JOURMODE") or "1").strip() or "1"
             voucno = next_voucno(conn, jourmode=jourmode, when=voucd)

@@ -80,6 +80,14 @@ Requires `OPENAI_API_KEY` and `PAY_NOTES_AI_ENABLED=true` (default on when key i
 
 Write rules: [kcw-docs PVMAS/RVMAS dictionary §9](https://github.com/pthengtr/kcw-docs/blob/main/dictionaries/kcw-pvmas-rvmas-notes-vouchers-data-dictionary.md). Voucher `VOUCNO`: `JOURMODE=1` (VAT / vendor `7*`) → `P{YYMM}-###`; `JOURMODE=2` → `KCPN{YYMM}-###` (Buddhist YY).
 
+### ส่วนลด ณ วันชำระเงิน (payment-day discount)
+
+- `POST /api/vouchers` accepts optional `pay_discount` (baht, default 0), separate from the note's `discount_amount`, which is never changed. It must be > 0 and less than the amount due; refunds and adopted PARTS9 receipts reject it.
+- The voucher stores note discount + `pay_discount` in the existing KSS `DISCOUNT` column, with `NETAMT`/`PAYAMT`/`CHKAMT` after both. Bills, stock, cost and VAT are untouched. The split shown on detail, print and cancel history is `DISCOUNT − discount_amount` (`src/pay_notes/pay_discount.py`).
+- Totals carry `note_discount`, `pay_discount` and, once vouchered, `paid_amt`. Canceling the voucher drops the payment-day discount.
+- The backend refuses to close debt unless actual payment matches the net after discount. A shortfall is never treated as a discount.
+- `api_create_voucher` and `create_voucher` both enforce the match (0.01 tolerance); previously only overpayment was rejected.
+
 ## Enable (HQ Linux)
 
 ```env
