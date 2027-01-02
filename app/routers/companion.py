@@ -8,7 +8,7 @@ from typing import Literal
 from datetime import date, datetime
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from src.companion.config import get_companion_bill_settings
 from src.db import get_engine
@@ -38,7 +38,7 @@ from src.tiger_pay.external_transfer_service import (
     record_external_transfer,
     search_external_transfers,
 )
-from src.tiger_pay import voucher_repos
+from src.tiger_pay import tr_transfer_qr_service, voucher_repos
 from src.tiger_pay.cash_inventory import cached_or_live_cash
 from src.tiger_pay.normalize import BANGKOK_TZ
 from src.tiger_pay.reconciliation import build_daily_reconciliation
@@ -95,7 +95,7 @@ def _http_error(
         status = 400
     elif exc.code == "slip_upload_failed":
         status = 502
-    elif exc.code in {"tiger_create_unconfirmed", "tiger_cancel_unconfirmed"}:
+    elif exc.code in {"tiger_create_unconfirmed", "tiger_cancel_unconfirmed", "tr_qr_not_configured"}:
         status = 503
     detail: dict = {"message": exc.message, "code": exc.code}
     if exc.details:
@@ -531,6 +531,7 @@ def companion_search_external_transfers(
     date_from: str | None = Query(default=None, alias="from"),
     date_to: str | None = Query(default=None, alias="to"),
     flagged: bool = Query(default=False),
+    category: Literal["external", "tr_qr"] | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
 ) -> dict:
@@ -544,6 +545,7 @@ def companion_search_external_transfers(
         flagged_only=flagged,
         page=page,
         page_size=page_size,
+        **({"category": category} if category else {}),
     )
 
 
@@ -610,6 +612,103 @@ async def companion_cancel_external_transfer(
             cancel_external_transfer,
             engine,
             transfer_id,
+            reason=reason,
+            **_submitter_kwargs(ident),
+        )
+    except ExternalTransferError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/tr-qr/bills")
+def companion_tr_qr_bills(
+    request: Request,
+    mode: Literal["latest", "today"] | None = Query(default=None),
+    limit: Literal["10", "20", "50", "100", "all"] | None = Query(default=None),
+) -> dict:
+    _require_companion_user(request)
+    bills = list_bills_with_payment_status(
+        get_engine(), mode=mode, limit=limit, tr_transfer_only=True
+    )
+    return {"bills": bills}
+
+
+@router.post("/bills/{pos_bill_id}/tr-qr")
+def companion_create_tr_qr(request: Request, pos_bill_id: str) -> dict:
+    ident = _require_companion_user(request)
+    try:
+        return tr_transfer_qr_service.create_tr_qr(
+            get_engine(), pos_bill_id, **_submitter_kwargs(ident)
+        )
+    except ExternalTransferError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/tr-qr/{qr_id}")
+def companion_tr_qr_detail(request: Request, qr_id: str) -> dict:
+    _require_companion_user(request)
+    try:
+        return tr_transfer_qr_service.get_tr_qr_detail(get_engine(), qr_id)
+    except ExternalTransferError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/tr-qr/{qr_id}/image.png")
+def companion_tr_qr_image(
+    request: Request, qr_id: str, download: bool = Query(default=False)
+) -> Response:
+    _require_companion_user(request)
+    try:
+        png, filename = tr_transfer_qr_service.get_tr_qr_image(get_engine(), qr_id)
+    except ExternalTransferError as exc:
+        raise _http_error(exc) from exc
+    safe = "".join(c for c in filename if c.isascii() and (c.isalnum() or c in "-_."))
+    disposition = "attachment" if download else "inline"
+    return Response(
+        content=png,
+        media_type="image/png",
+        headers={
+            "Content-Disposition": f'{disposition}; filename="{safe}"',
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.post("/tr-qr/{qr_id}/evidence")
+async def companion_tr_qr_evidence(
+    request: Request,
+    qr_id: str,
+    file: UploadFile = File(...),
+    note: str = Form(default=""),
+) -> dict:
+    ident = _require_companion_user(request)
+    data = await file.read(_MAX_SLIP_READ)
+    try:
+        return await asyncio.to_thread(
+            tr_transfer_qr_service.record_tr_qr_evidence,
+            get_engine(),
+            qr_id,
+            image_bytes=data,
+            content_type=file.content_type,
+            note=note,
+            **_submitter_kwargs(ident),
+        )
+    except ExternalTransferError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/tr-qr/{qr_id}/cancel")
+async def companion_cancel_tr_qr(request: Request, qr_id: str) -> dict:
+    ident = _require_companion_user(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = None
+    reason = str(payload.get("reason") or "") if isinstance(payload, dict) else ""
+    try:
+        return await asyncio.to_thread(
+            tr_transfer_qr_service.cancel_tr_qr,
+            get_engine(),
+            qr_id,
             reason=reason,
             **_submitter_kwargs(ident),
         )

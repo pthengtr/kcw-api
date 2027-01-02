@@ -271,6 +271,33 @@ Unreadable / mismatched slips still count in the external-transfer total by the 
 
 ---
 
+## 2c. TR transfer K SHOP QR (QR โอนบิล TR)
+
+HQ `TR` bills with `SIMAS.CHKAMT > 0` (`PosBill.is_tr_transfer`) get a locally
+generated K SHOP Thai QR for the `CHKAMT` amount. The payload is the static
+`KSHOP_QR_TEMPLATE` with tag 54 filled in (`src/tiger_pay/kshop_qr.py`), so it
+has no per-bill reference and no bank callback.
+
+- A QR lives in `tiger_pay.tr_transfer_qr` (`pending` → `paid` | `cancelled`).
+- A pending QR blocks cash, cloud QR and plain external transfer on that bill.
+- It is paid only by attaching evidence, stored as `tiger_pay.external_transfer`
+  with `category = 'tr_qr'` in the same transaction. Slip AI, flags, admin
+  confirm and cancel work as in 2b.
+- Z-report: `tr_qr_in`, `tr_qr_count`, `tr_qr_flagged_count` (in `billed`, not in
+  machine cash). Reconciliation has a separate `tr_qr` line.
+- Optional env: `KSHOP_QR_TEMPLATE`, `KSHOP_QR_PAYEE_NAME`.
+
+| Route | Purpose |
+|---|---|
+| `GET /companion/tr-qr/bills` | Eligible bills plus bills with a pending QR |
+| `POST /companion/bills/{id}/tr-qr` | Create (or return the pending) QR |
+| `GET /companion/tr-qr/{id}` | QR and its evidence |
+| `GET /companion/tr-qr/{id}/image.png[?download=true]` | PNG card while pending |
+| `POST /companion/tr-qr/{id}/evidence` | Multipart `file` (required), `note` |
+| `POST /companion/tr-qr/{id}/cancel` | Cancel a pending QR, `reason` required |
+
+Migration: `supabase/migrations/20270102180000_tiger_pay_tr_transfer_qr.sql`.
+
 ## 2. Tiger Voucher API
 
 Separate cloud API (not the device Open API). Host in Postman: `https://api.tigercashbox.com`.

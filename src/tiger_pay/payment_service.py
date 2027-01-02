@@ -17,7 +17,7 @@ from src.companion.bills import (
     list_cn_bills,
     list_open_bills,
 )
-from src.tiger_pay import bill_lock, cloud_qr_repos, external_transfer_repos, repos
+from src.tiger_pay import bill_lock, cloud_qr_repos, external_transfer_repos, repos, tr_transfer_qr_repos
 from src.tiger_pay import voucher_repos
 from src.tiger_pay.cloud_qr_service import (
     CLOUD_QR_PAYMENT_TYPE,
@@ -168,6 +168,7 @@ def list_bills_with_payment_status(
     *,
     mode: str | None = None,
     limit: int | str | None = None,
+    tr_transfer_only: bool = False,
 ) -> list[dict[str, Any]]:
     # Refresh pending CN vouchers in the background. Tiger cloud show/login is
     # often multi-second; blocking here made /companion/bills feel stuck while
@@ -177,8 +178,12 @@ def list_bills_with_payment_status(
     except Exception:
         logger.exception("Failed scheduling active voucher refresh before bill list")
 
-    collect_bills = list_open_bills(mode=mode, limit=limit)
-    payout_bills = list_cn_bills(mode=mode, limit=limit)
+    if tr_transfer_only:
+        collect_bills = _tr_transfer_bills_with_pending(engine, mode=mode, limit=limit)
+        payout_bills = []
+    else:
+        collect_bills = list_open_bills(mode=mode, limit=limit)
+        payout_bills = list_cn_bills(mode=mode, limit=limit)
     bills = [*collect_bills, *payout_bills]
 
     collect_ids = [bill.id for bill in collect_bills]
@@ -205,6 +210,13 @@ def list_bills_with_payment_status(
         # Keep the till usable if the external_transfer table is not migrated.
         logger.exception("Failed loading external transfers for bill list")
         latest_external = {}
+    try:
+        pending_tr_qr = tr_transfer_qr_repos.list_pending_by_bill_ids(
+            engine, collect_ids
+        )
+    except Exception:
+        logger.exception("Failed loading TR transfer QRs for bill list")
+        pending_tr_qr = {}
     try:
         latest_vouchers = voucher_repos.list_latest_vouchers_by_bill_ids(
             engine,
@@ -247,6 +259,23 @@ def list_bills_with_payment_status(
                 item["external_transfer"] = public
                 item["submitted_by"] = external.get("submitted_by")
                 item["submitted_by_name"] = external.get("submitted_by_name")
+            elif bill.id in pending_tr_qr:
+                from src.tiger_pay.tr_transfer_qr_service import (
+                    TR_QR_PAYMENT_TYPE,
+                    public_tr_qr,
+                )
+
+                tr_qr = pending_tr_qr[bill.id]
+                item["tiger_payment_status"] = "pending"
+                item["tiger_payment_no"] = None
+                item["tiger_payment_id"] = None
+                item["payment_attempt_id"] = tr_qr.get("id")
+                item["payment_attempt_active"] = True
+                item["payment_type"] = TR_QR_PAYMENT_TYPE
+                item["voucher"] = None
+                item["tr_qr"] = public_tr_qr(tr_qr)
+                item["submitted_by"] = tr_qr.get("submitted_by")
+                item["submitted_by_name"] = tr_qr.get("submitted_by_name")
             elif preferred and preferred.get("_source") == "cloud_qr":
                 item["tiger_payment_status"] = preferred.get("status")
                 item["tiger_payment_no"] = preferred.get("ref1")
@@ -272,6 +301,10 @@ def list_bills_with_payment_status(
                 item["submitted_by"] = attempt.get("submitted_by") if attempt else None
                 item["submitted_by_name"] = attempt.get("submitted_by_name") if attempt else None
         results.append(item)
+
+    if tr_transfer_only:
+        results.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
+        return results
 
     # Paid returns on 6K/8K (and any non-KCN number) drop off the CN query.
     # Keep those voucher rows on the till so the day's cash-out still lists them.
@@ -302,6 +335,28 @@ def list_bills_with_payment_status(
                 kept.append(row)
         results = kept
     return results
+
+
+def _tr_transfer_bills_with_pending(
+    engine: Engine, *, mode: str | None, limit: int | str | None
+) -> list[Any]:
+    """TR transfer bills plus any bill still holding a pending QR."""
+    from src.companion.bills import list_tr_transfer_bills
+
+    bills = list(list_tr_transfer_bills(mode=mode, limit=limit))
+    seen = {bill.id for bill in bills}
+    try:
+        pending_ids = tr_transfer_qr_repos.list_pending_bill_ids(engine)
+    except Exception:
+        logger.exception("Failed loading pending TR transfer QRs")
+        pending_ids = []
+    for bill_id in pending_ids:
+        if bill_id in seen:
+            continue
+        bill = get_open_bill(bill_id)
+        if bill is not None:
+            bills.append(bill)
+    return bills
 
 
 def _orphan_voucher_bill_rows(
@@ -935,6 +990,11 @@ def send_payment_for_bill(
                     "Bill already has a recorded external transfer",
                     code="payment_already_completed",
                 )
+            if tr_transfer_qr_repos.has_pending_tr_qr(engine, pos_bill_id):
+                raise PaymentServiceError(
+                    "บิลนี้มี QR โอนบิล TR รอหลักฐานการชำระ กรุณายกเลิก QR ก่อน",
+                    code="active_attempt_exists",
+                )
 
             existing = repos.get_active_attempt_for_bill(engine, pos_bill_id)
             if existing:
@@ -973,6 +1033,11 @@ def send_payment_for_bill(
             raise PaymentServiceError(
                 "Bill already has a recorded external transfer",
                 code="payment_already_completed",
+            )
+        if tr_transfer_qr_repos.has_pending_tr_qr(engine, pos_bill_id):
+            raise PaymentServiceError(
+                "บิลนี้มี QR โอนบิล TR รอหลักฐานการชำระ กรุณายกเลิก QR ก่อน",
+                code="active_attempt_exists",
             )
 
         attempt_id = new_payment_attempt_id()

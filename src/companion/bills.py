@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -8,6 +9,8 @@ from decimal import Decimal
 from src.companion.config import get_companion_bill_settings
 
 logger = logging.getLogger("kcw.companion.bills")
+
+_HQ_TR_BILL = re.compile(r"^TR[0-9]")
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,17 @@ class PosBill:
             return "chk"
         return "unknown"
 
+    def is_tr_transfer(self) -> bool:
+        """HQ TR bill keyed as transfer (CHKAMT) in Part9. Excludes SYP 3TR."""
+        return (
+            self.kind == "collect"
+            and not self.canceled
+            and self.amount > 0
+            and self.chk_amt is not None
+            and self.chk_amt > 0
+            and bool(_HQ_TR_BILL.match((self.bill_number or "").strip().upper()))
+        )
+
     def to_dict(self) -> dict[str, object]:
         payload = asdict(self)
         payload["amount"] = float(self.amount)
@@ -48,6 +62,7 @@ class PosBill:
             float(self.chk_amt) if self.chk_amt is not None else None
         )
         payload["pos_tender"] = self.pos_tender()
+        payload["tr_transfer_eligible"] = self.is_tr_transfer()
         return payload
 
 
@@ -267,3 +282,31 @@ def list_canceled_bill_ids(pos_bill_ids: list[str]) -> set[str]:
         if bill is not None and bill.canceled:
             canceled.add(bill_id)
     return canceled
+
+
+def list_tr_transfer_bills(
+    *,
+    mode: str | None = None,
+    limit: int | str | None = None,
+) -> list[PosBill]:
+    """TR transfer bills, filtered before the limit so they are not crowded out."""
+    settings = _settings_with_overrides(mode=mode, limit=limit)
+    cap = int(settings.pos_bills_limit)
+    source = settings.pos_bill_source
+    try:
+        if source == "mssql":
+            from src.companion.mssql_bills import list_mssql_tr_transfer_bills
+
+            return list_mssql_tr_transfer_bills(settings)
+        if source == "csv":
+            from src.companion.csv_bills import list_csv_bills
+
+            bills = list_csv_bills(settings.model_copy(update={"pos_bills_limit": _ALL_BILLS_LIMIT}))
+        else:
+            bills = _filter_mock_bills(
+                settings.pos_bills_mode, limit=_ALL_BILLS_LIMIT, kind="collect"
+            )
+    except Exception:
+        logger.exception("Failed to load TR transfer bills; returning empty list")
+        return []
+    return [bill for bill in bills if bill.is_tr_transfer()][:cap]

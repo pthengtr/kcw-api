@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.engine import Engine
 
 from src.companion.bills import get_open_bill
-from src.tiger_pay import bill_lock, cloud_qr_repos, external_transfer_repos, repos
+from src.tiger_pay import bill_lock, cloud_qr_repos, external_transfer_repos, repos, tr_transfer_qr_repos
 from src.tiger_pay.backoffice_qr import (
     TigerBackOfficeQrClient,
     TigerBackOfficeQrError,
@@ -145,6 +145,11 @@ def send_cloud_qr_for_bill(
                 "Bill already has a recorded external transfer",
                 code="payment_already_completed",
             )
+        if tr_transfer_qr_repos.has_pending_tr_qr(engine, pos_bill_id):
+            raise CloudQrServiceError(
+                "บิลนี้มี QR โอนบิล TR รอหลักฐานการชำระ กรุณายกเลิก QR ก่อน",
+                code="active_attempt_exists",
+            )
         if repos.get_active_attempt_for_bill(engine, pos_bill_id):
             raise CloudQrServiceError(
                 "Bill already has an active payment attempt",
@@ -173,6 +178,11 @@ def send_cloud_qr_for_bill(
             raise CloudQrServiceError(
                 "Bill already has a recorded external transfer",
                 code="payment_already_completed",
+            )
+        if tr_transfer_qr_repos.has_pending_tr_qr(engine, pos_bill_id):
+            raise CloudQrServiceError(
+                "บิลนี้มี QR โอนบิล TR รอหลักฐานการชำระ กรุณายกเลิก QR ก่อน",
+                code="active_attempt_exists",
             )
         try:
             row = cloud_qr_repos.create_cloud_qr_payment(

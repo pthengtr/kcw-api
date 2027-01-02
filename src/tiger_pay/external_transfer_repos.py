@@ -10,6 +10,16 @@ from sqlalchemy.engine import Engine
 
 STATUS_RECORDED = "recorded"
 STATUS_CANCELLED = "cancelled"
+CATEGORY_EXTERNAL = "external"
+CATEGORY_TR_QR = "tr_qr"
+
+
+class TrQrNotPending(Exception):
+    """The TR QR was paid or cancelled before evidence was saved."""
+
+
+def is_tr_qr(row: dict[str, Any] | None) -> bool:
+    return bool(row) and row.get("category") == CATEGORY_TR_QR
 
 _MONEY_KEYS = ("bill_amount", "slip_amount", "amount_diff")
 _TS_KEYS = ("created_at", "cancelled_at", "admin_confirmed_at")
@@ -58,20 +68,23 @@ def create_external_transfer(
     note: str | None,
     submitted_by: str | None,
     submitted_by_name: str | None,
+    tr_qr_id: str | None = None,
 ) -> dict[str, Any]:
+    extra_cols = ", category, tr_qr_id" if tr_qr_id else ""
+    extra_vals = ", 'tr_qr', :tr_qr_id" if tr_qr_id else ""
     sql = text(
-        """
+        f"""
         insert into tiger_pay.external_transfer (
             id, pos_bill_id, pos_bill_number, bill_amount, slip_amount,
             amount_match, amount_diff, ai_status, ai_confidence,
             ai_transfer_date, ai_reference, ai_warnings, slip_path,
-            slip_sha256, note, submitted_by, submitted_by_name
+            slip_sha256, note, submitted_by, submitted_by_name{extra_cols}
         )
         values (
             :id, :pos_bill_id, :pos_bill_number, :bill_amount, :slip_amount,
             :amount_match, :amount_diff, :ai_status, :ai_confidence,
             :ai_transfer_date, :ai_reference, cast(:ai_warnings as jsonb),
-            :slip_path, :slip_sha256, :note, :submitted_by, :submitted_by_name
+            :slip_path, :slip_sha256, :note, :submitted_by, :submitted_by_name{extra_vals}
         )
         returning *
         """
@@ -95,7 +108,24 @@ def create_external_transfer(
         "submitted_by": submitted_by,
         "submitted_by_name": submitted_by_name,
     }
+    if tr_qr_id:
+        params["tr_qr_id"] = tr_qr_id
     with engine.begin() as conn:
+        if tr_qr_id:
+            # Same transaction: evidence and QR status commit together.
+            closed = conn.execute(
+                text(
+                    """
+                    update tiger_pay.tr_transfer_qr
+                    set status = 'paid', paid_at = now(), external_transfer_id = :id
+                    where id = :tr_qr_id and status = 'pending'
+                    returning id
+                    """
+                ),
+                {"id": transfer_id, "tr_qr_id": tr_qr_id},
+            ).first()
+            if closed is None:
+                raise TrQrNotPending(tr_qr_id)
         row = conn.execute(sql, params).one()
     return _row_to_transfer(row)
 
@@ -194,6 +224,26 @@ def cancel_external_transfer_row(
                 "cancelled_by_name": cancelled_by_name,
             },
         ).first()
+        tr_qr_id = row._mapping.get("tr_qr_id") if row else None
+        if tr_qr_id:
+            conn.execute(
+                text(
+                    """
+                    update tiger_pay.tr_transfer_qr
+                    set status = 'cancelled', cancelled_at = now(),
+                        cancelled_by = :cancelled_by,
+                        cancelled_by_name = :cancelled_by_name,
+                        cancel_reason = :reason
+                    where id = :id
+                    """
+                ),
+                {
+                    "id": tr_qr_id,
+                    "reason": reason,
+                    "cancelled_by": cancelled_by,
+                    "cancelled_by_name": cancelled_by_name,
+                },
+            )
     return _row_to_transfer(row) if row else None
 
 
@@ -244,6 +294,7 @@ def search_external_transfers(
     to_day: date | None = None,
     flagged_only: bool = False,
     include_cancelled: bool = True,
+    category: str | None = None,
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
@@ -286,6 +337,9 @@ def search_external_transfers(
             "(status = 'recorded' and admin_confirmed_at is null"
             " and (amount_match = false or ai_status <> 'ok'))"
         )
+    if category:
+        params["category"] = category
+        where.append("category = :category")
     if not include_cancelled:
         where.append("status = 'recorded'")
 
