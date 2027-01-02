@@ -1145,7 +1145,7 @@
   </dialog>
   <dialog class="alert-dialog transfer-dialog" id="trQrDialog" aria-labelledby="trQrTitle">
     <div class="alert-dialog-inner">
-      <h3 id="trQrTitle">QR โอนบิล TR (K SHOP)</h3>
+      <h3 id="trQrTitle">QR โอนบิล TR (ใบกำกับภาษี)</h3>
       <p id="trQrBill"></p>
       <img class="trqr-image trqr-hidden" id="trQrImage" alt="QR รับชำระเงิน" />
       <div class="trqr-row" id="trQrShareRow">
@@ -1219,18 +1219,18 @@
   </header>
   <div id="message"></div>
   <section class="hub-view" id="hubView" aria-label="เมนู Companion">
-    <p class="hub-intro">เงินสดส่งผ่านตู้ Tiger · บิล TR โอนใช้ QR K SHOP · บิลทั่วไปใช้ QR ออนไลน์ · คืนเงินลูกค้าที่ตู้ · โอนตรงแล้วแนบสลิป</p>
+    <p class="hub-intro">เงินสดส่งผ่านตู้ Tiger · บิล TR (ใบกำกับภาษี) โอนใช้ QR โอนบิล TR · บิลทั่วไปใช้ QR ออนไลน์ · คืนเงินลูกค้าที่ตู้ · โอนตรงแล้วแนบสลิป</p>
     <div class="hub-tiles">
       <button type="button" class="hub-tile hub-tile-cash" data-process="cash">
         <div class="hub-tile-top">
-          <span class="hub-tile-title">เงินสด / โอนบิล VAT ผ่านตู้</span>
+          <span class="hub-tile-title">เงินสดผ่านตู้</span>
           <span class="hub-tile-badge" id="hubBadgeCash">—</span>
         </div>
         <span class="hub-tile-sub">รับชำระและยืนยันยอดผ่านตู้ Tiger</span>
       </button>
       <button type="button" class="hub-tile hub-tile-trqr" data-process="trqr">
         <div class="hub-tile-top">
-          <span class="hub-tile-title">QR โอนบิล TR (K SHOP)</span>
+          <span class="hub-tile-title">QR โอนบิล TR (ใบกำกับภาษี)</span>
           <span class="hub-tile-badge" id="hubBadgeTrQr">—</span>
         </div>
         <span class="hub-tile-sub">สร้าง QR ให้ลูกค้าสแกน แล้วแนบหลักฐานการชำระ</span>
@@ -1262,7 +1262,7 @@
     <section class="panel bills-panel">
       <div class="mode-bar" id="modeBar" data-process="cash">
         <div>
-          <div class="mode-bar-title" id="modeBarTitle">เงินสด / โอนบิล VAT ผ่านตู้</div>
+          <div class="mode-bar-title" id="modeBarTitle">เงินสดผ่านตู้</div>
           <div class="mode-bar-sub" id="modeBarSub">รับชำระและยืนยันยอดผ่านตู้ Tiger</div>
         </div>
       </div>
@@ -1372,16 +1372,16 @@
     const PROCESS_MODES = ["cash", "qr", "cn", "transfer", "trqr"];
     const PROCESS_META = {
       trqr: {
-        title: "QR โอนบิล TR (K SHOP)",
+        title: "QR โอนบิล TR (ใบกำกับภาษี)",
         sub: "สร้าง QR ให้ลูกค้าสแกน แล้วแนบหลักฐานการชำระ",
-        header: "QR โอนบิล TR (K SHOP)",
+        header: "QR โอนบิล TR (ใบกำกับภาษี)",
         billsTitle: "บิล TR ที่บันทึกเป็นเงินโอน",
         emptyTimeline: "ยังไม่มี QR กด「สร้าง QR」",
       },
       cash: {
-        title: "เงินสด / โอนบิล VAT ผ่านตู้",
+        title: "เงินสดผ่านตู้",
         sub: "รับชำระและยืนยันยอดผ่านตู้ Tiger",
-        header: "เงินสด / โอนบิล VAT ผ่านตู้",
+        header: "เงินสดผ่านตู้",
         billsTitle: "บิลรับชำระผ่านตู้ Tiger",
         emptyTimeline: "ยังไม่มีรายการชำระ กด「ส่งเข้าตู้」",
       },
@@ -2228,7 +2228,7 @@
         return `<span class="mode-block-chip">กำลังชำระ QR ออนไลน์ — เปิดเมนู QR ออนไลน์</span>`;
       }
       if (kind === "cash") {
-        return `<span class="mode-block-chip">กำลังรับชำระที่ตู้ — เปิดเมนูเงินสด / โอนบิล VAT</span>`;
+        return `<span class="mode-block-chip">กำลังรับชำระที่ตู้ — เปิดเมนูเงินสดผ่านตู้</span>`;
       }
       if (kind === "qr") {
         return `<span class="mode-block-chip">QR หน้าตู้ (เลิกใช้ในเมนูนี้) — ยกเลิกจากประวัติได้เมื่อเปิดรายการเดิม</span>`;
@@ -2237,7 +2237,7 @@
         return `<span class="mode-block-chip">กำลังคืนเงิน CN — เปิดเมนูคืนเงิน / CN</span>`;
       }
       if (kind === "tr_qr") {
-        return `<span class="mode-block-chip">รอหลักฐาน QR — เปิดเมนู QR โอนบิล TR</span>`;
+        return `<span class="mode-block-chip">รอหลักฐาน QR — เปิดเมนู QR โอนบิล TR (ใบกำกับภาษี)</span>`;
       }
       if (kind === "external_transfer") {
         return `<span class="mode-block-chip">บันทึกโอนตรงแล้ว — เปิดเมนูโอนตรง</span>`;
@@ -3614,7 +3614,7 @@
       openTransferViewDialog(item.getAttribute("data-id"), bill || null).catch(() => {});
     });
 
-    // ---- QR โอนบิล TR (K SHOP) ----------------------------------------------
+    // ---- QR โอนบิล TR (ใบกำกับภาษี) ----------------------------------------------
     const trqr = { bill: null, qr: null, file: null };
 
     function closeTrQrDialog() {

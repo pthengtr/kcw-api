@@ -822,7 +822,10 @@ def test_companion_ui_and_bills_route():
         assert "Tiger Pay Companion" in ui.text
         assert 'lang="th"' in ui.text
         assert "ส่งเข้าตู้" in ui.text
-        assert "เงินสด / โอนบิล VAT ผ่านตู้" in ui.text
+        assert "เงินสดผ่านตู้" in ui.text
+        assert "QR โอนบิล TR (ใบกำกับภาษี)" in ui.text
+        assert "โอนบิล VAT" not in ui.text
+        assert "K SHOP" not in ui.text
         assert "รับชำระและยืนยันยอดผ่านตู้ Tiger" in ui.text
         assert "QR ออนไลน์ (บิลทั่วไป)" in ui.text
         assert "สร้าง QR รับชำระเงินออนไลน์" in ui.text
